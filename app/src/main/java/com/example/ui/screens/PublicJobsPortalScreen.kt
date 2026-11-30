@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -38,7 +39,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -69,7 +69,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,15 +76,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,14 +93,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.PublicJobCardViewModel
 import com.example.data.PublicJobDetailGeneralViewModel
 import com.example.data.PublicJobDetailResult
-import com.example.data.PublicJobItem
 import com.example.data.PublicJobsApiException
 import com.example.data.PublicJobsContract
 import com.example.data.PublicJobsFacets
 import com.example.data.PublicJobsListResult
 import com.example.data.PublicJobsPortalService
 import com.example.data.PublicJobsQuery
-import com.example.data.QuickApplySubmitResult
 import com.example.data.RecruitmentPostContract
 import com.example.data.RecruitmentPostDetailCompensationViewModel
 import com.example.data.RecruitmentPostLaborTypeSummary
@@ -119,13 +115,6 @@ import com.example.ui.theme.SemanticColors
 import com.example.ui.theme.tabularNums
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-private data class QuickApplyTarget(
-    val slug: String,
-    val customerName: String,
-    val locationDisplay: String
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,7 +138,6 @@ fun PublicJobsPortalContent(
 
     var filterDialogOpen by remember { mutableStateOf(false) }
     var detailSlug by remember { mutableStateOf<String?>(null) }
-    var quickApplyTarget by remember { mutableStateOf<QuickApplyTarget?>(null) }
 
     // Debounce typed search queries; IME Search updates query immediately so this becomes a no-op.
     LaunchedEffect(searchInput) {
@@ -348,14 +336,7 @@ fun PublicJobsPortalContent(
                         items(cards, key = { it.publicSlug }) { card ->
                             PublicJobSummaryCard(
                                 card = card,
-                                onOpenDetail = { detailSlug = card.publicSlug },
-                                onQuickApply = {
-                                    quickApplyTarget = QuickApplyTarget(
-                                        slug = card.publicSlug,
-                                        customerName = card.customerNameDisplay,
-                                        locationDisplay = "${card.industrialParkName} · ${card.provinceName}"
-                                    )
-                                }
+                                onOpenDetail = { detailSlug = card.publicSlug }
                             )
                         }
 
@@ -403,22 +384,7 @@ fun PublicJobsPortalContent(
             slug = activeSlug,
             service = service,
             onSelectRelatedSlug = { relatedSlug -> detailSlug = relatedSlug },
-            onQuickApply = { item ->
-                quickApplyTarget = QuickApplyTarget(
-                    slug = item.publicSlug,
-                    customerName = item.general.customerName,
-                    locationDisplay = "${item.location.industrialParkName} · ${item.location.provinceName}"
-                )
-            },
             onDismiss = { detailSlug = null }
-        )
-    }
-
-    quickApplyTarget?.let { target ->
-        QuickApplyDialog(
-            target = target,
-            service = service,
-            onDismiss = { quickApplyTarget = null }
         )
     }
 }
@@ -659,8 +625,7 @@ private fun PublicHeaderPillButton(
 @Composable
 private fun PublicJobSummaryCard(
     card: PublicJobCardViewModel,
-    onOpenDetail: () -> Unit,
-    onQuickApply: () -> Unit
+    onOpenDetail: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
@@ -798,53 +763,26 @@ private fun PublicJobSummaryCard(
 
         HorizontalDivider(color = SemanticColors.SurfaceBorder.copy(alpha = 0.7f))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        OutlinedButton(
+            onClick = {
+                HrpHaptics.tick(haptic)
+                onOpenDetail()
+            },
+            shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .testTag("public_job_detail_btn_${card.publicSlug}")
         ) {
-            OutlinedButton(
-                onClick = {
-                    HrpHaptics.tick(haptic)
-                    onOpenDetail()
-                },
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-                    .testTag("public_job_detail_btn_${card.publicSlug}")
-            ) {
-                Text(
-                    text = "Xem chi tiết",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Button(
-                onClick = {
-                    HrpHaptics.tick(haptic)
-                    onQuickApply()
-                },
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-                    .testTag("public_job_quick_apply_${card.publicSlug}")
-            ) {
-                Text(
-                    text = "Ứng tuyển ngay",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = "Xem chi tiết",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1291,7 +1229,6 @@ private fun PublicJobDetailDialog(
     slug: String,
     service: PublicJobsPortalService,
     onSelectRelatedSlug: (String) -> Unit,
-    onQuickApply: (PublicJobItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     var detailResult by remember(slug) { mutableStateOf<PublicJobDetailResult?>(null) }
@@ -1385,7 +1322,7 @@ private fun PublicJobDetailDialog(
                         .weight(1f, fill = false)
                         .background(SemanticColors.BackgroundLight)
                         .verticalScroll(scrollState)
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Level 1: Hero Highlights Card
@@ -1785,307 +1722,6 @@ private fun PublicJobDetailDialog(
                         }
                     }
                 }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SemanticColors.SurfaceLight)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Button(
-                        onClick = { onQuickApply(detail.item) },
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("public_job_detail_apply_button")
-                    ) {
-                        Text(
-                            text = "Ứng tuyển nhanh",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickApplyDialog(
-    target: QuickApplyTarget,
-    service: PublicJobsPortalService,
-    onDismiss: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    var nameInput by remember(target.slug) { mutableStateOf("") }
-    var phoneInput by remember(target.slug) { mutableStateOf("") }
-    var nameError by remember(target.slug) { mutableStateOf<String?>(null) }
-    var phoneError by remember(target.slug) { mutableStateOf<String?>(null) }
-    var serverError by remember(target.slug) { mutableStateOf<String?>(null) }
-    var serverErrorField by remember(target.slug) { mutableStateOf<String?>(null) }
-    var submitting by remember(target.slug) { mutableStateOf(false) }
-    var submitResult by remember(target.slug) { mutableStateOf<QuickApplySubmitResult?>(null) }
-
-    // Retain the exact same idempotencyKey across retries/replays while (jobSlug, normalizedName, normalizedPhone) is unchanged.
-    var idempotencyKey by remember(target.slug) { mutableStateOf(PublicJobsContract.newIdempotencyKey()) }
-    var lastSubmittedFingerprint by remember(target.slug) {
-        mutableStateOf<Triple<String, String, String>?>(null)
-    }
-
-    val handleInputChanged: (String, String) -> Unit = { nextName, nextPhone ->
-        val normName = PublicJobsContract.normalizeApplicantName(nextName)
-        val normPhone = PublicJobsContract.normalizeVietnamPhone(nextPhone)
-        val last = lastSubmittedFingerprint
-        if (last != null && (normName != last.second || normPhone != last.third)) {
-            submitResult = null
-        }
-    }
-
-    val submitApplication: () -> Unit = submit@{
-        if (submitting) return@submit
-        focusManager.clearFocus()
-        keyboardController?.hide()
-
-        nameError = null
-        phoneError = null
-        serverError = null
-        serverErrorField = null
-
-        val normalizedName = PublicJobsContract.normalizeApplicantName(nameInput)
-        val normalizedPhone = PublicJobsContract.normalizeVietnamPhone(phoneInput)
-        if (normalizedName == null) {
-            nameError = "Họ và tên phải từ 2 đến 120 ký tự và không chứa ký tự điều khiển."
-        }
-        if (normalizedPhone == null) {
-            phoneError = "Số điện thoại Việt Nam chưa hợp lệ (VD: 0912345678 hoặc +84912345678)."
-        }
-        if (normalizedName == null || normalizedPhone == null) return@submit
-
-        val currentFingerprint = Triple(target.slug, normalizedName, normalizedPhone)
-        val keyForRequest = if (
-            lastSubmittedFingerprint != null &&
-            lastSubmittedFingerprint != currentFingerprint
-        ) {
-            PublicJobsContract.newIdempotencyKey().also { idempotencyKey = it }
-        } else {
-            idempotencyKey
-        }
-        lastSubmittedFingerprint = currentFingerprint
-
-        submitting = true
-        scope.launch {
-            try {
-                submitResult = service.submitQuickApply(
-                    slug = target.slug,
-                    applicantName = normalizedName,
-                    applicantPhone = normalizedPhone,
-                    idempotencyKey = keyForRequest
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: PublicJobsApiException) {
-                serverError = e.message
-                serverErrorField = e.field
-            } catch (_: Exception) {
-                serverError = PublicJobsContract.ERROR_PUBLIC_JOBS_UNAVAILABLE
-            } finally {
-                submitting = false
-            }
-        }
-    }
-
-    PublicPortalDialogContainer(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        dismissOnBackPress = !submitting,
-        dismissOnClickOutside = !submitting,
-        surfaceTestTag = "quick_apply_dialog"
-    ) {
-        PublicDialogHeader(
-            title = "Ứng tuyển nhanh",
-            subtitle = "${target.customerName} · ${target.locationDisplay}",
-            closeEnabled = !submitting,
-            onClose = onDismiss
-        )
-
-        HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedTextField(
-                value = nameInput,
-                onValueChange = { updated ->
-                    nameInput = updated
-                    nameError = null
-                    if (serverErrorField == "applicant_name") {
-                        serverError = null
-                        serverErrorField = null
-                    }
-                    handleInputChanged(updated, phoneInput)
-                },
-                label = { Text("Họ và tên") },
-                placeholder = { Text("VD: Nguyễn Văn A") },
-                isError = nameError != null || serverErrorField == "applicant_name",
-                supportingText = nameError?.let { msg -> { Text(msg) } },
-                singleLine = true,
-                enabled = !submitting,
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("quick_apply_name_input")
-            )
-
-            OutlinedTextField(
-                value = phoneInput,
-                onValueChange = { updated ->
-                    phoneInput = updated
-                    phoneError = null
-                    if (serverErrorField == "applicant_phone") {
-                        serverError = null
-                        serverErrorField = null
-                    }
-                    handleInputChanged(nameInput, updated)
-                },
-                label = { Text("Số điện thoại") },
-                placeholder = { Text("VD: 0912345678") },
-                isError = phoneError != null || serverErrorField == "applicant_phone",
-                supportingText = phoneError?.let { msg -> { Text(msg) } },
-                singleLine = true,
-                enabled = !submitting,
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Phone,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { submitApplication() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("quick_apply_phone_input")
-            )
-
-            if (!serverError.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                    color = SemanticColors.ErrorBg,
-                    border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("quick_apply_error_box")
-                ) {
-                    Text(
-                        text = serverError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SemanticColors.ErrorText,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            submitResult?.let { result ->
-                Surface(
-                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                    color = SemanticColors.SuccessBg,
-                    border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {}
-                        .testTag("quick_apply_success_card")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = SemanticColors.SuccessText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Đã tiếp nhận hồ sơ ứng tuyển",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = SemanticColors.SuccessText
-                            )
-                        }
-                        Text(
-                            text = "Mã hồ sơ: ${result.applicationId}",
-                            style = MaterialTheme.typography.bodySmall.tabularNums(),
-                            color = SemanticColors.SuccessText
-                        )
-                        if (result.idempotentReplay) {
-                            Text(
-                                text = "Đã ghi nhận trước đó (không tạo trùng đơn)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = SemanticColors.SuccessText
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(
-                onClick = onDismiss,
-                enabled = !submitting,
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .testTag("quick_apply_close_button")
-            ) {
-                Text("Đóng", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-
-            Button(
-                onClick = submitApplication,
-                enabled = !submitting,
-                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                modifier = Modifier
-                    .weight(1.3f)
-                    .height(42.dp)
-                    .testTag("quick_apply_submit_button")
-            ) {
-                if (submitting) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Đang gửi…", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } else {
-                    Text("Gửi ứng tuyển", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
             }
         }
     }
@@ -2093,8 +1729,8 @@ private fun QuickApplyDialog(
 
 /**
  * Edge-to-edge safe dialog wrapper for targetSdk 36 + enableEdgeToEdge():
- * constrains the card strictly inside WindowInsets.safeDrawing (status bar, navigation bar,
- * display cutout, and IME) with comfortable outer margin so pinned bottom CTAs are never clipped.
+ * lets the Android dialog window fit system windows, caps the card to 80% of screen height,
+ * and adds safeDrawing + outer margins so dialog content and pinned action bars are never clipped.
  */
 @Composable
 private fun PublicPortalDialogContainer(
@@ -2104,11 +1740,12 @@ private fun PublicPortalDialogContainer(
     surfaceTestTag: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.80f).dp.coerceAtLeast(360.dp)
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
+            decorFitsSystemWindows = true,
             dismissOnBackPress = dismissOnBackPress,
             dismissOnClickOutside = dismissOnClickOutside
         )
@@ -2130,7 +1767,7 @@ private fun PublicPortalDialogContainer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -2141,6 +1778,7 @@ private fun PublicPortalDialogContainer(
                     modifier = Modifier
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
+                        .heightIn(max = maxDialogHeight)
                         .testTag(surfaceTestTag)
                 ) {
                     Column(
@@ -2296,7 +1934,7 @@ private fun PublicJobHeroCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             PublicHeroMetricTile(
-                label = "Thu nhập dự kiến",
+                label = "Thu nhập",
                 value = comp.incomeRangeDisplay,
                 containerColor = SemanticColors.SuccessBg.copy(alpha = 0.65f),
                 borderColor = SemanticColors.SuccessBorder.copy(alpha = 0.75f),

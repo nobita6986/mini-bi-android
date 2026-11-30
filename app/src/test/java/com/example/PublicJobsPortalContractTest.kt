@@ -15,7 +15,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -420,40 +419,17 @@ class PublicJobsPortalContractTest {
     }
 
     @Test
-    fun applicantValidation_normalizesNameAndVietnamPhoneAndRejectsInvalid() {
-        assertEquals("Nguyễn Văn A", PublicJobsContract.normalizeApplicantName("  Nguyễn   Văn   A  "))
-        assertEquals("An", PublicJobsContract.normalizeApplicantName(" An "))
-        assertEquals("A".repeat(120), PublicJobsContract.normalizeApplicantName("A".repeat(120)))
-        assertNull(PublicJobsContract.normalizeApplicantName("A"))
-        assertNull(PublicJobsContract.normalizeApplicantName("   "))
-        assertNull(PublicJobsContract.normalizeApplicantName("A".repeat(121)))
-        assertNull(PublicJobsContract.normalizeApplicantName("Nguyễn\nVăn A"))
-        assertNull(PublicJobsContract.normalizeApplicantName("Nguyễn\tVăn A"))
-        assertNull(PublicJobsContract.normalizeApplicantName("Nguyễn\u0000Văn A"))
-        assertNull(PublicJobsContract.normalizeApplicantName("Nguyễn\u007FVăn A"))
-
-        assertEquals("0964984866", PublicJobsContract.normalizeVietnamPhone("+84 964.984-866"))
-        assertEquals("02112216999", PublicJobsContract.normalizeVietnamPhone("+84 211.221-6999"))
-        assertEquals("0912345678", PublicJobsContract.normalizeVietnamPhone("84912345678"))
-        assertEquals("02112216999", PublicJobsContract.normalizeVietnamPhone("0211 221 6999"))
-        assertEquals("0912345678", PublicJobsContract.normalizeVietnamPhone("  0912-345.678 "))
-        assertNull(PublicJobsContract.normalizeVietnamPhone("+8491234567")) // too short (0 + 8 digits)
-        assertNull(PublicJobsContract.normalizeVietnamPhone("09123456")) // too short
-        assertNull(PublicJobsContract.normalizeVietnamPhone("+1 555 123 4567"))
-        assertNull(PublicJobsContract.normalizeVietnamPhone("0912345678\n"))
-        assertNull(PublicJobsContract.normalizeVietnamPhone("0912abc678"))
-    }
-
-    @Test
-    fun quickApply_sendsStrictThreeKeyJsonMatchingIdempotencyHeaderHandlesReplayAndIsolatesCookies() = runBlocking {
-        val slug = "cong-ty-tnhh-luxshare-ict-11111111-1111-4111-8111-111111111111"
-        val appId = "77777777-7777-4777-8777-777777777777"
-        val fixedKey = "12345678-1234-4123-8123-1234567890ab"
+    fun fetchPublicJobsAndDetail_enforcesNoCookiesSessionIsolation() = runBlocking {
+        val briefId = "11111111-1111-4111-8111-111111111111"
+        val slug = "cong-ty-tnhh-luxshare-ict-$briefId"
+        val itemJson = sampleJobJson(briefId = briefId)
 
         // Even if caller passes an OkHttpClient with a custom CookieJar, PublicJobsPortalService forces NO_COOKIES.
+        var rogueSavedCount = 0
         val rogueCookieJar = object : CookieJar {
             private val stored = mutableListOf<Cookie>()
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                rogueSavedCount += cookies.size
                 stored.addAll(cookies)
             }
             override fun loadForRequest(url: HttpUrl): List<Cookie> = stored
@@ -471,109 +447,83 @@ class PublicJobsPortalContractTest {
                 .setHeader("Content-Type", "application/json")
                 .addHeader("Set-Cookie", "sb-prod-auth-token=leak-jwt; Path=/; HttpOnly")
                 .addHeader("Set-Cookie", "mini_bi_sid=leak-sid; Path=/; HttpOnly")
-                .setBody(listEnvelopeJson(sampleJobJson()))
+                .setBody(listEnvelopeJson(itemJson))
         )
-        // 2. First apply returns HTTP 201 idempotent_replay = false
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(201)
-                .setHeader("Content-Type", "application/json")
-                .addHeader("Set-Cookie", "sb-prod-auth-token=leak-jwt-2; Path=/")
-                .setBody(
-                    """
-                    {
-                      "schema_version": 1,
-                      "data": {
-                        "status": "ACCEPTED",
-                        "application_id": "$appId",
-                        "submitted_at": "2026-11-30T11:00:00Z",
-                        "idempotent_replay": false
-                      }
-                    }
-                    """.trimIndent()
-                )
-        )
-        // 3. Replay apply returns HTTP 200 idempotent_replay = true
+        // 2. Server attempts to set cookies again on detail response
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "application/json")
+                .addHeader("Set-Cookie", "sb-prod-auth-token=leak-jwt-2; Path=/; HttpOnly")
                 .setBody(
                     """
                     {
                       "schema_version": 1,
                       "data": {
-                        "status": "ACCEPTED",
-                        "application_id": "$appId",
-                        "submitted_at": "2026-11-30T11:00:00Z",
-                        "idempotent_replay": true
+                        "match_status": "FOUND_CANONICAL",
+                        "canonical_slug": "$slug",
+                        "item": $itemJson,
+                        "related_items": []
                       }
                     }
                     """.trimIndent()
                 )
         )
+        // 3. Follow-up list request verifies cookies from detail response are never echoed back either
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(listEnvelopeJson(itemJson))
+        )
 
+        val listResult = service.fetchPublicJobs()
+        val detailResult = service.fetchPublicJobDetail(slug)
         service.fetchPublicJobs()
-        val firstRes = service.submitQuickApply(
-            slug = slug,
-            applicantName = "  Nguyễn   Văn A ",
-            applicantPhone = "+84 964.984-866",
-            idempotencyKey = fixedKey
-        )
-        val replayRes = service.submitQuickApply(
-            slug = slug,
-            applicantName = "Nguyễn Văn A",
-            applicantPhone = "0964984866",
-            idempotencyKey = fixedKey
-        )
 
-        assertEquals("ACCEPTED", firstRes.status)
-        assertEquals(appId, firstRes.applicationId)
-        assertFalse(firstRes.idempotentReplay)
+        assertEquals(1, listResult.items.size)
+        assertEquals(slug, detailResult.canonicalSlug)
+        assertEquals(0, rogueSavedCount)
 
-        assertEquals("ACCEPTED", replayRes.status)
-        assertEquals(appId, replayRes.applicationId)
-        assertTrue(replayRes.idempotentReplay)
+        val listReq1 = server.takeRequest()
+        val detailReq = server.takeRequest()
+        val listReq2 = server.takeRequest()
 
-        val listReq = server.takeRequest()
-        val applyReq1 = server.takeRequest()
-        val applyReq2 = server.takeRequest()
+        assertEquals("GET", listReq1.method)
+        assertEquals("GET", detailReq.method)
+        assertEquals("/api/public/jobs/$slug", detailReq.path)
+        assertEquals("GET", listReq2.method)
 
-        assertNull(listReq.getHeader("Cookie"))
-        listOf(applyReq1, applyReq2).forEach { req ->
-            assertEquals("POST", req.method)
-            assertEquals("/api/public/jobs/$slug/apply", req.path)
-            assertEquals(fixedKey, req.getHeader("Idempotency-Key"))
+        listOf(listReq1, detailReq, listReq2).forEach { req ->
             assertNull(req.getHeader("Cookie"))
             assertNull(req.getHeader("Authorization"))
             val headerNames = req.headers.names().map { it.lowercase() }
             assertFalse(headerNames.any { it.contains("cookie") || it.contains("auth-token") })
-
-            val bodyJson = JSONObject(req.body.readUtf8())
-            val keys = bodyJson.keys().asSequence().toSet()
-            assertEquals(setOf("applicant_name", "applicant_phone", "idempotency_key"), keys)
-            assertEquals("Nguyễn Văn A", bodyJson.getString("applicant_name"))
-            assertEquals("0964984866", bodyJson.getString("applicant_phone"))
-            assertEquals(fixedKey, bodyJson.getString("idempotency_key"))
         }
     }
 
     @Test
-    fun quickApplyAndList_maps404_422_429_and_503ErrorsCleanly() = runBlocking {
+    fun fetchPublicJobsAndDetail_maps400_404_409_429_and_503ErrorsCleanly() = runBlocking {
         val slug = "cong-ty-tnhh-luxshare-ict-11111111-1111-4111-8111-111111111111"
         val service = PublicJobsPortalService(baseUrl = server.url("/").toString().trimEnd('/'))
 
         server.enqueue(
             MockResponse()
-                .setResponseCode(404)
+                .setResponseCode(400)
                 .setHeader("Content-Type", "application/json")
-                .setBody("""{"code":"APPLICATION_JOB_UNAVAILABLE"}""")
+                .setBody("""{"code":"INVALID_QUERY","field":"province_code"}""")
         )
         server.enqueue(
             MockResponse()
-                .setResponseCode(422)
+                .setResponseCode(404)
                 .setHeader("Content-Type", "application/json")
-                .setBody("""{"code":"APPLICATION_VALIDATION_FAILED","field":"applicant_phone"}""")
+                .setBody("""{"code":"NOT_FOUND"}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"code":"CONFLICT"}""")
         )
         server.enqueue(
             MockResponse()
@@ -590,24 +540,32 @@ class PublicJobsPortalContractTest {
         )
 
         try {
-            service.submitQuickApply(slug, "Nguyễn Văn A", "0964984866")
+            service.fetchPublicJobs()
+            fail("Expected 400 PublicJobsApiException")
+        } catch (e: PublicJobsApiException) {
+            assertEquals(400, e.statusCode)
+            assertEquals("INVALID_QUERY", e.backendCode)
+            assertEquals("province_code", e.field)
+        }
+
+        try {
+            service.fetchPublicJobDetail(slug)
             fail("Expected 404 PublicJobsApiException")
         } catch (e: PublicJobsApiException) {
             assertEquals(404, e.statusCode)
-            assertEquals("APPLICATION_JOB_UNAVAILABLE", e.backendCode)
+            assertEquals("NOT_FOUND", e.backendCode)
         }
 
         try {
-            service.submitQuickApply(slug, "Nguyễn Văn A", "0964984866")
-            fail("Expected 422 PublicJobsApiException")
+            service.fetchPublicJobDetail(slug)
+            fail("Expected 409 PublicJobsApiException")
         } catch (e: PublicJobsApiException) {
-            assertEquals(422, e.statusCode)
-            assertEquals("APPLICATION_VALIDATION_FAILED", e.backendCode)
-            assertEquals("applicant_phone", e.field)
+            assertEquals(409, e.statusCode)
+            assertEquals("CONFLICT", e.backendCode)
         }
 
         try {
-            service.submitQuickApply(slug, "Nguyễn Văn A", "0964984866")
+            service.fetchPublicJobs()
             fail("Expected 429 PublicJobsApiException")
         } catch (e: PublicJobsApiException) {
             assertEquals(429, e.statusCode)

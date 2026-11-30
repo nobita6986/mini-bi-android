@@ -1387,9 +1387,9 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    fun removeSavedAccount(identifier: String) {
+    fun removeSavedAccount(identifier: String, accountType: String? = null) {
         viewModelScope.launch {
-            repository.removeSavedAccount(identifier)
+            repository.removeSavedAccount(identifier, accountType)
         }
     }
 

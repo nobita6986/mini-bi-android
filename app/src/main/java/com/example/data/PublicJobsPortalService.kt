@@ -7,17 +7,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class PublicJobsQuery(
@@ -125,13 +122,6 @@ data class PublicJobDetailResult(
     val canonicalSlug: String,
     val item: PublicJobItem,
     val relatedItems: List<PublicJobItem>
-)
-
-data class QuickApplySubmitResult(
-    val status: String,
-    val applicationId: String,
-    val submittedAt: String,
-    val idempotentReplay: Boolean
 )
 
 data class PublicJobCardViewModel(
@@ -244,17 +234,10 @@ object PublicJobsContract {
     )
 
     private val SLUG_PATTERN = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
-    private val IDEMPOTENCY_KEY_PATTERN = Regex("^[A-Za-z0-9._:-]{16,128}$")
-    private val CONTROL_CHAR_PATTERN = Regex("[\\x00-\\x1F\\x7F]")
-    private val MULTI_SPACE_PATTERN = Regex(" {2,}")
-    private val PHONE_SEPARATORS_PATTERN = Regex("[\\s.-]+")
-    private val VIETNAM_84_PREFIX_PATTERN = Regex("^84[0-9]{8,10}$")
-    private val VIETNAM_LOCAL_PHONE_PATTERN = Regex("^0[0-9]{9,10}$")
 
     private val ENVELOPE_KEYS = setOf("schema_version", "data")
     private val LIST_DATA_KEYS = setOf("items", "pagination", "facets")
     private val DETAIL_DATA_KEYS = setOf("match_status", "canonical_slug", "item", "related_items")
-    private val APPLY_DATA_KEYS = setOf("status", "application_id", "submitted_at", "idempotent_replay")
     private val PAGINATION_KEYS = setOf("page", "page_size", "total_count", "total_pages")
     private val FACETS_KEYS = setOf("total_published_count", "provinces", "industrial_parks", "labor_types")
     private val PROVINCE_FACET_KEYS = setOf("province_code", "display_name", "job_count")
@@ -401,17 +384,6 @@ object PublicJobsContract {
         return toRelativePath(built)
     }
 
-    fun buildApplyPath(slug: String): String {
-        val cleanSlug = requireValidJobSlug(slug)
-        val built = "https://placeholder.local/api/public/jobs"
-            .toHttpUrlOrNull()!!
-            .newBuilder()
-            .addPathSegment(cleanSlug)
-            .addPathSegment("apply")
-            .build()
-        return toRelativePath(built)
-    }
-
     private fun toRelativePath(url: HttpUrl): String {
         return buildString {
             append(url.encodedPath)
@@ -419,62 +391,6 @@ object PublicJobsContract {
                 append('?')
                 append(query)
             }
-        }
-    }
-
-    fun normalizeApplicantName(raw: String): String? {
-        if (CONTROL_CHAR_PATTERN.containsMatchIn(raw)) return null
-        val normalized = raw.trim().replace(MULTI_SPACE_PATTERN, " ")
-        return normalized.takeIf { it.length in 2..120 }
-    }
-
-    fun normalizeVietnamPhone(raw: String): String? {
-        if (CONTROL_CHAR_PATTERN.containsMatchIn(raw)) return null
-        val compact = raw.trim().replace(PHONE_SEPARATORS_PATTERN, "")
-        val normalized = when {
-            compact.startsWith("+84") -> "0" + compact.removePrefix("+84")
-            VIETNAM_84_PREFIX_PATTERN.matches(compact) -> "0" + compact.removePrefix("84")
-            else -> compact
-        }
-        return normalized.takeIf { VIETNAM_LOCAL_PHONE_PATTERN.matches(it) }
-    }
-
-    fun isValidIdempotencyKey(key: String): Boolean {
-        return IDEMPOTENCY_KEY_PATTERN.matches(key)
-    }
-
-    fun newIdempotencyKey(): String = UUID.randomUUID().toString()
-
-    fun buildQuickApplyPayload(
-        applicantName: String,
-        applicantPhone: String,
-        idempotencyKey: String
-    ): JSONObject {
-        val normalizedName = normalizeApplicantName(applicantName)
-            ?: throw PublicJobsApiException(
-                statusCode = 422,
-                backendCode = "APPLICATION_VALIDATION_FAILED",
-                field = "applicant_name",
-                message = "Họ và tên phải từ 2 đến 120 ký tự và không chứa ký tự điều khiển."
-            )
-        val normalizedPhone = normalizeVietnamPhone(applicantPhone)
-            ?: throw PublicJobsApiException(
-                statusCode = 422,
-                backendCode = "APPLICATION_VALIDATION_FAILED",
-                field = "applicant_phone",
-                message = "Số điện thoại Việt Nam chưa hợp lệ (VD: 0912345678 hoặc +84912345678)."
-            )
-        if (!isValidIdempotencyKey(idempotencyKey)) {
-            throw PublicJobsApiException(
-                statusCode = 400,
-                backendCode = "INVALID_IDEMPOTENCY_KEY",
-                message = "Mã phiên gửi đơn ứng tuyển không hợp lệ. Vui lòng thử lại."
-            )
-        }
-        return JSONObject().apply {
-            put("applicant_name", normalizedName)
-            put("applicant_phone", normalizedPhone)
-            put("idempotency_key", idempotencyKey)
         }
     }
 
@@ -540,25 +456,6 @@ object PublicJobsContract {
                 canonicalSlug = canonicalSlug,
                 item = item,
                 relatedItems = relatedItems
-            )
-        }
-    }
-
-    fun parseQuickApplyEnvelope(root: JSONObject, httpStatusCode: Int = 201): QuickApplySubmitResult {
-        return wrapContractErrors(httpStatusCode) {
-            val data = parseEnvelopeData(root, APPLY_DATA_KEYS, "apply data", httpStatusCode)
-            val status = RecruitmentPostContract.requireNonEmptyString(data, "status")
-            if (status != "ACCEPTED") {
-                throw contractInvalid(httpStatusCode, "status ứng tuyển không hợp lệ: $status")
-            }
-            val applicationId = RecruitmentPostContract.requireUuid(data, "application_id")
-            val submittedAt = RecruitmentPostContract.requireIsoTimestamp(data, "submitted_at")
-            val idempotentReplay = RecruitmentPostContract.requireBoolean(data, "idempotent_replay")
-            QuickApplySubmitResult(
-                status = status,
-                applicationId = applicationId,
-                submittedAt = submittedAt,
-                idempotentReplay = idempotentReplay
             )
         }
     }
@@ -881,8 +778,7 @@ object PublicJobsContract {
                 val message = when (resolvedCode) {
                     "INVALID_QUERY" -> "Bộ lọc tìm kiếm không hợp lệ. Vui lòng kiểm tra lại điều kiện lọc."
                     "REQUEST_BODY_TOO_LARGE" -> "Dữ liệu gửi lên vượt quá kích thước cho phép."
-                    "INVALID_IDEMPOTENCY_KEY" -> "Mã phiên gửi đơn ứng tuyển không hợp lệ. Vui lòng thử lại."
-                    else -> "Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra lại thông tin."
+                    else -> "Yêu cầu chưa hợp lệ. Vui lòng kiểm tra lại thông tin."
                 }
                 PublicJobsApiException(
                     statusCode = 400,
@@ -891,43 +787,18 @@ object PublicJobsContract {
                     message = message
                 )
             }
-            statusCode == 404 -> {
-                val resolvedCode = normalizedCode ?: "NOT_FOUND"
-                val message = when (resolvedCode) {
-                    "APPLICATION_JOB_UNAVAILABLE" ->
-                        "Tin tuyển dụng này đã đóng hoặc không còn tiếp nhận hồ sơ ứng tuyển."
-                    else -> "Không tìm thấy tin tuyển dụng phù hợp."
-                }
-                PublicJobsApiException(
-                    statusCode = 404,
-                    backendCode = resolvedCode,
-                    field = field,
-                    message = message
-                )
-            }
+            statusCode == 404 -> PublicJobsApiException(
+                statusCode = 404,
+                backendCode = normalizedCode ?: "NOT_FOUND",
+                field = field,
+                message = "Không tìm thấy tin tuyển dụng phù hợp."
+            )
             statusCode == 409 -> PublicJobsApiException(
                 statusCode = 409,
                 backendCode = normalizedCode ?: "CONFLICT",
                 field = field,
                 message = "Trạng thái tin tuyển dụng đã thay đổi. Vui lòng tải lại và thử lại."
             )
-            statusCode == 422 -> {
-                val resolvedCode = normalizedCode ?: "APPLICATION_VALIDATION_FAILED"
-                val message = when (field) {
-                    "applicant_name" ->
-                        "Họ và tên chưa hợp lệ. Vui lòng nhập từ 2 đến 120 ký tự, không chứa ký tự điều khiển."
-                    "applicant_phone" ->
-                        "Số điện thoại chưa hợp lệ. Vui lòng nhập số điện thoại Việt Nam (VD: 0912345678)."
-                    else ->
-                        "Thông tin ứng tuyển chưa hợp lệ. Vui lòng kiểm tra lại họ tên và số điện thoại."
-                }
-                PublicJobsApiException(
-                    statusCode = 422,
-                    backendCode = resolvedCode,
-                    field = field,
-                    message = message
-                )
-            }
             statusCode == 429 -> PublicJobsApiException(
                 statusCode = 429,
                 backendCode = normalizedCode ?: "RATE_LIMITED",
@@ -1077,10 +948,6 @@ class PublicJobsPortalService(
             .build()
     }
 
-    companion object {
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-    }
-
     suspend fun fetchPublicJobs(
         query: PublicJobsQuery = PublicJobsQuery()
     ): PublicJobsListResult {
@@ -1103,29 +970,6 @@ class PublicJobsPortalService(
             .build()
         val (statusCode, json) = executeJson(request)
         return PublicJobsContract.parseDetailEnvelope(json, httpStatusCode = statusCode)
-    }
-
-    suspend fun submitQuickApply(
-        slug: String,
-        applicantName: String,
-        applicantPhone: String,
-        idempotencyKey: String = PublicJobsContract.newIdempotencyKey()
-    ): QuickApplySubmitResult {
-        val path = PublicJobsContract.buildApplyPath(slug)
-        val payload = PublicJobsContract.buildQuickApplyPayload(
-            applicantName = applicantName,
-            applicantPhone = applicantPhone,
-            idempotencyKey = idempotencyKey
-        )
-        val request = Request.Builder()
-            .url(resolveUrl(path))
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("Idempotency-Key", idempotencyKey)
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        val (statusCode, json) = executeJson(request)
-        return PublicJobsContract.parseQuickApplyEnvelope(json, httpStatusCode = statusCode)
     }
 
     private fun resolveUrl(relativePathAndQuery: String): HttpUrl {

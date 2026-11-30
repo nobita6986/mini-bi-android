@@ -236,8 +236,22 @@ data class SavedLoginAccount(
     val identifier: String,
     val password: String,
     val displayName: String,
-    val savedAtMillis: Long
-)
+    val savedAtMillis: Long,
+    val accountType: String = ACCOUNT_TYPE_HRP
+) {
+    companion object {
+        const val ACCOUNT_TYPE_HRP = "HRP"
+        const val ACCOUNT_TYPE_PARTNER = "PARTNER"
+
+        fun normalizeAccountType(raw: String?): String {
+            return if (raw?.trim().equals(ACCOUNT_TYPE_PARTNER, ignoreCase = true)) {
+                ACCOUNT_TYPE_PARTNER
+            } else {
+                ACCOUNT_TYPE_HRP
+            }
+        }
+    }
+}
 
 class SavedCredentialsStore(
     private val storageFile: File,
@@ -269,13 +283,15 @@ class SavedCredentialsStore(
                 val pw = obj.optString("password", "")
                 val name = obj.optString("display_name", "").trim()
                 val savedAt = obj.optLong("saved_at_ms", 0L)
+                val accountType = SavedLoginAccount.normalizeAccountType(obj.optString("account_type", ""))
                 if (id.isNotEmpty() && pw.isNotEmpty()) {
                     accounts.add(
                         SavedLoginAccount(
                             identifier = id,
                             password = pw,
                             displayName = name.ifBlank { id },
-                            savedAtMillis = savedAt
+                            savedAtMillis = savedAt,
+                            accountType = accountType
                         )
                     )
                 }
@@ -300,6 +316,7 @@ class SavedCredentialsStore(
                     put("password", acc.password)
                     put("display_name", acc.displayName)
                     put("saved_at_ms", acc.savedAtMillis)
+                    put("account_type", SavedLoginAccount.normalizeAccountType(acc.accountType))
                 }
             )
         }
@@ -321,39 +338,69 @@ class SavedCredentialsStore(
         }
     }
 
-    fun saveAccount(identifier: String, password: String, displayName: String) {
+    fun saveAccount(
+        identifier: String,
+        password: String,
+        displayName: String,
+        accountType: String = SavedLoginAccount.ACCOUNT_TYPE_HRP
+    ) {
         val cleanId = identifier.trim()
         if (cleanId.isEmpty() || password.isEmpty()) return
         val keyLower = cleanId.lowercase(java.util.Locale.ROOT)
+        val type = SavedLoginAccount.normalizeAccountType(accountType)
         synchronized(lock) {
             ensureLoadedLocked()
-            accounts.removeAll { it.identifier.trim().lowercase(java.util.Locale.ROOT) == keyLower }
+            accounts.removeAll {
+                it.identifier.trim().lowercase(java.util.Locale.ROOT) == keyLower &&
+                    SavedLoginAccount.normalizeAccountType(it.accountType) == type
+            }
             accounts.add(
                 0,
                 SavedLoginAccount(
                     identifier = cleanId,
                     password = password,
                     displayName = displayName.trim().ifBlank { cleanId },
-                    savedAtMillis = nowMillis()
+                    savedAtMillis = nowMillis(),
+                    accountType = type
                 )
             )
-            while (accounts.size > MAX_SAVED_ACCOUNTS) {
-                accounts.removeAt(accounts.lastIndex)
+            accounts.sortByDescending { it.savedAtMillis }
+            val keptCounts = HashMap<String, Int>()
+            val trimmed = ArrayList<SavedLoginAccount>(accounts.size)
+            for (acc in accounts) {
+                val accType = SavedLoginAccount.normalizeAccountType(acc.accountType)
+                val count = keptCounts[accType] ?: 0
+                if (count < MAX_SAVED_ACCOUNTS) {
+                    keptCounts[accType] = count + 1
+                    trimmed.add(acc)
+                }
             }
+            accounts.clear()
+            accounts.addAll(trimmed)
             persistLocked()
         }
     }
 
-    fun updateDisplayName(identifierOrHandle: String, resolvedDisplayName: String): Boolean {
+    fun updateDisplayName(
+        identifierOrHandle: String,
+        resolvedDisplayName: String,
+        accountType: String? = null
+    ): Boolean {
         val cleanName = resolvedDisplayName.trim()
         val rawTarget = identifierOrHandle.trim().lowercase(java.util.Locale.ROOT)
         if (cleanName.isEmpty() || rawTarget.isEmpty()) return false
         val targetLocalPart = rawTarget.substringBefore('@').trim()
+        val normalizedType = accountType?.let { SavedLoginAccount.normalizeAccountType(it) }
         synchronized(lock) {
             ensureLoadedLocked()
             var changed = false
             for (i in accounts.indices) {
                 val acc = accounts[i]
+                if (normalizedType != null &&
+                    SavedLoginAccount.normalizeAccountType(acc.accountType) != normalizedType
+                ) {
+                    continue
+                }
                 val accIdLower = acc.identifier.trim().lowercase(java.util.Locale.ROOT)
                 val accLocalLower = accIdLower.substringBefore('@').trim()
                 val accNameLower = acc.displayName.trim().lowercase(java.util.Locale.ROOT)
@@ -375,13 +422,15 @@ class SavedCredentialsStore(
         }
     }
 
-    fun removeAccount(identifier: String) {
+    fun removeAccount(identifier: String, accountType: String? = null) {
         val keyLower = identifier.trim().lowercase(java.util.Locale.ROOT)
         if (keyLower.isEmpty()) return
+        val normalizedType = accountType?.let { SavedLoginAccount.normalizeAccountType(it) }
         synchronized(lock) {
             ensureLoadedLocked()
             val changed = accounts.removeAll {
-                it.identifier.trim().lowercase(java.util.Locale.ROOT) == keyLower
+                it.identifier.trim().lowercase(java.util.Locale.ROOT) == keyLower &&
+                    (normalizedType == null || SavedLoginAccount.normalizeAccountType(it.accountType) == normalizedType)
             }
             if (changed) {
                 persistLocked()

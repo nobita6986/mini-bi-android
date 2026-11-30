@@ -84,9 +84,12 @@ import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpPressableScale
 import com.example.ui.theme.SemanticColors
 
-enum class LoginAccountType(val label: String) {
-    HRP("HRP"),
-    PARTNER("Vendor / CTV")
+enum class LoginAccountType(
+    val label: String,
+    val storageAccountType: String
+) {
+    HRP("HRP", SavedLoginAccount.ACCOUNT_TYPE_HRP),
+    PARTNER("Vendor / CTV", SavedLoginAccount.ACCOUNT_TYPE_PARTNER)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,16 +100,23 @@ fun LoginScreen(
     onLoginSubmit: (String, String, Boolean, LoginAccountType) -> Unit,
     brandBadgeLabel: String = "BI",
     savedAccounts: List<SavedLoginAccount> = emptyList(),
-    onRemoveSavedAccount: (String) -> Unit = {}
+    onRemoveSavedAccount: (String) -> Unit = {},
+    onRemoveSavedAccountForType: ((String, LoginAccountType) -> Unit)? = null
 ) {
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hapticFeedback = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
-    val latestSaved = savedAccounts.firstOrNull()
 
     var selectedAccountType by remember { mutableStateOf(LoginAccountType.HRP) }
+    val visibleSavedAccounts = remember(savedAccounts, selectedAccountType) {
+        savedAccounts.filter {
+            SavedLoginAccount.normalizeAccountType(it.accountType) == selectedAccountType.storageAccountType
+        }
+    }
+    val latestSaved = visibleSavedAccounts.firstOrNull()
+
     var identifier by remember { mutableStateOf(latestSaved?.identifier.orEmpty()) }
     var password by remember { mutableStateOf(latestSaved?.password.orEmpty()) }
     var rememberAccount by remember { mutableStateOf(true) }
@@ -114,13 +124,11 @@ fun LoginScreen(
     var showPassword by remember { mutableStateOf(false) }
     val submitInteractionSource = remember { MutableInteractionSource() }
 
-    LaunchedEffect(savedAccounts) {
+    LaunchedEffect(visibleSavedAccounts, selectedAccountType) {
         if (!hasManualEdit) {
-            val top = savedAccounts.firstOrNull()
-            if (top != null) {
-                identifier = top.identifier
-                password = top.password
-            }
+            val top = visibleSavedAccounts.firstOrNull()
+            identifier = top?.identifier.orEmpty()
+            password = top?.password.orEmpty()
         }
     }
 
@@ -220,7 +228,7 @@ fun LoginScreen(
                     )
                 }
 
-                if (savedAccounts.isNotEmpty() && selectedAccountType == LoginAccountType.HRP) {
+                if (visibleSavedAccounts.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -238,7 +246,7 @@ fun LoginScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            savedAccounts.forEach { acc ->
+                            visibleSavedAccounts.forEach { acc ->
                                 val isSelected = identifier.trim().equals(acc.identifier.trim(), ignoreCase = true)
                                 val chipShape = RoundedCornerShape(HrpDesignTokens.RadiusMD)
                                 Surface(
@@ -312,7 +320,8 @@ fun LoginScreen(
                                                     password = ""
                                                     hasManualEdit = true
                                                 }
-                                                onRemoveSavedAccount(acc.identifier)
+                                                onRemoveSavedAccountForType?.invoke(acc.identifier, selectedAccountType)
+                                                    ?: onRemoveSavedAccount(acc.identifier)
                                             },
                                             modifier = Modifier
                                                 .size(24.dp)
@@ -347,9 +356,12 @@ fun LoginScreen(
                                     HrpHaptics.tick(hapticFeedback)
                                     focusManager.clearFocus()
                                     selectedAccountType = type
-                                    identifier = ""
-                                    password = ""
-                                    hasManualEdit = true
+                                    val targetLatest = savedAccounts.firstOrNull {
+                                        SavedLoginAccount.normalizeAccountType(it.accountType) == type.storageAccountType
+                                    }
+                                    identifier = targetLatest?.identifier.orEmpty()
+                                    password = targetLatest?.password.orEmpty()
+                                    hasManualEdit = false
                                 }
                             },
                             shape = SegmentedButtonDefaults.itemShape(

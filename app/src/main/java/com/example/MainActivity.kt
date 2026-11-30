@@ -289,6 +289,9 @@ fun MiniBiAppRoot(
             brandBadgeLabel = brandBadgeLabel,
             savedAccounts = savedAccounts,
             onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
+            onRemoveSavedAccountForType = { id, type ->
+                viewModel.removeSavedAccount(id, type.storageAccountType)
+            },
             onLoginSubmit = { identifier, password, rememberAccount, accountType ->
                 viewModel.login(
                     identifier = identifier,

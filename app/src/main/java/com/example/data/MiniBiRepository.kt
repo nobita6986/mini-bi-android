@@ -821,13 +821,18 @@ class MiniBiRepository(
             if (current.displayName != cleanName) {
                 _activeActor.value = current.copy(displayName = cleanName)
             }
+            val savedAccountType = if (current.isPartner) {
+                SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            } else {
+                SavedLoginAccount.ACCOUNT_TYPE_HRP
+            }
             var credsUpdated = false
             current.displayIdentifier?.let { idHint ->
-                if (savedCredentialsStore.updateDisplayName(idHint, cleanName)) {
+                if (savedCredentialsStore.updateDisplayName(idHint, cleanName, accountType = savedAccountType)) {
                     credsUpdated = true
                 }
             }
-            if (savedCredentialsStore.updateDisplayName(current.displayName, cleanName)) {
+            if (savedCredentialsStore.updateDisplayName(current.displayName, cleanName, accountType = savedAccountType)) {
                 credsUpdated = true
             }
             if (credsUpdated) {
@@ -939,18 +944,25 @@ class MiniBiRepository(
             prefsDataStore.edit { prefs ->
                 prefs[KEY_DISPLAY_IDENTIFIER] = displayId
             }
-            if (!actor.isPartner) {
-                if (rememberAccount) {
-                    savedCredentialsStore.saveAccount(
-                        identifier = trimmedIdentifier,
-                        password = password,
-                        displayName = actor.displayName
-                    )
-                } else {
-                    savedCredentialsStore.removeAccount(trimmedIdentifier)
-                }
-                _savedAccounts.value = savedCredentialsStore.loadAll()
+            val savedAccountType = if (actor.isPartner) {
+                SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            } else {
+                SavedLoginAccount.ACCOUNT_TYPE_HRP
             }
+            if (rememberAccount) {
+                savedCredentialsStore.saveAccount(
+                    identifier = trimmedIdentifier,
+                    password = password,
+                    displayName = actor.displayName,
+                    accountType = savedAccountType
+                )
+            } else {
+                savedCredentialsStore.removeAccount(
+                    identifier = trimmedIdentifier,
+                    accountType = savedAccountType
+                )
+            }
+            _savedAccounts.value = savedCredentialsStore.loadAll()
             val prevActorId = _activeActor.value?.appUserId
             if (prevActorId != null && !prevActorId.equals(actor.appUserId, ignoreCase = true)) {
                 runCatching {
@@ -1025,8 +1037,8 @@ class MiniBiRepository(
         updated
     }
 
-    fun removeSavedAccount(identifier: String) {
-        savedCredentialsStore.removeAccount(identifier)
+    fun removeSavedAccount(identifier: String, accountType: String? = null) {
+        savedCredentialsStore.removeAccount(identifier, accountType)
         _savedAccounts.value = savedCredentialsStore.loadAll()
     }
 

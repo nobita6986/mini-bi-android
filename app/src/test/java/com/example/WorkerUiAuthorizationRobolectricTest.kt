@@ -61,6 +61,7 @@ import com.example.ui.screens.AttendanceHistoryCard
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.DynamicWorkReportFormCard
+import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.ProfileAndPhotoSyncStatusCards
@@ -71,6 +72,7 @@ import com.example.ui.screens.WorkerProposeChangeDialog
 import com.example.ui.screens.WorkersAndDirectEntryScreen
 import com.example.ui.screens.formatIsoToVietnamDateTime
 import com.example.ui.screens.resolveVisibleWorkerTabs
+import com.example.ui.theme.MiniBiThemes
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -10337,7 +10339,8 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("partner_topbar_user_fullname", useUnmergedTree = true)
             .assertTextEquals(displayName)
             .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("partner_topbar_logout").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_theme_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_logout").assertDoesNotExist()
         composeTestRule.onNodeWithText("Cổng Vendor").assertDoesNotExist()
         composeTestRule.onNodeWithText("Cổng Cộng tác viên").assertDoesNotExist()
     }
@@ -10725,6 +10728,86 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("partner_drawer_logout_button").performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, logoutClicks)
+    }
+
+    @Test
+    fun partnerPortalRootScreen_topBarThemePickerUpdatesThemeAndKeepsDrawerAndAccountLogout() {
+        val vm = createPartnerTestHarness(
+            prefix = "partner_topbar_theme",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
+            }
+        )
+
+        val vendorActor = AppActor(
+            appUserId = "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount(
+                partnerKind = "VENDOR",
+                partnerCode = "dhr.vd",
+                accountState = "ACTIVE",
+                mustChangePassword = false
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    onLogout = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Top bar replaces logout with theme picker button
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertDoesNotExist()
+
+        // Tap theme picker button -> menu opens with all theme palette options
+        val initialThemeId = vm.themeId.value
+        val targetTheme = MiniBiThemes.first { it.id != initialThemeId }
+
+        composeTestRule.onNodeWithTag("partner_topbar_theme_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertIsDisplayed()
+        MiniBiThemes.forEach { palette ->
+            composeTestRule.onNodeWithTag("partner_topbar_theme_option_${palette.id}")
+                .assertIsDisplayed()
+        }
+
+        // Selecting a theme updates viewModel.themeId and dismisses the menu
+        composeTestRule.onNodeWithTag("partner_topbar_theme_option_${targetTheme.id}").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.themeId.value == targetTheme.id &&
+                composeTestRule.onAllNodes(hasTestTag("partner_theme_picker_menu"))
+                    .fetchSemanticsNodes().isEmpty()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(targetTheme.id, vm.themeId.value)
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertDoesNotExist()
+
+        // Account hub logout button still exists
+        composeTestRule.onNodeWithTag("partner_bottom_nav_account").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_logout_button").performScrollTo().assertIsDisplayed()
+
+        // Drawer logout button still exists
+        composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_drawer_logout_button").assertIsDisplayed()
     }
 
     private fun samplePublicJobItemJson(
@@ -11331,145 +11414,6 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
-    fun quickApplyDialog_normalizesInputsAndPreservesIdempotencyKeyAcrossRetry() {
-        val briefId = "44444444-4444-4444-8444-444444444444"
-        val slug = "cong-ty-tnhh-luxshare-ict-$briefId"
-        val appId = "77777777-7777-4777-8777-777777777777"
-
-        data class CapturedApply(
-            val path: String,
-            val idempotencyKeyHeader: String?,
-            val cookieHeader: String?,
-            val bodyText: String
-        )
-
-        val capturedApplies = CopyOnWriteArrayList<CapturedApply>()
-        val publicServer = MockWebServer()
-        publicServer.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val path = request.path.orEmpty()
-                return when {
-                    request.method == "GET" && path.startsWith("/api/public/jobs") -> {
-                        MockResponse()
-                            .setResponseCode(200)
-                            .setHeader("Content-Type", "application/json")
-                            .setBody(samplePublicJobsListEnvelopeJson(samplePublicJobItemJson(briefId = briefId)))
-                    }
-                    request.method == "POST" && path == "/api/public/jobs/$slug/apply" -> {
-                        val bodyText = request.body.readUtf8()
-                        capturedApplies.add(
-                            CapturedApply(
-                                path = path,
-                                idempotencyKeyHeader = request.getHeader("Idempotency-Key"),
-                                cookieHeader = request.getHeader("Cookie"),
-                                bodyText = bodyText
-                            )
-                        )
-                        val isReplay = capturedApplies.size >= 2
-                        val statusCode = if (isReplay) 200 else 201
-                        MockResponse()
-                            .setResponseCode(statusCode)
-                            .setHeader("Content-Type", "application/json")
-                            .setBody(
-                                """
-                                {
-                                  "schema_version": 1,
-                                  "data": {
-                                    "status": "ACCEPTED",
-                                    "application_id": "$appId",
-                                    "submitted_at": "2026-11-30T11:15:00Z",
-                                    "idempotent_replay": $isReplay
-                                  }
-                                }
-                                """.trimIndent()
-                            )
-                    }
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-        }
-        publicServer.start()
-        registerCleanup { runCatching { publicServer.shutdown() } }
-
-        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
-
-        composeTestRule.setContent {
-            MyApplicationTheme {
-                PublicJobsPortalContent(service = publicJobsService)
-            }
-        }
-
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            composeTestRule.onAllNodes(hasTestTag("public_job_quick_apply_$slug"))
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("public_job_quick_apply_$slug").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("quick_apply_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("quick_apply_name_input").performTextReplacement("  Nguyễn   Văn A ")
-        composeTestRule.onNodeWithTag("quick_apply_phone_input").performTextReplacement("+84 964.984-866")
-
-        // First submission -> HTTP 201 idempotent_replay = false
-        composeTestRule.onNodeWithTag("quick_apply_submit_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            capturedApplies.size == 1 &&
-                composeTestRule.onAllNodes(hasTestTag("quick_apply_success_card"))
-                    .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("quick_apply_success_card").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Đã tiếp nhận hồ sơ ứng tuyển", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã hồ sơ: $appId", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Đã ghi nhận trước đó (không tạo trùng đơn)", useUnmergedTree = true)
-            .assertDoesNotExist()
-
-        assertEquals(1, capturedApplies.size)
-        val firstReq = capturedApplies[0]
-        val key1 = firstReq.idempotencyKeyHeader
-        assertNotNull(key1)
-        assertTrue(key1!!.isNotBlank())
-        assertNull(firstReq.cookieHeader)
-        val body1 = JSONObject(firstReq.bodyText)
-        assertEquals(setOf("applicant_name", "applicant_phone", "idempotency_key"), body1.keys().asSequence().toSet())
-        assertEquals("Nguyễn Văn A", body1.getString("applicant_name"))
-        assertEquals("0964984866", body1.getString("applicant_phone"))
-        assertEquals(key1, body1.getString("idempotency_key"))
-
-        // Retry / submit again without changing fields -> exact same Idempotency-Key + idempotent_replay = true UI
-        composeTestRule.onNodeWithTag("quick_apply_submit_button").assertIsEnabled().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            capturedApplies.size == 2 &&
-                composeTestRule.onAllNodes(
-                    hasText("Đã ghi nhận trước đó (không tạo trùng đơn)"),
-                    useUnmergedTree = true
-                ).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("quick_apply_success_card").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Đã ghi nhận trước đó (không tạo trùng đơn)", useUnmergedTree = true)
-            .assertIsDisplayed()
-
-        assertEquals(2, capturedApplies.size)
-        val secondReq = capturedApplies[1]
-        val key2 = secondReq.idempotencyKeyHeader
-        assertEquals(key1, key2)
-        assertNull(secondReq.cookieHeader)
-        val body2 = JSONObject(secondReq.bodyText)
-        assertEquals(setOf("applicant_name", "applicant_phone", "idempotency_key"), body2.keys().asSequence().toSet())
-        assertEquals("Nguyễn Văn A", body2.getString("applicant_name"))
-        assertEquals("0964984866", body2.getString("applicant_phone"))
-        assertEquals(key1, body2.getString("idempotency_key"))
-    }
-
-    @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     fun vendorFirstLogin_autoLoadsUnfilteredOverviewAndFitsThreePeriodChipsWithoutClipping() {
         val internalRecordedPaths = CopyOnWriteArrayList<String>()
@@ -11700,7 +11644,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
-    fun publicJobDetailDialog_keepsApplyCtaInsetSafeAndRendersStructuredHierarchyWithoutNullShiftRateClutter() {
+    fun publicJobDetailDialog_isReadOnlyWithinBoundedHeightAndRendersStructuredHierarchyWithoutNullShiftRateClutter() {
         val briefId = "55555555-5555-4555-8555-555555555555"
         val slugPrefix = "cong-ty-tnhh-tal-viet-nam"
         val slug = "$slugPrefix-$briefId"
@@ -11764,13 +11708,26 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Tap job card to open PublicJobDetailDialog
-        composeTestRule.onNodeWithTag("public_job_card_$slug").performClick()
+        // Read-only card: Quick Apply controls do NOT exist, only "Xem chi tiết" button is displayed
+        composeTestRule.onNodeWithText("Ứng tuyển ngay").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ứng tuyển nhanh").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_quick_apply_$slug").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_btn_$slug")
+            .assertIsDisplayed()
+            .assertTextEquals("Xem chi tiết")
+
+        // Tap "Xem chi tiết" to open PublicJobDetailDialog
+        composeTestRule.onNodeWithTag("public_job_detail_btn_$slug").performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            composeTestRule.onAllNodes(hasTestTag("public_job_detail_apply_button"))
-                .fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodes(hasTestTag("public_job_detail_dialog"))
+                .fetchSemanticsNodes().isNotEmpty() &&
+                composeTestRule.onAllNodes(hasTestTag("public_job_detail_loading"))
+                    .fetchSemanticsNodes().isEmpty() &&
+                composeTestRule.onAllNodes(hasText("1. Thông tin chung"))
+                    .fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.waitForIdle()
 
@@ -11779,36 +11736,41 @@ class WorkerUiAuthorizationRobolectricTest {
             recordedPaths.any { it.startsWith("/api/public/jobs/$slug") }
         )
 
-        // UAT #3: Pinned "Ứng tuyển nhanh" CTA stays cleanly inside the dialog & 800dp viewport with full height
+        // Read-only dialog: no quick-apply CTA exists
+        composeTestRule.onNodeWithText("Ứng tuyển ngay").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ứng tuyển nhanh").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_quick_apply_$slug").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+
+        // Dialog height stays cleanly bounded (<= 80% of viewport height) with bottom inside viewport
         val dialogBounds = composeTestRule.onNodeWithTag("public_job_detail_dialog")
             .assertIsDisplayed()
             .fetchSemanticsNode()
             .boundsInRoot
-        val applyButtonNode = composeTestRule.onNodeWithTag("public_job_detail_apply_button")
-        applyButtonNode.assertIsDisplayed()
-        applyButtonNode.assertTextEquals("Ứng tuyển nhanh")
-        val applyBounds = applyButtonNode.fetchSemanticsNode().boundsInRoot
-        val applyHeightDp = with(composeTestRule.density) { applyBounds.height.toDp().value }
         val viewportHeightPx = with(composeTestRule.density) { 800.dp.toPx() }
+        val maxBoundedHeightPx = viewportHeightPx * 0.80f
 
         assertTrue(
-            "Expected apply button top (${applyBounds.top}) >= dialog top (${dialogBounds.top})",
-            applyBounds.top >= dialogBounds.top - 1f
+            "Expected positive dialog height, actual=${dialogBounds.height}",
+            dialogBounds.height > 0f
         )
         assertTrue(
-            "Expected apply button bottom (${applyBounds.bottom}) <= dialog bottom (${dialogBounds.bottom})",
-            applyBounds.bottom <= dialogBounds.bottom + 1f
+            "Expected dialog height (${dialogBounds.height}) <= 80% of viewport ($maxBoundedHeightPx)",
+            dialogBounds.height <= maxBoundedHeightPx + 1f
+        )
+        assertTrue(
+            "Expected dialog top (${dialogBounds.top}) >= 0",
+            dialogBounds.top >= -1f
         )
         assertTrue(
             "Expected dialog bottom (${dialogBounds.bottom}) <= viewport height ($viewportHeightPx)",
             dialogBounds.bottom <= viewportHeightPx + 1f
         )
-        assertTrue(
-            "Expected unclipped apply button height >= 40dp, actual=${applyHeightDp}dp",
-            applyHeightDp >= 40f
-        )
 
-        // UAT #4: Hierarchical 4-section layout and 4 compensation sub-groups render cleanly
+        // Hero KPI tile displays concise label "Thu nhập"
+        composeTestRule.onNodeWithText("Thu nhập").assertIsDisplayed()
+
+        // Hierarchical 4-section layout and 4 compensation sub-groups render cleanly
         composeTestRule.onNodeWithText("1. Thông tin chung").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("2. Yêu cầu ứng viên").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("3. Lương, thưởng và phúc lợi").performScrollTo().assertIsDisplayed()
@@ -11833,7 +11795,106 @@ class WorkerUiAuthorizationRobolectricTest {
             composeTestRule.onNodeWithText(shiftLabel).assertDoesNotExist()
         }
 
-        // Bottom CTA remains pinned and visible even after scrolling down to Section 4
-        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertIsDisplayed()
+        // Quick-apply CTA remains absent even after scrolling down to Section 4
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun loginScreen_savesAndFiltersAccountsSeparatelyForHrpAndPartner() {
+        val savedAccounts = listOf(
+            SavedLoginAccount(
+                identifier = "nv.hrp@hrpartner.vn",
+                password = "HrpPass#1",
+                displayName = "HRP Mới",
+                savedAtMillis = 4_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+            ),
+            SavedLoginAccount(
+                identifier = "dhr.vd",
+                password = "PartnerPass#1",
+                displayName = "VD DHR",
+                savedAtMillis = 3_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            ),
+            SavedLoginAccount(
+                identifier = "ql.hrp@hrpartner.vn",
+                password = "HrpPass#2",
+                displayName = "HRP Cũ",
+                savedAtMillis = 2_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+            ),
+            SavedLoginAccount(
+                identifier = "ctv.an",
+                password = "PartnerPass#2",
+                displayName = "CTV An",
+                savedAtMillis = 1_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            )
+        )
+        val removedForType = mutableListOf<Pair<String, LoginAccountType>>()
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                LoginScreen(
+                    busy = false,
+                    error = null,
+                    savedAccounts = savedAccounts,
+                    onRemoveSavedAccountForType = { id, type ->
+                        removedForType.add(id to type)
+                    },
+                    onLoginSubmit = { _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Default HRP tab shows ONLY HRP saved chips, hides Partner chips, and auto-fills latest HRP account
+        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("nv.hrp@hrpartner.vn")
+
+        // 2. Tap PARTNER tab -> shows ONLY Partner saved chips, hides HRP chips, and auto-fills latest Partner account
+        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("dhr.vd")
+
+        // 3. Tap remove on a Partner saved chip -> triggers onRemoveSavedAccountForType(id, LoginAccountType.PARTNER)
+        composeTestRule.onNodeWithTag("remove_saved_account_ctv.an")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf("ctv.an" to LoginAccountType.PARTNER), removedForType)
+
+        // 4. Tap HRP tab -> restores HRP saved chips and auto-fills latest HRP account
+        composeTestRule.onNodeWithTag("login_type_HRP").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("nv.hrp@hrpartner.vn")
     }
 }
