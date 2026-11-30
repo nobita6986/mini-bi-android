@@ -169,10 +169,11 @@ fun <T> HrpShellBottomBar(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+        val isCompactTabBar = items.size >= 5
         val currentDensity = LocalDensity.current
         val bottomBarDensity = Density(
             density = currentDensity.density,
-            fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
+            fontScale = currentDensity.fontScale.coerceAtMost(if (isCompactTabBar) 1.0f else 1.05f)
         )
         CompositionLocalProvider(LocalDensity provides bottomBarDensity) {
             Surface(
@@ -224,7 +225,7 @@ fun <T> HrpShellBottomBar(
                                     },
                                     role = Role.Tab
                                 )
-                                .padding(horizontal = 1.dp, vertical = 6.dp)
+                                .padding(horizontal = if (isCompactTabBar) 0.dp else 1.dp, vertical = 6.dp)
                                 .testTag("${itemTestTagPrefix}${item.route}"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -248,9 +249,9 @@ fun <T> HrpShellBottomBar(
                             Text(
                                 text = item.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    letterSpacing = (-0.2).sp
+                                    fontSize = if (isCompactTabBar) 10.sp else 11.sp,
+                                    lineHeight = if (isCompactTabBar) 13.sp else 14.sp,
+                                    letterSpacing = if (isCompactTabBar) (-0.3).sp else (-0.2).sp
                                 ),
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = itemTint,

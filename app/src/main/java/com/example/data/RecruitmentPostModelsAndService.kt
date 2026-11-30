@@ -272,14 +272,14 @@ object RecruitmentPostContract {
     const val MAX_EXPECTED_HEADCOUNT = 1_000_000
     const val UNPROVIDED_LABEL = "Chưa cung cấp"
 
-    private val UUID_PATTERN = Regex(
+    internal val UUID_PATTERN = Regex(
         "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     )
     private val PROJECT_ID_PATTERN = Regex("^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
     private val VND_STRING_PATTERN = Regex("^(0|[1-9][0-9]*)$")
-    private val LABOR_TYPE_KEY_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_]{0,63}$")
-    private val LOCATION_CODE_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-    private val ISO_TIMESTAMP_PATTERN = Regex(
+    internal val LABOR_TYPE_KEY_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_]{0,63}$")
+    internal val LOCATION_CODE_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    internal val ISO_TIMESTAMP_PATTERN = Regex(
         "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
     )
     private val MAX_SAFE_VND = BigInteger.valueOf(9_007_199_254_740_991L)
@@ -647,30 +647,153 @@ object RecruitmentPostContract {
         )
     }
 
-    fun toDetailViewModel(item: RecruitmentPostItem): RecruitmentPostDetailViewModel {
-        val environmentTypesDisplay = if (item.general.environmentTypes.isNotEmpty()) {
-            item.general.environmentTypes.joinToString(", ") { code ->
+    internal fun formatEnvironmentTypes(environmentTypes: List<String>): String {
+        return if (environmentTypes.isNotEmpty()) {
+            environmentTypes.joinToString(", ") { code ->
                 ENVIRONMENT_TYPE_LABELS[code] ?: code
             }
         } else {
             UNPROVIDED_LABEL
         }
-        val workPosturesDisplay = if (item.general.workPostures.isNotEmpty()) {
-            item.general.workPostures.joinToString(", ") { code ->
+    }
+
+    internal fun formatWorkPostures(workPostures: List<String>): String {
+        return if (workPostures.isNotEmpty()) {
+            workPostures.joinToString(", ") { code ->
                 WORK_POSTURE_LABELS[code] ?: code
             }
         } else {
             UNPROVIDED_LABEL
         }
-        val shiftPatternDisplay = SHIFT_PATTERN_LABELS[item.general.shiftPattern] ?: UNPROVIDED_LABEL
-        val laborTypesDisplay = if (item.general.laborTypes.isNotEmpty()) {
-            item.general.laborTypes.joinToString(", ") { it.displayName }
+    }
+
+    internal fun formatLaborTypes(laborTypes: List<RecruitmentPostLaborTypeSummary>): String {
+        return if (laborTypes.isNotEmpty()) {
+            laborTypes.joinToString(", ") { it.displayName }
         } else {
             UNPROVIDED_LABEL
         }
+    }
+
+    fun toDetailCandidateViewModel(
+        candidate: RecruitmentPostCandidateSection,
+        genderLabelOverride: String? = null
+    ): RecruitmentPostDetailCandidateViewModel {
+        val cleanGenderOverride = genderLabelOverride?.trim()?.takeIf { it.isNotEmpty() }
+        return RecruitmentPostDetailCandidateViewModel(
+            ageFromDisplay = formatAgeBound(candidate.ageMin),
+            ageToDisplay = formatAgeBound(candidate.ageMax),
+            ageRangeDisplay = formatAgeRange(candidate.ageMin, candidate.ageMax),
+            genderDisplay = cleanGenderOverride
+                ?: GENDER_REQUIREMENT_LABELS[candidate.genderRequirement]
+                ?: UNPROVIDED_LABEL,
+            minimumEducationDisplay = EDUCATION_REQUIREMENT_LABELS[candidate.educationRequirement]
+                ?: UNPROVIDED_LABEL,
+            experienceRequiredDisplay = if (candidate.experienceRequired) "Có" else "Không",
+            experienceDetailsDisplay = if (candidate.experienceRequired) {
+                formatText(candidate.experienceDetails)
+            } else {
+                "Không yêu cầu kinh nghiệm"
+            },
+            acceptsFormerWorkersDisplay = if (candidate.acceptFormerCustomerWorkers) {
+                "Có nhận"
+            } else {
+                "Không nhận"
+            },
+            entryTestFormatDisplay = formatText(candidate.entryAssessmentText),
+            otherRequirementsDisplay = formatText(candidate.otherRequirementsText)
+        )
+    }
+
+    fun toDetailCompensationViewModel(
+        compensation: RecruitmentPostCompensationSection
+    ): RecruitmentPostDetailCompensationViewModel {
+        return RecruitmentPostDetailCompensationViewModel(
+            baseSalaryVndDisplay = formatVnd(compensation.baseSalaryVnd),
+            baseSalaryConditionsDisplay = formatText(compensation.baseSalaryConditions),
+            attendanceBonusVndDisplay = formatVnd(compensation.attendanceBonusVnd),
+            attendanceBonusConditionsDisplay = formatText(compensation.attendanceBonusConditions),
+            livingAllowanceVndDisplay = formatVnd(compensation.livingAllowanceVnd),
+            livingAllowanceConditionsDisplay = formatText(compensation.livingAllowanceConditions),
+            seniorityAllowanceVndDisplay = formatVnd(compensation.seniorityAllowanceVnd),
+            seniorityAllowanceConditionsDisplay = formatText(compensation.seniorityAllowanceConditions),
+            eyesightAllowanceVndDisplay = formatVnd(compensation.eyesightAllowanceVnd),
+            eyesightAllowanceConditionsDisplay = formatText(compensation.eyesightAllowanceConditions),
+            otherAllowanceTextDisplay = formatText(compensation.otherAllowanceText),
+            averageIncomeMinVndDisplay = formatVnd(compensation.averageIncomeMinVnd),
+            averageIncomeMaxVndDisplay = formatVnd(compensation.averageIncomeMaxVnd),
+            incomeRangeDisplay = formatIncomeRange(
+                compensation.averageIncomeMinVnd,
+                compensation.averageIncomeMaxVnd
+            ),
+            salaryPaymentScheduleDisplay = formatText(compensation.salaryPaymentSchedule),
+            salaryAdvanceAvailableDisplay = if (compensation.salaryAdvanceAvailable) "Có" else "Không",
+            salaryAdvanceAmountVndDisplay = if (compensation.salaryAdvanceAvailable) {
+                formatVnd(compensation.salaryAdvanceAmountVnd)
+            } else {
+                UNPROVIDED_LABEL
+            },
+            salaryAdvanceScheduleDisplay = if (compensation.salaryAdvanceAvailable) {
+                formatText(compensation.salaryAdvanceSchedule)
+            } else {
+                UNPROVIDED_LABEL
+            },
+            weeklySalaryAvailableDisplay = if (compensation.weeklySalaryAvailable) "Có" else "Không",
+            weeklySalaryPaymentScheduleDisplay = if (compensation.weeklySalaryAvailable) {
+                formatText(compensation.weeklySalaryPaymentSchedule)
+            } else {
+                UNPROVIDED_LABEL
+            },
+            dayShift8hVndDisplay = formatVnd(compensation.dayShift8hVnd),
+            dayShift11hVndDisplay = formatVnd(compensation.dayShift11hVnd),
+            nightShift8hVndDisplay = formatVnd(compensation.nightShift8hVnd),
+            nightShift11hVndDisplay = formatVnd(compensation.nightShift11hVnd),
+            sundayDay11hVndDisplay = formatVnd(compensation.sundayDay11hVnd),
+            sundayNight11hVndDisplay = formatVnd(compensation.sundayNight11hVnd),
+            holidayDay11hVndDisplay = formatVnd(compensation.holidayDay11hVnd),
+            holidayNight11hVndDisplay = formatVnd(compensation.holidayNight11hVnd),
+            ppeProvidedDisplay = if (compensation.ppeProvided) "Có cấp phát" else "Không",
+            ppeDetailsDisplay = formatText(compensation.ppeDetails),
+            otherBenefitsDisplay = formatText(compensation.otherBenefits)
+        )
+    }
+
+    fun toDetailDocumentsViewModel(
+        documents: RecruitmentPostDocumentsSection
+    ): RecruitmentPostDetailDocumentsViewModel {
         val docRequiredLabel: (Boolean) -> String = { required ->
             if (required) "Có yêu cầu" else "Không"
         }
+        return RecruitmentPostDetailDocumentsViewModel(
+            requireOriginalCccdAndCopy = documents.requireOriginalCccdAndCopy,
+            requireOriginalCccdAndCopyDisplay = docRequiredLabel(documents.requireOriginalCccdAndCopy),
+            requireCertifiedResume = documents.requireCertifiedResume,
+            requireCertifiedResumeDisplay = docRequiredLabel(documents.requireCertifiedResume),
+            requireHealthCertificateWithin6Months = documents.requireHealthCertificateWithin6Months,
+            requireHealthCertificateWithin6MonthsDisplay = docRequiredLabel(
+                documents.requireHealthCertificateWithin6Months
+            ),
+            requirePhoto3x4 = documents.requirePhoto3x4,
+            requirePhoto3x4Display = docRequiredLabel(documents.requirePhoto3x4),
+            requireDegreeOrCertificate = documents.requireDegreeOrCertificate,
+            requireDegreeOrCertificateDisplay = docRequiredLabel(documents.requireDegreeOrCertificate),
+            requireSocialInsuranceBook = documents.requireSocialInsuranceBook,
+            requireSocialInsuranceBookDisplay = docRequiredLabel(documents.requireSocialInsuranceBook),
+            requireOtherDocuments = documents.requireOtherDocuments,
+            requireOtherDocumentsDisplay = docRequiredLabel(documents.requireOtherDocuments),
+            otherDocumentsTextDisplay = if (documents.requireOtherDocuments) {
+                formatText(documents.otherDocumentsText)
+            } else {
+                "Không yêu cầu giấy tờ khác"
+            }
+        )
+    }
+
+    fun toDetailViewModel(item: RecruitmentPostItem): RecruitmentPostDetailViewModel {
+        val environmentTypesDisplay = formatEnvironmentTypes(item.general.environmentTypes)
+        val workPosturesDisplay = formatWorkPostures(item.general.workPostures)
+        val shiftPatternDisplay = SHIFT_PATTERN_LABELS[item.general.shiftPattern] ?: UNPROVIDED_LABEL
+        val laborTypesDisplay = formatLaborTypes(item.general.laborTypes)
         val createdByDisplayName = formatText(item.createdByDisplayName)
 
         return RecruitmentPostDetailViewModel(
@@ -700,98 +823,9 @@ object RecruitmentPostContract {
                 supplyScheduleTextDisplay = formatText(item.general.supplyScheduleText),
                 expectedHeadcountDisplay = formatHeadcount(item.general.expectedHeadcount)
             ),
-            section2CandidateRequirements = RecruitmentPostDetailCandidateViewModel(
-                ageFromDisplay = formatAgeBound(item.candidate.ageMin),
-                ageToDisplay = formatAgeBound(item.candidate.ageMax),
-                ageRangeDisplay = formatAgeRange(item.candidate.ageMin, item.candidate.ageMax),
-                genderDisplay = GENDER_REQUIREMENT_LABELS[item.candidate.genderRequirement] ?: UNPROVIDED_LABEL,
-                minimumEducationDisplay = EDUCATION_REQUIREMENT_LABELS[item.candidate.educationRequirement]
-                    ?: UNPROVIDED_LABEL,
-                experienceRequiredDisplay = if (item.candidate.experienceRequired) "Có" else "Không",
-                experienceDetailsDisplay = if (item.candidate.experienceRequired) {
-                    formatText(item.candidate.experienceDetails)
-                } else {
-                    "Không yêu cầu kinh nghiệm"
-                },
-                acceptsFormerWorkersDisplay = if (item.candidate.acceptFormerCustomerWorkers) {
-                    "Có nhận"
-                } else {
-                    "Không nhận"
-                },
-                entryTestFormatDisplay = formatText(item.candidate.entryAssessmentText),
-                otherRequirementsDisplay = formatText(item.candidate.otherRequirementsText)
-            ),
-            section3CompensationBenefits = RecruitmentPostDetailCompensationViewModel(
-                baseSalaryVndDisplay = formatVnd(item.compensation.baseSalaryVnd),
-                baseSalaryConditionsDisplay = formatText(item.compensation.baseSalaryConditions),
-                attendanceBonusVndDisplay = formatVnd(item.compensation.attendanceBonusVnd),
-                attendanceBonusConditionsDisplay = formatText(item.compensation.attendanceBonusConditions),
-                livingAllowanceVndDisplay = formatVnd(item.compensation.livingAllowanceVnd),
-                livingAllowanceConditionsDisplay = formatText(item.compensation.livingAllowanceConditions),
-                seniorityAllowanceVndDisplay = formatVnd(item.compensation.seniorityAllowanceVnd),
-                seniorityAllowanceConditionsDisplay = formatText(item.compensation.seniorityAllowanceConditions),
-                eyesightAllowanceVndDisplay = formatVnd(item.compensation.eyesightAllowanceVnd),
-                eyesightAllowanceConditionsDisplay = formatText(item.compensation.eyesightAllowanceConditions),
-                otherAllowanceTextDisplay = formatText(item.compensation.otherAllowanceText),
-                averageIncomeMinVndDisplay = formatVnd(item.compensation.averageIncomeMinVnd),
-                averageIncomeMaxVndDisplay = formatVnd(item.compensation.averageIncomeMaxVnd),
-                incomeRangeDisplay = formatIncomeRange(
-                    item.compensation.averageIncomeMinVnd,
-                    item.compensation.averageIncomeMaxVnd
-                ),
-                salaryPaymentScheduleDisplay = formatText(item.compensation.salaryPaymentSchedule),
-                salaryAdvanceAvailableDisplay = if (item.compensation.salaryAdvanceAvailable) "Có" else "Không",
-                salaryAdvanceAmountVndDisplay = if (item.compensation.salaryAdvanceAvailable) {
-                    formatVnd(item.compensation.salaryAdvanceAmountVnd)
-                } else {
-                    UNPROVIDED_LABEL
-                },
-                salaryAdvanceScheduleDisplay = if (item.compensation.salaryAdvanceAvailable) {
-                    formatText(item.compensation.salaryAdvanceSchedule)
-                } else {
-                    UNPROVIDED_LABEL
-                },
-                weeklySalaryAvailableDisplay = if (item.compensation.weeklySalaryAvailable) "Có" else "Không",
-                weeklySalaryPaymentScheduleDisplay = if (item.compensation.weeklySalaryAvailable) {
-                    formatText(item.compensation.weeklySalaryPaymentSchedule)
-                } else {
-                    UNPROVIDED_LABEL
-                },
-                dayShift8hVndDisplay = formatVnd(item.compensation.dayShift8hVnd),
-                dayShift11hVndDisplay = formatVnd(item.compensation.dayShift11hVnd),
-                nightShift8hVndDisplay = formatVnd(item.compensation.nightShift8hVnd),
-                nightShift11hVndDisplay = formatVnd(item.compensation.nightShift11hVnd),
-                sundayDay11hVndDisplay = formatVnd(item.compensation.sundayDay11hVnd),
-                sundayNight11hVndDisplay = formatVnd(item.compensation.sundayNight11hVnd),
-                holidayDay11hVndDisplay = formatVnd(item.compensation.holidayDay11hVnd),
-                holidayNight11hVndDisplay = formatVnd(item.compensation.holidayNight11hVnd),
-                ppeProvidedDisplay = if (item.compensation.ppeProvided) "Có cấp phát" else "Không",
-                ppeDetailsDisplay = formatText(item.compensation.ppeDetails),
-                otherBenefitsDisplay = formatText(item.compensation.otherBenefits)
-            ),
-            section4ApplicationDocuments = RecruitmentPostDetailDocumentsViewModel(
-                requireOriginalCccdAndCopy = item.documents.requireOriginalCccdAndCopy,
-                requireOriginalCccdAndCopyDisplay = docRequiredLabel(item.documents.requireOriginalCccdAndCopy),
-                requireCertifiedResume = item.documents.requireCertifiedResume,
-                requireCertifiedResumeDisplay = docRequiredLabel(item.documents.requireCertifiedResume),
-                requireHealthCertificateWithin6Months = item.documents.requireHealthCertificateWithin6Months,
-                requireHealthCertificateWithin6MonthsDisplay = docRequiredLabel(
-                    item.documents.requireHealthCertificateWithin6Months
-                ),
-                requirePhoto3x4 = item.documents.requirePhoto3x4,
-                requirePhoto3x4Display = docRequiredLabel(item.documents.requirePhoto3x4),
-                requireDegreeOrCertificate = item.documents.requireDegreeOrCertificate,
-                requireDegreeOrCertificateDisplay = docRequiredLabel(item.documents.requireDegreeOrCertificate),
-                requireSocialInsuranceBook = item.documents.requireSocialInsuranceBook,
-                requireSocialInsuranceBookDisplay = docRequiredLabel(item.documents.requireSocialInsuranceBook),
-                requireOtherDocuments = item.documents.requireOtherDocuments,
-                requireOtherDocumentsDisplay = docRequiredLabel(item.documents.requireOtherDocuments),
-                otherDocumentsTextDisplay = if (item.documents.requireOtherDocuments) {
-                    formatText(item.documents.otherDocumentsText)
-                } else {
-                    "Không yêu cầu giấy tờ khác"
-                }
-            )
+            section2CandidateRequirements = toDetailCandidateViewModel(item.candidate),
+            section3CompensationBenefits = toDetailCompensationViewModel(item.compensation),
+            section4ApplicationDocuments = toDetailDocumentsViewModel(item.documents)
         )
     }
 
@@ -1074,15 +1108,8 @@ object RecruitmentPostContract {
         )
     }
 
-    private fun parseGeneralSection(obj: JSONObject): RecruitmentPostGeneralSection {
-        requireExactKeys(obj, GENERAL_KEYS, "general")
-        val customerName = requireNonEmptyString(obj, "customer_name")
-        val investmentOrigin = requireNullableNonEmptyString(obj, "investment_origin")
-        val manufacturingIndustry = requireNullableNonEmptyString(obj, "manufacturing_industry")
-        val jobDescription = requireNonEmptyString(obj, "job_description")
-
-        val envArr = obj.optJSONArray("environment_types")
-            ?: throw contractInvalid("environment_types phải là mảng.")
+    internal fun parseEnvironmentTypesArray(envArr: JSONArray?): List<String> {
+        if (envArr == null) throw contractInvalid("environment_types phải là mảng.")
         if (envArr.length() > ENVIRONMENT_TYPE_LABELS.size) {
             throw contractInvalid("environment_types vượt quá số lượng tối đa.")
         }
@@ -1096,9 +1123,11 @@ object RecruitmentPostContract {
             }
             environmentTypes.add(trimmed)
         }
+        return environmentTypes
+    }
 
-        val postureArr = obj.optJSONArray("work_postures")
-            ?: throw contractInvalid("work_postures phải là mảng.")
+    internal fun parseWorkPosturesArray(postureArr: JSONArray?): List<String> {
+        if (postureArr == null) throw contractInvalid("work_postures phải là mảng.")
         if (postureArr.length() > WORK_POSTURE_LABELS.size) {
             throw contractInvalid("work_postures vượt quá số lượng tối đa.")
         }
@@ -1112,21 +1141,11 @@ object RecruitmentPostContract {
             }
             workPostures.add(trimmed)
         }
+        return workPostures
+    }
 
-        val shiftPattern = requireNonEmptyString(obj, "shift_pattern")
-        if (shiftPattern !in SHIFT_PATTERN_LABELS.keys) {
-            throw contractInvalid("shift_pattern không hợp lệ.")
-        }
-        val shiftDetails = requireNullableNonEmptyString(obj, "shift_details")
-        if (shiftPattern == "OTHER" && shiftDetails == null) {
-            throw contractInvalid("shift_pattern=OTHER bắt buộc có shift_details.")
-        }
-
-        val managerName = requireNonEmptyString(obj, "manager_name")
-        val managerPhone = requireNonEmptyString(obj, "manager_phone")
-
-        val laborArr = obj.optJSONArray("labor_types")
-            ?: throw contractInvalid("labor_types phải là mảng.")
+    internal fun parseLaborTypesArray(laborArr: JSONArray?): List<RecruitmentPostLaborTypeSummary> {
+        if (laborArr == null) throw contractInvalid("labor_types phải là mảng.")
         if (laborArr.length() == 0) {
             throw contractInvalid("labor_types không được rỗng.")
         }
@@ -1143,6 +1162,32 @@ object RecruitmentPostContract {
             val displayName = requireNonEmptyString(ltObj, "display_name")
             laborTypes.add(RecruitmentPostLaborTypeSummary(laborTypeKey = key, displayName = displayName))
         }
+        return laborTypes
+    }
+
+    private fun parseGeneralSection(obj: JSONObject): RecruitmentPostGeneralSection {
+        requireExactKeys(obj, GENERAL_KEYS, "general")
+        val customerName = requireNonEmptyString(obj, "customer_name")
+        val investmentOrigin = requireNullableNonEmptyString(obj, "investment_origin")
+        val manufacturingIndustry = requireNullableNonEmptyString(obj, "manufacturing_industry")
+        val jobDescription = requireNonEmptyString(obj, "job_description")
+
+        val environmentTypes = parseEnvironmentTypesArray(obj.optJSONArray("environment_types"))
+        val workPostures = parseWorkPosturesArray(obj.optJSONArray("work_postures"))
+
+        val shiftPattern = requireNonEmptyString(obj, "shift_pattern")
+        if (shiftPattern !in SHIFT_PATTERN_LABELS.keys) {
+            throw contractInvalid("shift_pattern không hợp lệ.")
+        }
+        val shiftDetails = requireNullableNonEmptyString(obj, "shift_details")
+        if (shiftPattern == "OTHER" && shiftDetails == null) {
+            throw contractInvalid("shift_pattern=OTHER bắt buộc có shift_details.")
+        }
+
+        val managerName = requireNonEmptyString(obj, "manager_name")
+        val managerPhone = requireNonEmptyString(obj, "manager_phone")
+
+        val laborTypes = parseLaborTypesArray(obj.optJSONArray("labor_types"))
 
         val supplyScheduleText = requireNullableNonEmptyString(obj, "supply_schedule_text")
         val expectedHeadcount = requireNullableInt(obj, "expected_headcount", 0, MAX_EXPECTED_HEADCOUNT)
@@ -1208,7 +1253,7 @@ object RecruitmentPostContract {
         )
     }
 
-    private fun parseCompensationSection(obj: JSONObject): RecruitmentPostCompensationSection {
+    internal fun parseCompensationSection(obj: JSONObject): RecruitmentPostCompensationSection {
         requireExactKeys(obj, COMPENSATION_KEYS, "compensation")
         val baseSalaryVnd = requireNullableVndString(obj, "base_salary_vnd")
         val baseSalaryConditions = requireNullableNonEmptyString(obj, "base_salary_conditions")
@@ -1286,7 +1331,7 @@ object RecruitmentPostContract {
         )
     }
 
-    private fun parseDocumentsSection(obj: JSONObject): RecruitmentPostDocumentsSection {
+    internal fun parseDocumentsSection(obj: JSONObject): RecruitmentPostDocumentsSection {
         requireExactKeys(obj, DOCUMENTS_KEYS, "documents")
         val requireOriginalCccdAndCopy = requireBoolean(obj, "require_original_cccd_and_copy")
         val requireCertifiedResume = requireBoolean(obj, "require_certified_resume")
@@ -1316,7 +1361,7 @@ object RecruitmentPostContract {
         )
     }
 
-    private fun requireExactKeys(obj: JSONObject, expectedKeys: Set<String>, label: String) {
+    internal fun requireExactKeys(obj: JSONObject, expectedKeys: Set<String>, label: String) {
         val actualKeys = HashSet<String>()
         val iter = obj.keys()
         while (iter.hasNext()) {
@@ -1327,7 +1372,7 @@ object RecruitmentPostContract {
         }
     }
 
-    private fun requireNonEmptyString(obj: JSONObject, key: String): String {
+    internal fun requireNonEmptyString(obj: JSONObject, key: String): String {
         if (!obj.has(key) || obj.isNull(key)) {
             throw contractInvalid("Thiếu trường chuỗi bắt buộc $key.")
         }
@@ -1342,7 +1387,7 @@ object RecruitmentPostContract {
         return trimmed
     }
 
-    private fun requireNullableNonEmptyString(obj: JSONObject, key: String): String? {
+    internal fun requireNullableNonEmptyString(obj: JSONObject, key: String): String? {
         if (!obj.has(key)) {
             throw contractInvalid("Thiếu trường $key.")
         }
@@ -1368,7 +1413,7 @@ object RecruitmentPostContract {
         return value
     }
 
-    private fun requireUuid(obj: JSONObject, key: String): String {
+    internal fun requireUuid(obj: JSONObject, key: String): String {
         val value = requireNonEmptyString(obj, key)
         if (!UUID_PATTERN.matches(value)) {
             throw contractInvalid("Trường $key không đúng định dạng UUID.")
@@ -1376,7 +1421,7 @@ object RecruitmentPostContract {
         return value.lowercase(Locale.ROOT)
     }
 
-    private fun requireIsoTimestamp(obj: JSONObject, key: String): String {
+    internal fun requireIsoTimestamp(obj: JSONObject, key: String): String {
         val value = requireNonEmptyString(obj, key)
         if (!ISO_TIMESTAMP_PATTERN.matches(value)) {
             throw contractInvalid("Trường $key không đúng định dạng thời gian ISO.")
@@ -1384,7 +1429,7 @@ object RecruitmentPostContract {
         return value
     }
 
-    private fun requireBoolean(obj: JSONObject, key: String): Boolean {
+    internal fun requireBoolean(obj: JSONObject, key: String): Boolean {
         if (!obj.has(key) || obj.isNull(key)) {
             throw contractInvalid("Thiếu trường boolean $key.")
         }
@@ -1395,13 +1440,13 @@ object RecruitmentPostContract {
         return raw
     }
 
-    private fun requirePositiveInt(obj: JSONObject, key: String, min: Int, max: Int): Int {
+    internal fun requirePositiveInt(obj: JSONObject, key: String, min: Int, max: Int): Int {
         val v = requireNullableInt(obj, key, min, max)
             ?: throw contractInvalid("Trường $key không được null.")
         return v
     }
 
-    private fun requireNullableInt(obj: JSONObject, key: String, min: Int, max: Int): Int? {
+    internal fun requireNullableInt(obj: JSONObject, key: String, min: Int, max: Int): Int? {
         if (!obj.has(key)) {
             throw contractInvalid("Thiếu trường $key.")
         }

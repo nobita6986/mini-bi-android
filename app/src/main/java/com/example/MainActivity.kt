@@ -78,6 +78,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.HrpBulletinManager
+import com.example.data.PublicJobsPortalService
 import com.example.data.TaskReminderManager
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
@@ -97,6 +98,7 @@ import com.example.ui.screens.HrpBulletinDialog
 import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
+import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
@@ -178,7 +180,8 @@ internal fun resolveBrandBadgeLabel(serverUrl: String = BuildConfig.DEFAULT_SERV
 fun MiniBiAppRoot(
     viewModel: MiniBiViewModel,
     pendingBulletinId: String? = null,
-    onConsumePendingBulletinId: () -> Unit = {}
+    onConsumePendingBulletinId: () -> Unit = {},
+    publicJobsService: PublicJobsPortalService? = null
 ) {
     val sessionBootstrapping by viewModel.sessionBootstrapping.collectAsStateWithLifecycle()
     val actor by viewModel.currentActor.collectAsStateWithLifecycle()
@@ -197,6 +200,9 @@ fun MiniBiAppRoot(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hapticFeedback = LocalHapticFeedback.current
+    val activePublicJobsService = remember(publicJobsService) {
+        publicJobsService ?: PublicJobsPortalService()
+    }
 
     if (sessionBootstrapping) {
         Scaffold(
@@ -283,6 +289,9 @@ fun MiniBiAppRoot(
             brandBadgeLabel = brandBadgeLabel,
             savedAccounts = savedAccounts,
             onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
+            onRemoveSavedAccountForType = { id, type ->
+                viewModel.removeSavedAccount(id, type.storageAccountType)
+            },
             onLoginSubmit = { identifier, password, rememberAccount, accountType ->
                 viewModel.login(
                     identifier = identifier,
@@ -300,6 +309,9 @@ fun MiniBiAppRoot(
             actor = authenticatedActor,
             viewModel = viewModel,
             brandBadgeLabel = brandBadgeLabel,
+            publicJobsContent = {
+                PublicJobsPortalContent(service = activePublicJobsService)
+            },
             onLogout = { viewModel.logout() }
         )
         return

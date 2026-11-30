@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,11 +20,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +53,8 @@ import kotlin.math.ceil
 
 @Composable
 fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
+    val actor by viewModel.currentActor.collectAsStateWithLifecycle()
+    val loginBusy by viewModel.loginBusy.collectAsStateWithLifecycle()
     val workersPage by viewModel.partnerWorkersPage.collectAsStateWithLifecycle()
     val loading by viewModel.partnerWorkersLoading.collectAsStateWithLifecycle()
     val error by viewModel.partnerWorkersError.collectAsStateWithLifecycle()
@@ -70,8 +75,10 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
         )
     }
 
-    LaunchedEffect(Unit) {
-        fetchPage(page = 1)
+    LaunchedEffect(actor?.appUserId, loginBusy) {
+        if (actor != null && !loginBusy && !loading) {
+            fetchPage(page = 1)
+        }
     }
 
     val projectOptions = remember(workersPage) {
@@ -176,6 +183,16 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
                         Text("Tìm kiếm")
                     }
                 }
+
+                if (loading && workersPage != null) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = SemanticColors.SurfaceBorder
+                    )
+                }
             }
         }
 
@@ -200,12 +217,27 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
                     border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = errMsg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SemanticColors.ErrorText,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SemanticColors.ErrorText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { fetchPage(page = workersPage?.page ?: 1) },
+                            enabled = !loading,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Thử lại", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }

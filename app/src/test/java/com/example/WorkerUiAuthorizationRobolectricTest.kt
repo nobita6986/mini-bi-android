@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -46,6 +48,7 @@ import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.PartnerAccount
 import com.example.data.PartnerFooterTab
+import com.example.data.PublicJobsPortalService
 import com.example.data.SavedLoginAccount
 import com.example.data.WorkReportFieldSpec
 import com.example.data.WorkReportObligationEntity
@@ -58,15 +61,18 @@ import com.example.ui.screens.AttendanceHistoryCard
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.DynamicWorkReportFormCard
+import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.ProfileAndPhotoSyncStatusCards
+import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.WorkerOperationsRowCard
 import com.example.ui.screens.WorkerPrivilegedEditDialog
 import com.example.ui.screens.WorkerProposeChangeDialog
 import com.example.ui.screens.WorkersAndDirectEntryScreen
 import com.example.ui.screens.formatIsoToVietnamDateTime
 import com.example.ui.screens.resolveVisibleWorkerTabs
+import com.example.ui.theme.MiniBiThemes
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +85,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -8034,9 +8041,12 @@ class WorkerUiAuthorizationRobolectricTest {
                 )
             }
         }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            composeTestRule.onAllNodes(hasText("Hôm nay: 2 lượt"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.waitForIdle()
-
-        // Hero card removes redundant actor.displayName and renders static digital clock cleanly under Robolectric
         composeTestRule.onNodeWithText("Ghi nhận Chấm công").assertIsDisplayed()
         composeTestRule.onNodeWithText("Tên Actor Không Hiện Trên Hero P2").assertDoesNotExist()
         composeTestRule.onNodeWithTag("attendance_live_digital_clock").assertIsDisplayed()
@@ -10329,7 +10339,8 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("partner_topbar_user_fullname", useUnmergedTree = true)
             .assertTextEquals(displayName)
             .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("partner_topbar_logout").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_theme_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_logout").assertDoesNotExist()
         composeTestRule.onNodeWithText("Cổng Vendor").assertDoesNotExist()
         composeTestRule.onNodeWithText("Cổng Cộng tác viên").assertDoesNotExist()
     }
@@ -10697,6 +10708,14 @@ class WorkerUiAuthorizationRobolectricTest {
         PartnerFooterTab.entries.forEach { tab ->
             composeTestRule.onNodeWithTag("partner_drawer_item_${tab.route}").assertIsDisplayed()
         }
+        val drawerPublicJobsTop = composeTestRule.onNodeWithTag("partner_drawer_item_public_jobs")
+            .fetchSemanticsNode().boundsInRoot.top
+        val drawerOverviewTop = composeTestRule.onNodeWithTag("partner_drawer_item_overview")
+            .fetchSemanticsNode().boundsInRoot.top
+        assertTrue(
+            "Expected Tin tuyển dụng (PUBLIC_JOBS) first in Partner Drawer (publicJobsTop=$drawerPublicJobsTop, overviewTop=$drawerOverviewTop)",
+            drawerPublicJobsTop < drawerOverviewTop
+        )
 
         // Selecting a drawer destination switches tab and closes drawer
         composeTestRule.onNodeWithTag("partner_drawer_item_finance").performClick()
@@ -10709,5 +10728,1173 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("partner_drawer_logout_button").performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, logoutClicks)
+    }
+
+    @Test
+    fun partnerPortalRootScreen_topBarThemePickerUpdatesThemeAndKeepsDrawerAndAccountLogout() {
+        val vm = createPartnerTestHarness(
+            prefix = "partner_topbar_theme",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
+            }
+        )
+
+        val vendorActor = AppActor(
+            appUserId = "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount(
+                partnerKind = "VENDOR",
+                partnerCode = "dhr.vd",
+                accountState = "ACTIVE",
+                mustChangePassword = false
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    onLogout = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Top bar replaces logout with theme picker button
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertDoesNotExist()
+
+        // Tap theme picker button -> menu opens with all theme palette options
+        val initialThemeId = vm.themeId.value
+        val targetTheme = MiniBiThemes.first { it.id != initialThemeId }
+
+        composeTestRule.onNodeWithTag("partner_topbar_theme_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertIsDisplayed()
+        MiniBiThemes.forEach { palette ->
+            composeTestRule.onNodeWithTag("partner_topbar_theme_option_${palette.id}")
+                .assertIsDisplayed()
+        }
+
+        // Selecting a theme updates viewModel.themeId and dismisses the menu
+        composeTestRule.onNodeWithTag("partner_topbar_theme_option_${targetTheme.id}").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.themeId.value == targetTheme.id &&
+                composeTestRule.onAllNodes(hasTestTag("partner_theme_picker_menu"))
+                    .fetchSemanticsNodes().isEmpty()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(targetTheme.id, vm.themeId.value)
+        composeTestRule.onNodeWithTag("partner_theme_picker_menu").assertDoesNotExist()
+
+        // Account hub logout button still exists
+        composeTestRule.onNodeWithTag("partner_bottom_nav_account").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_logout_button").performScrollTo().assertIsDisplayed()
+
+        // Drawer logout button still exists
+        composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_drawer_logout_button").assertIsDisplayed()
+    }
+
+    private fun samplePublicJobItemJson(
+        briefId: String = "11111111-1111-4111-8111-111111111111",
+        slugPrefix: String = "cong-ty-tnhh-luxshare-ict",
+        customerName: String = "Công ty TNHH Luxshare ICT",
+        provinceCode: String = "BG",
+        provinceName: String = "Bắc Giang",
+        industrialParkCode: String = "BG_QUANG_CHAU",
+        industrialParkName: String = "KCN Quang Châu",
+        salaryAdvanceAvailable: Boolean = true,
+        includeShiftRates: Boolean = true
+    ): String {
+        val publicSlug = "$slugPrefix-$briefId"
+        val advAmount = if (salaryAdvanceAvailable) "\"1000000\"" else "null"
+        val advSchedule = if (salaryAdvanceAvailable) "\"Thứ 6 hàng tuần\"" else "null"
+        val day8h = if (includeShiftRates) "\"280000\"" else "null"
+        val day11h = if (includeShiftRates) "\"410000\"" else "null"
+        val night8h = if (includeShiftRates) "\"340000\"" else "null"
+        val night11h = if (includeShiftRates) "\"490000\"" else "null"
+        val sunDay11h = if (includeShiftRates) "\"580000\"" else "null"
+        val sunNight11h = if (includeShiftRates) "\"660000\"" else "null"
+        val holDay11h = if (includeShiftRates) "\"850000\"" else "null"
+        val holNight11h = if (includeShiftRates) "\"950000\"" else "null"
+        return """
+            {
+              "id": "$briefId",
+              "brief_id": "$briefId",
+              "public_slug": "$publicSlug",
+              "version": 2,
+              "published_at": "2026-11-28T08:00:00Z",
+              "updated_at": "2026-11-29T10:15:00Z",
+              "location": {
+                "province_code": "$provinceCode",
+                "province_name": "$provinceName",
+                "industrial_park_code": "$industrialParkCode",
+                "industrial_park_name": "$industrialParkName"
+              },
+              "general": {
+                "customer_name": "$customerName",
+                "investment_origin": "Trung Quốc",
+                "manufacturing_industry": "Linh kiện điện tử",
+                "job_description": "Lắp ráp và kiểm tra ngoại quan linh kiện",
+                "environment_types": ["CLEAN_ROOM"],
+                "work_postures": ["SITTING", "STANDING"],
+                "shift_pattern": "TWO_SHIFTS",
+                "shift_details": "Ca ngày 08:00-20:00, ca đêm 20:00-08:00",
+                "labor_types": [
+                  {"labor_type_key": "THOI_VU", "display_name": "Thời vụ"}
+                ],
+                "supply_schedule_text": "Tuyển liên tục",
+                "expected_headcount": 100
+              },
+              "candidate": {
+                "age_min": 18,
+                "age_max": 40,
+                "gender_requirement": "ANY",
+                "gender_label": "Nam / Nữ",
+                "education_requirement": "SECONDARY",
+                "experience_required": false,
+                "experience_details": null,
+                "accept_former_customer_workers": true,
+                "entry_assessment_text": "Test thị lực",
+                "other_requirements_text": null
+              },
+              "compensation": {
+                "base_salary_vnd": "8500000",
+                "base_salary_conditions": "Làm đủ 26 công",
+                "attendance_bonus_vnd": "500000",
+                "attendance_bonus_conditions": null,
+                "living_allowance_vnd": "300000",
+                "living_allowance_conditions": null,
+                "seniority_allowance_vnd": null,
+                "seniority_allowance_conditions": null,
+                "eyesight_allowance_vnd": null,
+                "eyesight_allowance_conditions": null,
+                "other_allowance_text": null,
+                "average_income_min_vnd": "9500000",
+                "average_income_max_vnd": "14500000",
+                "salary_payment_schedule": "Ngày 15 hàng tháng",
+                "salary_advance_available": $salaryAdvanceAvailable,
+                "salary_advance_amount_vnd": $advAmount,
+                "salary_advance_schedule": $advSchedule,
+                "weekly_salary_available": false,
+                "weekly_salary_payment_schedule": null,
+                "day_shift_8h_vnd": $day8h,
+                "day_shift_11h_vnd": $day11h,
+                "night_shift_8h_vnd": $night8h,
+                "night_shift_11h_vnd": $night11h,
+                "sunday_day_11h_vnd": $sunDay11h,
+                "sunday_night_11h_vnd": $sunNight11h,
+                "holiday_day_11h_vnd": $holDay11h,
+                "holiday_night_11h_vnd": $holNight11h,
+                "ppe_provided": true,
+                "ppe_details": "Cấp phát bảo hộ",
+                "other_benefits": "Đầy đủ BHXH"
+              },
+              "documents": {
+                "require_original_cccd_and_copy": true,
+                "require_certified_resume": false,
+                "require_health_certificate_within_6_months": true,
+                "require_photo_3x4": true,
+                "require_degree_or_certificate": false,
+                "require_social_insurance_book": false,
+                "require_other_documents": false,
+                "other_documents_text": null
+              }
+            }
+        """.trimIndent()
+    }
+
+    private fun samplePublicJobsListEnvelopeJson(
+        itemsJson: String,
+        page: Int = 1,
+        pageSize: Int = 12,
+        totalCount: Int = 1,
+        totalPages: Int = 1,
+        totalPublishedCount: Int = 1
+    ): String = """
+        {
+          "schema_version": 1,
+          "data": {
+            "items": [$itemsJson],
+            "pagination": {
+              "page": $page,
+              "page_size": $pageSize,
+              "total_count": $totalCount,
+              "total_pages": $totalPages
+            },
+            "facets": {
+              "total_published_count": $totalPublishedCount,
+              "provinces": [
+                {"province_code": "BG", "display_name": "Bắc Giang", "job_count": $totalPublishedCount}
+              ],
+              "industrial_parks": [
+                {"industrial_park_code": "BG_QUANG_CHAU", "province_code": "BG", "display_name": "KCN Quang Châu", "job_count": $totalPublishedCount}
+              ],
+              "labor_types": [
+                {"labor_type_key": "THOI_VU", "display_name": "Thời vụ", "job_count": $totalPublishedCount}
+              ]
+            }
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun partnerPortalRootScreen_collaborator_withPublicJobsContent_landsOnPublicJobsAndKeepsFixedHeader() {
+        val partnerRecordedPaths = CopyOnWriteArrayList<String>()
+        val publicRecordedPaths = CopyOnWriteArrayList<String>()
+        val publicRecordedCookies = CopyOnWriteArrayList<String?>()
+        val briefId = "11111111-1111-4111-8111-111111111111"
+        val slug = "cong-ty-tnhh-luxshare-ict-$briefId"
+
+        val publicServer = MockWebServer()
+        publicServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                publicRecordedPaths.add(request.path.orEmpty())
+                publicRecordedCookies.add(request.getHeader("Cookie"))
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(samplePublicJobsListEnvelopeJson(samplePublicJobItemJson(briefId = briefId)))
+            }
+        }
+        publicServer.start()
+        registerCleanup { runCatching { publicServer.shutdown() } }
+        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
+
+        val ctvId = "88888888-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val vm = createPartnerTestHarness(
+            prefix = "partner_ctv_public_jobs",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    partnerRecordedPaths.add(path)
+                    val body = when {
+                        path.startsWith("/api/auth/login") -> """
+                        {
+                          "ok": true,
+                          "actor": {
+                            "app_user_id": "$ctvId",
+                            "display_name": "CTV Minh Anh",
+                            "capabilities": [],
+                            "scopes": [],
+                            "self_recruiter_suggestion": null,
+                            "partner_account": {
+                              "partner_kind": "COLLABORATOR",
+                              "partner_code": "CTV_009",
+                              "account_state": "ACTIVE",
+                              "must_change_password": false
+                            }
+                          }
+                        }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/profile") -> """
+                        {
+                          "ok": true,
+                          "profile": {
+                            "display_name": "CTV Minh Anh",
+                            "address": "Phú Thọ",
+                            "phone": "0964984866",
+                            "partner_code": "CTV_009",
+                            "partner_kind": "COLLABORATOR",
+                            "version": 1
+                          }
+                        }
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+            }
+        )
+
+        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+        }
+        val ctvActor = vm.currentActor.value!!
+        vm.clearBanner()
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = ctvActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI",
+                    publicJobsContent = { PublicJobsPortalContent(service = publicJobsService) },
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            composeTestRule.onAllNodes(hasTestTag("public_job_card_$slug"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Only 2 footer tabs for CTV; vendor-only tabs do not exist
+        assertPartnerFooterTabsDisplayed(
+            listOf(PartnerFooterTab.PUBLIC_JOBS, PartnerFooterTab.ACCOUNT)
+        )
+        composeTestRule.onNodeWithTag("partner_bottom_nav_overview").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_workers").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_finance").assertDoesNotExist()
+
+        // Default landing is PUBLIC_JOBS when publicJobsContent is provided
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("public_jobs_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("public_jobs_count_badge").assertTextEquals("1 việc làm")
+        composeTestRule.onNodeWithTag("public_job_card_$slug").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_account_hub").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_public_jobs_placeholder").assertDoesNotExist()
+
+        // Switch to Tài khoản + sub-screens keeping HRP Header fixed
+        composeTestRule.onNodeWithTag("partner_bottom_nav_account").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_card_profile").performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerProfile.value != null && !vm.partnerProfileLoading.value
+        }
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_subscreen_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_profile_display_name").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_back_button").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_card_change_password").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_subscreen_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_current_password").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_public_jobs").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("public_jobs_screen").assertIsDisplayed()
+
+        assertTrue(publicRecordedPaths.any { it.startsWith("/api/public/jobs") })
+        assertTrue(publicRecordedCookies.all { it == null })
+        val forbiddenPaths = listOf(
+            "/api/bulletins",
+            "/api/recruitment-posts",
+            "/api/direct-entry/session",
+            "/api/attendance",
+            "/api/work-reports",
+            "/api/partner/recruitment",
+            "/api/partner/workers"
+        )
+        assertTrue(
+            "CTV flow must never call internal or vendor-only endpoints, got=$partnerRecordedPaths",
+            partnerRecordedPaths.none { path -> forbiddenPaths.any { prefix -> path.startsWith(prefix) } }
+        )
+    }
+
+    @Test
+    fun partnerPortalRootScreen_vendor_withPublicJobsContent_landsOnOverviewAndSwitchesToLivePublicJobs() {
+        val partnerRecordedPaths = CopyOnWriteArrayList<String>()
+        val publicRecordedPaths = CopyOnWriteArrayList<String>()
+        val publicRecordedCookies = CopyOnWriteArrayList<String?>()
+        val vendorId = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        val briefId = "22222222-2222-4222-8222-222222222222"
+        val slug = "foxconn-quang-chau-$briefId"
+
+        val publicServer = MockWebServer()
+        publicServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                publicRecordedPaths.add(request.path.orEmpty())
+                publicRecordedCookies.add(request.getHeader("Cookie"))
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        samplePublicJobsListEnvelopeJson(
+                            samplePublicJobItemJson(
+                                briefId = briefId,
+                                slugPrefix = "foxconn-quang-chau",
+                                customerName = "Foxconn Bắc Giang"
+                            )
+                        )
+                    )
+            }
+        }
+        publicServer.start()
+        registerCleanup { runCatching { publicServer.shutdown() } }
+        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
+
+        val vm = createPartnerTestHarness(
+            prefix = "partner_vendor_live_public_jobs",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    partnerRecordedPaths.add(path)
+                    val body = when {
+                        path.startsWith("/api/auth/login") -> """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$vendorId",
+                                "display_name": "VD DHR",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "VENDOR",
+                                  "partner_code": "dhr.vd",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/recruitment/summary") -> """
+                            {
+                              "ok": true,
+                              "summary": {
+                                "vendor_id": "$vendorId",
+                                "vendor_name": "VD DHR",
+                                "date_from": "2026-11-01",
+                                "date_to": "2026-11-30",
+                                "project_id": null,
+                                "group_by": "month",
+                                "total_workers": 5,
+                                "on_count": 4,
+                                "off_count": 1,
+                                "unconfirmed_count": 0,
+                                "by_project": [],
+                                "by_period": [],
+                                "available_projects": []
+                              }
+                            }
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+            }
+        )
+
+        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+        }
+        val vendorActor = vm.currentActor.value!!
+        vm.clearBanner()
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    publicJobsContent = { PublicJobsPortalContent(service = publicJobsService) },
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerRecruitmentSummary.value != null && !vm.partnerRecruitmentLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        // Vendor lands on OVERVIEW
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithText("Theo tháng").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("public_jobs_screen").assertDoesNotExist()
+
+        // Switch to Tin tuyển dụng -> renders live public_jobs_screen without calling internal /api/recruitment-posts*
+        composeTestRule.onNodeWithTag("partner_bottom_nav_public_jobs").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            composeTestRule.onAllNodes(hasTestTag("public_job_card_$slug"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("public_jobs_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("public_jobs_count_badge").assertTextEquals("1 việc làm")
+        composeTestRule.onNodeWithTag("public_job_card_$slug").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Foxconn Bắc Giang").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_public_jobs_placeholder").assertDoesNotExist()
+
+        assertTrue(publicRecordedPaths.any { it.startsWith("/api/public/jobs") })
+        assertTrue(publicRecordedCookies.all { it == null })
+        assertTrue(
+            "Vendor public jobs tab must never call internal /api/recruitment-posts*, got=$partnerRecordedPaths",
+            partnerRecordedPaths.none { it.startsWith("/api/recruitment-posts") }
+        )
+    }
+
+    @Test
+    fun miniBiAppRoot_unauthenticated_launchesLoginScreenDirectlyWithHrpAndPartnerOnly() {
+        val internalRecordedPaths = CopyOnWriteArrayList<String>()
+        val loginPayloads = CopyOnWriteArrayList<String>()
+        val publicRecordedPaths = CopyOnWriteArrayList<String>()
+
+        val internalServer = MockWebServer()
+        internalServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                internalRecordedPaths.add(path)
+                if (request.method == "POST" && path == "/api/auth/login") {
+                    loginPayloads.add(request.body.readUtf8())
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+                                "display_name": "VD DHR",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "VENDOR",
+                                  "partner_code": "dhr.vd",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                }
+                if (path.startsWith("/api/partner/recruitment/summary")) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "summary": {
+                                "vendor_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+                                "vendor_name": "VD DHR",
+                                "date_from": "2026-11-01",
+                                "date_to": "2026-11-30",
+                                "project_id": null,
+                                "group_by": "month",
+                                "total_workers": 0,
+                                "on_count": 0,
+                                "off_count": 0,
+                                "unconfirmed_count": 0,
+                                "by_project": [],
+                                "by_period": [],
+                                "available_projects": []
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                }
+                return MockResponse()
+                    .setResponseCode(401)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ok":false,"code":"UNAUTHENTICATED"}""")
+            }
+        }
+        internalServer.start()
+
+        val publicServer = MockWebServer()
+        publicServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                publicRecordedPaths.add(request.path.orEmpty())
+                return MockResponse().setResponseCode(200).setBody(samplePublicJobsListEnvelopeJson(samplePublicJobItemJson()))
+            }
+        }
+        publicServer.start()
+        registerCleanup { runCatching { publicServer.shutdown() } }
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "prelogin_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "prelogin_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = internalServer.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, internalServer, cookieFile, prefsFile)
+
+        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(
+                    viewModel = vm,
+                    publicJobsService = publicJobsService
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value &&
+                composeTestRule.onAllNodes(hasTestTag("login_submit_button"))
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Launches straight to LoginScreen (no pre-login public jobs portal or back button)
+        composeTestRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("login_account_type_row").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("login_type_HRP").assertIsDisplayed().assertIsEnabled().assertIsSelected()
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsDisplayed().assertIsEnabled()
+        composeTestRule.onNodeWithTag("login_type_WORKER").assertDoesNotExist()
+        composeTestRule.onNodeWithText("NLĐ").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_back_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_jobs_screen").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("prelogin_bottom_nav_jobs").assertDoesNotExist()
+        assertTrue(publicRecordedPaths.isEmpty())
+
+        // Switch to Vendor / CTV -> changes field label and submits login_mode = "partner"
+        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsSelected()
+        composeTestRule.onNodeWithText("Mã Vendor / CTV", useUnmergedTree = true).assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("login_identifier_input").performTextReplacement("dhr.vd")
+        composeTestRule.onNodeWithTag("login_password_input").performTextReplacement("Secret#123")
+        composeTestRule.onNodeWithTag("login_submit_button").performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.isPartner == true
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, loginPayloads.size)
+        val loginBody = JSONObject(loginPayloads.single())
+        assertEquals("dhr.vd", loginBody.getString("email"))
+        assertEquals("partner", loginBody.getString("login_mode"))
+        assertTrue(internalRecordedPaths.any { it == "/api/auth/login" })
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun vendorFirstLogin_autoLoadsUnfilteredOverviewAndFitsThreePeriodChipsWithoutClipping() {
+        val internalRecordedPaths = CopyOnWriteArrayList<String>()
+        val vendorId = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+
+        val internalServer = MockWebServer()
+        internalServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                internalRecordedPaths.add(path)
+                if (request.method == "POST" && path == "/api/auth/login") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$vendorId",
+                                "display_name": "VD DHR",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "VENDOR",
+                                  "partner_code": "dhr.vd",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                }
+                if (path.startsWith("/api/partner/recruitment/summary")) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "summary": {
+                                "vendor_id": "$vendorId",
+                                "vendor_name": "VD DHR",
+                                "date_from": null,
+                                "date_to": null,
+                                "project_id": null,
+                                "group_by": "month",
+                                "total_workers": 148,
+                                "on_count": 84,
+                                "off_count": 64,
+                                "unconfirmed_count": 0,
+                                "by_project": [
+                                  {
+                                    "project_id": "PRJ_TAL",
+                                    "project_name": "TAL Việt Nam",
+                                    "total_workers": 148,
+                                    "on_count": 84,
+                                    "off_count": 64,
+                                    "unconfirmed_count": 0
+                                  }
+                                ],
+                                "by_period": [
+                                  {
+                                    "period_key": "2026-11",
+                                    "total_workers": 148,
+                                    "on_count": 84,
+                                    "off_count": 64,
+                                    "unconfirmed_count": 0
+                                  }
+                                ],
+                                "available_projects": [
+                                  {
+                                    "project_id": "PRJ_TAL",
+                                    "project_name": "TAL Việt Nam",
+                                    "worker_count": 148
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                }
+                return MockResponse()
+                    .setResponseCode(401)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ok":false,"code":"UNAUTHENTICATED"}""")
+            }
+        }
+        internalServer.start()
+
+        val publicServer = MockWebServer()
+        publicServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(samplePublicJobsListEnvelopeJson(samplePublicJobItemJson()))
+        }
+        publicServer.start()
+        registerCleanup { runCatching { publicServer.shutdown() } }
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "vendor_first_login_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "vendor_first_login_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = internalServer.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, internalServer, cookieFile, prefsFile)
+
+        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(
+                    viewModel = vm,
+                    publicJobsService = publicJobsService
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value &&
+                composeTestRule.onAllNodes(hasTestTag("login_submit_button"))
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Switch to Partner login mode and submit Vendor credentials
+        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("login_identifier_input").performTextReplacement("dhr.vd")
+        composeTestRule.onNodeWithTag("login_password_input").performTextReplacement("Secret#123")
+        composeTestRule.onNodeWithTag("login_submit_button").performClick()
+
+        // WITHOUT clicking "Áp dụng bộ lọc", Vendor lands on Tổng quan and auto-fetches recruitment summary
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value &&
+                vm.currentActor.value?.isVendor == true &&
+                vm.partnerRecruitmentSummary.value != null &&
+                !vm.partnerRecruitmentLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "Expected auto-fetch of /api/partner/recruitment/summary on first Vendor login, got=$internalRecordedPaths",
+            internalRecordedPaths.any { it.startsWith("/api/partner/recruitment/summary") }
+        )
+
+        // UAT #2: Unfiltered header uses "Tất cả thời gian" (never "— → —") and KPI counts render immediately
+        composeTestRule.onNodeWithText("Tổng quan (Tất cả thời gian)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tổng quan (— → —)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Tổng NLĐ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("148").assertIsDisplayed()
+        composeTestRule.onNodeWithText("84").assertIsDisplayed()
+        composeTestRule.onNodeWithText("64").assertIsDisplayed()
+
+        // UAT #1: All 3 period chips fit simultaneously within the 360dp viewport with zero horizontal clipping
+        val rootWidth = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot.right
+        val chipRowBounds = composeTestRule.onNodeWithTag("partner_recruitment_period_chips")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertTrue(
+            "Expected period chip row left (${chipRowBounds.left}) >= 0",
+            chipRowBounds.left >= 0f
+        )
+        assertTrue(
+            "Expected period chip row right (${chipRowBounds.right}) <= rootWidth ($rootWidth)",
+            chipRowBounds.right <= rootWidth + 1f
+        )
+
+        val expectedChips = listOf(
+            "partner_recruitment_group_month" to "Theo tháng",
+            "partner_recruitment_group_week" to "Theo tuần",
+            "partner_recruitment_group_day" to "Theo ngày"
+        )
+        val chipBounds = expectedChips.map { (tag, label) ->
+            val node = composeTestRule.onNodeWithTag(tag)
+            node.assertIsDisplayed()
+            node.assertTextEquals(label)
+            val bounds = node.fetchSemanticsNode().boundsInRoot
+            assertTrue("Chip $tag left (${bounds.left}) must be >= 0", bounds.left >= 0f)
+            assertTrue(
+                "Chip $tag right (${bounds.right}) must fit within viewport ($rootWidth) without clipping",
+                bounds.right <= rootWidth + 1f
+            )
+            assertTrue(
+                "Chip $tag right (${bounds.right}) must fit within chip row (${chipRowBounds.right})",
+                bounds.right <= chipRowBounds.right + 1f
+            )
+            assertTrue("Chip $tag must have positive width (${bounds.width})", bounds.width > 0f)
+            bounds
+        }
+        assertTrue(
+            "Expected Theo tháng (${chipBounds[0].right}) to sit left of Theo tuần (${chipBounds[1].left})",
+            chipBounds[0].right <= chipBounds[1].left + 1f
+        )
+        assertTrue(
+            "Expected Theo tuần (${chipBounds[1].right}) to sit left of Theo ngày (${chipBounds[2].left})",
+            chipBounds[1].right <= chipBounds[2].left + 1f
+        )
+
+        // All 5 Vendor footer tabs remain displayed inside 360dp viewport
+        PartnerFooterTab.entries.forEach { tab ->
+            val tabBounds = composeTestRule.onNodeWithTag("partner_bottom_nav_${tab.route}")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+            assertTrue(
+                "Bottom tab ${tab.route} right (${tabBounds.right}) must fit within viewport ($rootWidth)",
+                tabBounds.right <= rootWidth + 1f
+            )
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun publicJobDetailDialog_isReadOnlyWithinBoundedHeightAndRendersStructuredHierarchyWithoutNullShiftRateClutter() {
+        val briefId = "55555555-5555-4555-8555-555555555555"
+        val slugPrefix = "cong-ty-tnhh-tal-viet-nam"
+        val slug = "$slugPrefix-$briefId"
+        val talJobJson = samplePublicJobItemJson(
+            briefId = briefId,
+            slugPrefix = slugPrefix,
+            customerName = "Công ty TNHH TAL Việt Nam",
+            provinceCode = "VP",
+            provinceName = "Vĩnh Phúc",
+            industrialParkCode = "VP_BA_THIEN_2",
+            industrialParkName = "KCN Bá Thiện 2",
+            salaryAdvanceAvailable = true,
+            includeShiftRates = false
+        )
+        val detailEnvelopeJson = """
+            {
+              "schema_version": 1,
+              "data": {
+                "match_status": "FOUND_CANONICAL",
+                "canonical_slug": "$slug",
+                "item": $talJobJson,
+                "related_items": []
+              }
+            }
+        """.trimIndent()
+
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        val publicServer = MockWebServer()
+        publicServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                recordedPaths.add(path)
+                return when {
+                    request.method == "GET" && path.startsWith("/api/public/jobs/$slug") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(detailEnvelopeJson)
+                    request.method == "GET" && path.startsWith("/api/public/jobs") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(samplePublicJobsListEnvelopeJson(talJobJson))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        publicServer.start()
+        registerCleanup { runCatching { publicServer.shutdown() } }
+
+        val publicJobsService = PublicJobsPortalService(baseUrl = publicServer.url("/").toString().trimEnd('/'))
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PublicJobsPortalContent(service = publicJobsService)
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            composeTestRule.onAllNodes(hasTestTag("public_job_card_$slug"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Read-only card: Quick Apply controls do NOT exist, only "Xem chi tiết" button is displayed
+        composeTestRule.onNodeWithText("Ứng tuyển ngay").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ứng tuyển nhanh").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_quick_apply_$slug").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_btn_$slug")
+            .assertIsDisplayed()
+            .assertTextEquals("Xem chi tiết")
+
+        // Tap "Xem chi tiết" to open PublicJobDetailDialog
+        composeTestRule.onNodeWithTag("public_job_detail_btn_$slug").performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            composeTestRule.onAllNodes(hasTestTag("public_job_detail_dialog"))
+                .fetchSemanticsNodes().isNotEmpty() &&
+                composeTestRule.onAllNodes(hasTestTag("public_job_detail_loading"))
+                    .fetchSemanticsNodes().isEmpty() &&
+                composeTestRule.onAllNodes(hasText("1. Thông tin chung"))
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "Expected GET /api/public/jobs/$slug request, got=$recordedPaths",
+            recordedPaths.any { it.startsWith("/api/public/jobs/$slug") }
+        )
+
+        // Read-only dialog: no quick-apply CTA exists
+        composeTestRule.onNodeWithText("Ứng tuyển ngay").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ứng tuyển nhanh").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_quick_apply_$slug").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+
+        // Dialog height stays cleanly bounded (<= 80% of viewport height) with bottom inside viewport
+        val dialogBounds = composeTestRule.onNodeWithTag("public_job_detail_dialog")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val viewportHeightPx = with(composeTestRule.density) { 800.dp.toPx() }
+        val maxBoundedHeightPx = viewportHeightPx * 0.80f
+
+        assertTrue(
+            "Expected positive dialog height, actual=${dialogBounds.height}",
+            dialogBounds.height > 0f
+        )
+        assertTrue(
+            "Expected dialog height (${dialogBounds.height}) <= 80% of viewport ($maxBoundedHeightPx)",
+            dialogBounds.height <= maxBoundedHeightPx + 1f
+        )
+        assertTrue(
+            "Expected dialog top (${dialogBounds.top}) >= 0",
+            dialogBounds.top >= -1f
+        )
+        assertTrue(
+            "Expected dialog bottom (${dialogBounds.bottom}) <= viewport height ($viewportHeightPx)",
+            dialogBounds.bottom <= viewportHeightPx + 1f
+        )
+
+        // Hero KPI tile displays concise label "Thu nhập"
+        composeTestRule.onNodeWithText("Thu nhập").assertIsDisplayed()
+
+        // Hierarchical 4-section layout and 4 compensation sub-groups render cleanly
+        composeTestRule.onNodeWithText("1. Thông tin chung").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("2. Yêu cầu ứng viên").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("3. Lương, thưởng và phúc lợi").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lương & Thu nhập chính").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Thưởng & Phụ cấp").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Chính sách trả lương & Ứng lương").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đơn giá ca làm & Bảo hộ").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Chưa cung cấp đơn giá chi tiết theo ca.").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("4. Hồ sơ ứng viên cần chuẩn bị").performScrollTo().assertIsDisplayed()
+
+        // Null shift rates must NOT render 8 empty shift-rate clutter rows
+        listOf(
+            "Ca ngày 8h",
+            "Ca ngày 11h",
+            "Ca đêm 8h",
+            "Ca đêm 11h",
+            "Chủ nhật ngày 11h",
+            "Chủ nhật đêm 11h",
+            "Ngày lễ ngày 11h",
+            "Ngày lễ đêm 11h"
+        ).forEach { shiftLabel ->
+            composeTestRule.onNodeWithText(shiftLabel).assertDoesNotExist()
+        }
+
+        // Quick-apply CTA remains absent even after scrolling down to Section 4
+        composeTestRule.onNodeWithTag("public_job_detail_apply_button").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun loginScreen_savesAndFiltersAccountsSeparatelyForHrpAndPartner() {
+        val savedAccounts = listOf(
+            SavedLoginAccount(
+                identifier = "nv.hrp@hrpartner.vn",
+                password = "HrpPass#1",
+                displayName = "HRP Mới",
+                savedAtMillis = 4_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+            ),
+            SavedLoginAccount(
+                identifier = "dhr.vd",
+                password = "PartnerPass#1",
+                displayName = "VD DHR",
+                savedAtMillis = 3_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            ),
+            SavedLoginAccount(
+                identifier = "ql.hrp@hrpartner.vn",
+                password = "HrpPass#2",
+                displayName = "HRP Cũ",
+                savedAtMillis = 2_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+            ),
+            SavedLoginAccount(
+                identifier = "ctv.an",
+                password = "PartnerPass#2",
+                displayName = "CTV An",
+                savedAtMillis = 1_000L,
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            )
+        )
+        val removedForType = mutableListOf<Pair<String, LoginAccountType>>()
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                LoginScreen(
+                    busy = false,
+                    error = null,
+                    savedAccounts = savedAccounts,
+                    onRemoveSavedAccountForType = { id, type ->
+                        removedForType.add(id to type)
+                    },
+                    onLoginSubmit = { _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Default HRP tab shows ONLY HRP saved chips, hides Partner chips, and auto-fills latest HRP account
+        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("nv.hrp@hrpartner.vn")
+
+        // 2. Tap PARTNER tab -> shows ONLY Partner saved chips, hides HRP chips, and auto-fills latest Partner account
+        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("dhr.vd")
+
+        // 3. Tap remove on a Partner saved chip -> triggers onRemoveSavedAccountForType(id, LoginAccountType.PARTNER)
+        composeTestRule.onNodeWithTag("remove_saved_account_ctv.an")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf("ctv.an" to LoginAccountType.PARTNER), removedForType)
+
+        // 4. Tap HRP tab -> restores HRP saved chips and auto-fills latest HRP account
+        composeTestRule.onNodeWithTag("login_type_HRP").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
+        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_identifier_input")
+            .assertTextContains("nv.hrp@hrpartner.vn")
     }
 }

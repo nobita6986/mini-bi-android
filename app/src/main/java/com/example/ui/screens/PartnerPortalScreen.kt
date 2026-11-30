@@ -33,9 +33,11 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Analytics
@@ -43,6 +45,8 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +95,7 @@ import com.example.ui.components.HrpShellTopBar
 import com.example.ui.components.HrpStatusBadge
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.MiniBiThemes
 import com.example.ui.theme.SemanticColors
 import kotlinx.coroutines.launch
 
@@ -141,6 +146,7 @@ fun PartnerPortalRootScreen(
     var accountSubScreen by rememberSaveable(actor.appUserId) {
         mutableStateOf(PartnerAccountSubScreen.HUB)
     }
+    var themeMenuExpanded by remember { mutableStateOf(false) }
 
     BackHandler(
         enabled = activeTab == PartnerFooterTab.ACCOUNT && accountSubScreen != PartnerAccountSubScreen.HUB
@@ -154,6 +160,10 @@ fun PartnerPortalRootScreen(
     val navItems = remember(allowedTabs) {
         allowedTabs.map { tab -> tab.toNavItem() }
     }
+    val drawerItems = remember(navItems) {
+        listOfNotNull(navItems.find { it.id == PartnerFooterTab.PUBLIC_JOBS }) +
+            navItems.filter { it.id != PartnerFooterTab.PUBLIC_JOBS }
+    }
     val kindLabel = resolvePartnerKindLabel(actor)
 
     ModalNavigationDrawer(
@@ -165,7 +175,7 @@ fun PartnerPortalRootScreen(
                 brandSubtitle = "Cổng thông tin đối tác HRP",
                 identifierLine = partner?.partnerCode?.takeIf { it.isNotBlank() },
                 statusBadgeText = kindLabel,
-                items = navItems,
+                items = drawerItems,
                 selectedId = activeTab,
                 themeId = themeId,
                 onSelectItem = { tab ->
@@ -207,21 +217,112 @@ fun PartnerPortalRootScreen(
                             IconButton(
                                 onClick = {
                                     HrpHaptics.tick(hapticFeedback)
-                                    onLogout()
+                                    themeMenuExpanded = true
                                 },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(SemanticColors.ErrorBg.copy(alpha = 0.65f))
-                                    .border(1.dp, SemanticColors.ErrorBorder, CircleShape)
-                                    .testTag("partner_topbar_logout")
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                        CircleShape
+                                    )
+                                    .testTag("partner_topbar_theme_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = "Đăng xuất",
-                                    tint = SemanticColors.ErrorText,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.Default.Palette,
+                                    contentDescription = "Chọn bảng màu",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
                                 )
+                            }
+
+                            DropdownMenu(
+                                expanded = themeMenuExpanded,
+                                onDismissRequest = { themeMenuExpanded = false },
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                modifier = Modifier.testTag("partner_theme_picker_menu")
+                            ) {
+                                Text(
+                                    text = "CHỌN BẢNG MÀU",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.TextMuted,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                                HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                                MiniBiThemes.forEach { themePalette ->
+                                    val isSelected = themePalette.id == themeId
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = themePalette.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    SemanticColors.TextPrimary
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(themePalette.lightPrimary)
+                                                    .then(
+                                                        if (isSelected) {
+                                                            Modifier.border(
+                                                                1.5.dp,
+                                                                MaterialTheme.colorScheme.onSurface,
+                                                                CircleShape
+                                                            )
+                                                        } else {
+                                                            Modifier.border(
+                                                                1.dp,
+                                                                SemanticColors.SurfaceBorder,
+                                                                CircleShape
+                                                            )
+                                                        }
+                                                    )
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            HrpHaptics.tick(hapticFeedback)
+                                            viewModel.setTheme(themePalette.id)
+                                            themeMenuExpanded = false
+                                        },
+                                        modifier = Modifier
+                                            .then(
+                                                if (isSelected) {
+                                                    Modifier.background(
+                                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .testTag("partner_topbar_theme_option_${themePalette.id}")
+                                    )
+                                }
                             }
                         }
                     }

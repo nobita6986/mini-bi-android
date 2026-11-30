@@ -10,6 +10,7 @@ import com.example.data.BackendHttpClient
 import com.example.data.CookieCipher
 import com.example.data.EncryptedPersistentCookieJar
 import com.example.data.SavedCredentialsStore
+import com.example.data.SavedLoginAccount
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.WorkReportObligationEntity
@@ -689,5 +690,163 @@ class AuthSessionAndSecurityContractTest {
         assertEquals("Phạm Thái Sâm", bootRes.getOrThrow().displayName)
         assertEquals("Phạm Thái Sâm", repo.currentActorFlow.value?.displayName)
         assertEquals(countBeforeBootstrap + 1, server.requestCount)
+    }
+
+    @Test
+    fun `saved login accounts - isolates HRP and Partner types with legacy fallback, independent 5-cap, per-type removal, and partner login persistence`() = runBlocking {
+        var fakeClock = 1_700_000_000_000L
+
+        // 1. Legacy JSON payload without "account_type" must load cleanly as ACCOUNT_TYPE_HRP
+        val legacyJson = """
+            [
+              {
+                "identifier": "legacy.hrp@hrpartner.vn",
+                "password": "LegacyPassword#1",
+                "display_name": "Legacy HRP User",
+                "saved_at_ms": $fakeClock
+              }
+            ]
+        """.trimIndent()
+        savedCredentialsFile.writeBytes(cipher.encrypt(legacyJson.toByteArray(Charsets.UTF_8)))
+
+        val store = SavedCredentialsStore(
+            storageFile = savedCredentialsFile,
+            cipher = cipher,
+            nowMillis = { fakeClock }
+        )
+        val initialLoaded = store.loadAll()
+        assertEquals(1, initialLoaded.size)
+        assertEquals("legacy.hrp@hrpartner.vn", initialLoaded[0].identifier)
+        assertEquals(SavedLoginAccount.ACCOUNT_TYPE_HRP, initialLoaded[0].accountType)
+
+        // 2. Store HRP and Partner accounts independently, including same identifier across both types,
+        //    and push 6 Partner accounts to verify independent 5-per-type cap preserves all HRP entries.
+        fakeClock += 1_000L
+        store.saveAccount(
+            identifier = "shared.account",
+            password = "HrpShared#1",
+            displayName = "Shared HRP",
+            accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+        )
+        fakeClock += 1_000L
+        store.saveAccount(
+            identifier = "hrp.two@hrpartner.vn",
+            password = "HrpTwo#2",
+            displayName = "HRP Two",
+            accountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
+        )
+
+        val partnerSequence = listOf(
+            "partner.oldest",
+            "partner.two",
+            "partner.three",
+            "partner.four",
+            "partner.five",
+            "shared.account"
+        )
+        partnerSequence.forEachIndexed { idx, id ->
+            fakeClock += 1_000L
+            store.saveAccount(
+                identifier = id,
+                password = "PartnerPass#${idx + 1}",
+                displayName = "Partner ${idx + 1}",
+                accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+            )
+        }
+
+        // Reload in a brand-new SavedCredentialsStore instance to verify encrypted persistence
+        val reloadedStore = SavedCredentialsStore(
+            storageFile = savedCredentialsFile,
+            cipher = cipher,
+            nowMillis = { fakeClock }
+        )
+        val reloadedAll = reloadedStore.loadAll()
+        val reloadedHrp = reloadedAll.filter { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_HRP }
+        val reloadedPartner = reloadedAll.filter { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER }
+
+        assertEquals(3, reloadedHrp.size)
+        assertEquals(
+            listOf("hrp.two@hrpartner.vn", "shared.account", "legacy.hrp@hrpartner.vn"),
+            reloadedHrp.map { it.identifier }
+        )
+        assertEquals(5, reloadedPartner.size)
+        assertEquals(
+            listOf("shared.account", "partner.five", "partner.four", "partner.three", "partner.two"),
+            reloadedPartner.map { it.identifier }
+        )
+        assertFalse(reloadedPartner.any { it.identifier == "partner.oldest" })
+
+        val rawDisk = savedCredentialsFile.readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(rawDisk.contains("PartnerPass#6"))
+        assertFalse(rawDisk.contains("HrpShared#1"))
+
+        // 3. Removing shared identifier for PARTNER must NOT touch the HRP entry with the same identifier
+        reloadedStore.removeAccount("shared.account", accountType = SavedLoginAccount.ACCOUNT_TYPE_PARTNER)
+        val afterRemoval = SavedCredentialsStore(
+            storageFile = savedCredentialsFile,
+            cipher = cipher,
+            nowMillis = { fakeClock }
+        ).loadAll()
+        val hrpAfterRemoval = afterRemoval.filter { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_HRP }
+        val partnerAfterRemoval = afterRemoval.filter { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER }
+
+        assertEquals(3, hrpAfterRemoval.size)
+        assertTrue(hrpAfterRemoval.any { it.identifier == "shared.account" && it.password == "HrpShared#1" })
+        assertEquals(4, partnerAfterRemoval.size)
+        assertFalse(partnerAfterRemoval.any { it.identifier == "shared.account" })
+
+        // 4. MiniBiRepository.login(..., loginMode = "partner", rememberAccount = true) saves under ACCOUNT_TYPE_PARTNER
+        fakeClock += 1_000L
+        val repo = createRepository(nowMillis = { fakeClock })
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .addHeader("Set-Cookie", "mini_bi_sid=partner_cookie_777; Path=/; HttpOnly; Max-Age=3600")
+                .setBody(
+                    """
+                    {
+                      "ok": true,
+                      "actor": {
+                        "app_user_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+                        "display_name": "VD DHR",
+                        "capabilities": [],
+                        "scopes": [],
+                        "self_recruiter_suggestion": null,
+                        "partner_account": {
+                          "partner_kind": "VENDOR",
+                          "partner_code": "dhr.vd",
+                          "account_state": "ACTIVE",
+                          "must_change_password": false
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val loginRes = repo.login(
+            rawIdentifier = "dhr.vd",
+            password = "Secret#123",
+            rememberAccount = true,
+            loginMode = "partner"
+        )
+        assertTrue(loginRes.isSuccess)
+        assertTrue(loginRes.getOrThrow().isPartner)
+
+        val loginReq = server.takeRequest()
+        val loginBody = JSONObject(loginReq.body.readUtf8())
+        assertEquals("dhr.vd", loginBody.getString("email"))
+        assertEquals("partner", loginBody.getString("login_mode"))
+
+        val savedInFlow = repo.savedAccountsFlow.value
+        val savedPartnerEntry = savedInFlow.firstOrNull {
+            it.identifier == "dhr.vd" && it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER
+        }
+        assertNotNull("Expected partner login to be saved under ACCOUNT_TYPE_PARTNER", savedPartnerEntry)
+        assertEquals("Secret#123", savedPartnerEntry!!.password)
+        assertEquals("VD DHR", savedPartnerEntry.displayName)
+        assertEquals(3, savedInFlow.count { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_HRP })
+        assertEquals(5, savedInFlow.count { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER })
     }
 }
