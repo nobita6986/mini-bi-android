@@ -37,11 +37,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,11 +84,18 @@ import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpPressableScale
 import com.example.ui.theme.SemanticColors
 
+enum class LoginAccountType(val label: String) {
+    HRP("HRP"),
+    PARTNER("Vendor / CTV"),
+    WORKER("NLĐ")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     busy: Boolean,
     error: String?,
-    onLoginSubmit: (String, String, Boolean) -> Unit,
+    onLoginSubmit: (String, String, Boolean, LoginAccountType) -> Unit,
     brandBadgeLabel: String = "BI",
     savedAccounts: List<SavedLoginAccount> = emptyList(),
     onRemoveSavedAccount: (String) -> Unit = {}
@@ -95,6 +106,7 @@ fun LoginScreen(
     val scrollState = rememberScrollState()
     val latestSaved = savedAccounts.firstOrNull()
 
+    var selectedAccountType by remember { mutableStateOf(LoginAccountType.HRP) }
     var identifier by remember { mutableStateOf(latestSaved?.identifier.orEmpty()) }
     var password by remember { mutableStateOf(latestSaved?.password.orEmpty()) }
     var rememberAccount by remember { mutableStateOf(true) }
@@ -140,16 +152,16 @@ fun LoginScreen(
                 .widthIn(max = 420.dp)
                 .verticalScroll(scrollState)
                 .imePadding()
-                .padding(start = 20.dp, end = 20.dp, top = 56.dp, bottom = 20.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 42.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = SemanticColors.SurfaceLight,
                 border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
                 shadowElevation = 2.dp,
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(56.dp)
                     .testTag("login_brand_logo")
             ) {
                 Image(
@@ -158,11 +170,11 @@ fun LoginScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(8.dp)
+                        .padding(7.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = "HRP $brandBadgeLabel",
@@ -182,7 +194,7 @@ fun LoginScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Column(
                 modifier = Modifier
@@ -191,8 +203,8 @@ fun LoginScreen(
                         cornerRadius = HrpDesignTokens.RadiusHero,
                         shadowElevation = 1.dp
                     )
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
@@ -208,7 +220,7 @@ fun LoginScreen(
                     )
                 }
 
-                if (savedAccounts.isNotEmpty()) {
+                if (savedAccounts.isNotEmpty() && selectedAccountType == LoginAccountType.HRP) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -320,14 +332,67 @@ fun LoginScreen(
                     }
                 }
 
+                // --- Chọn loại tài khoản ---
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .testTag("login_account_type_row")
+                ) {
+                    LoginAccountType.entries.forEachIndexed { index, type ->
+                        SegmentedButton(
+                            selected = selectedAccountType == type,
+                            onClick = {
+                                if (type != LoginAccountType.WORKER && selectedAccountType != type) {
+                                    HrpHaptics.tick(hapticFeedback)
+                                    focusManager.clearFocus()
+                                    selectedAccountType = type
+                                    identifier = ""
+                                    password = ""
+                                    hasManualEdit = true
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = LoginAccountType.entries.size
+                            ),
+                            enabled = type != LoginAccountType.WORKER,
+                            modifier = Modifier.testTag("login_type_${type.name}")
+                        ) {
+                            Text(
+                                text = type.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = identifier,
                     onValueChange = {
                         hasManualEdit = true
                         identifier = it
                     },
-                    label = { Text("Email hoặc ID nhân viên") },
-                    placeholder = { Text("Nhập email hoặc mã ID") },
+                    label = {
+                        Text(
+                            if (selectedAccountType == LoginAccountType.PARTNER) {
+                                "Mã Vendor / CTV"
+                            } else {
+                                "Email hoặc ID nhân viên"
+                            }
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            if (selectedAccountType == LoginAccountType.PARTNER) {
+                                "Nhập mã tài khoản"
+                            } else {
+                                "Nhập email hoặc mã ID"
+                            }
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Person,
@@ -385,7 +450,7 @@ fun LoginScreen(
                             focusManager.clearFocus()
                             keyboardController?.hide()
                             if (!busy && identifier.isNotBlank() && password.isNotBlank()) {
-                                onLoginSubmit(identifier, password, rememberAccount)
+                                onLoginSubmit(identifier, password, rememberAccount, selectedAccountType)
                             }
                         }
                     ),
@@ -457,7 +522,7 @@ fun LoginScreen(
                         HrpHaptics.tick(hapticFeedback)
                         focusManager.clearFocus()
                         keyboardController?.hide()
-                        onLoginSubmit(identifier, password, rememberAccount)
+                        onLoginSubmit(identifier, password, rememberAccount, selectedAccountType)
                     },
                     enabled = canSubmit,
                     interactionSource = submitInteractionSource,

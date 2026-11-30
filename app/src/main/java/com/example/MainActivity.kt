@@ -6,54 +6,32 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.Analytics
@@ -64,22 +42,14 @@ import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,23 +60,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
@@ -115,25 +81,27 @@ import com.example.data.HrpBulletinManager
 import com.example.data.TaskReminderManager
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
-import com.example.ui.resolveMainNavigationDestinations
 import com.example.ui.components.HrpDesignTokens
+import com.example.ui.components.HrpFloatingBannerOverlay
 import com.example.ui.components.HrpHaptics
-import com.example.ui.components.HrpInitialsAvatar
-import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpShellBottomBar
+import com.example.ui.components.HrpShellDrawerSheet
+import com.example.ui.components.HrpShellNavItem
+import com.example.ui.components.HrpShellTopBar
 import com.example.ui.components.hrpCardSurface
-import com.example.ui.components.hrpMutedTile
+import com.example.ui.resolveMainNavigationDestinations
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
+import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
 import com.example.ui.screens.WorkersAndDirectEntryScreen
-import com.example.ui.screens.resolveVisibleWorkerTabs
 import com.example.ui.theme.LocalMiniBiPalette
-import com.example.ui.theme.MiniBiThemes
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.SemanticColors
 import com.example.ui.theme.tabularNums
@@ -315,9 +283,24 @@ fun MiniBiAppRoot(
             brandBadgeLabel = brandBadgeLabel,
             savedAccounts = savedAccounts,
             onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
-            onLoginSubmit = { identifier, password, rememberAccount ->
-                viewModel.login(identifier, password, rememberAccount)
+            onLoginSubmit = { identifier, password, rememberAccount, accountType ->
+                viewModel.login(
+                    identifier = identifier,
+                    password = password,
+                    rememberAccount = rememberAccount,
+                    loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
+                )
             }
+        )
+        return
+    }
+
+    if (authenticatedActor.isPartner) {
+        PartnerPortalRootScreen(
+            actor = authenticatedActor,
+            viewModel = viewModel,
+            brandBadgeLabel = brandBadgeLabel,
+            onLogout = { viewModel.logout() }
         )
         return
     }
@@ -369,256 +352,66 @@ fun MiniBiAppRoot(
     val canCreateEntry = authenticatedActor.hasCapability("entry_create") &&
         authenticatedActor.hasCapability("submission_create")
 
-    val navDestinations = resolveMainNavigationDestinations(authenticatedActor).map { dest ->
-        when (dest) {
-            MainDestination.DASHBOARD -> Triple(dest, Icons.Default.Analytics, Icons.Outlined.Analytics)
-            MainDestination.WORK_REPORTS -> Triple(dest, Icons.AutoMirrored.Filled.Assignment, Icons.AutoMirrored.Outlined.Assignment)
-            MainDestination.ATTENDANCE -> Triple(dest, Icons.Default.CameraAlt, Icons.Outlined.CameraAlt)
-            MainDestination.WORKERS -> Triple(dest, Icons.Default.Groups, Icons.Outlined.Groups)
-            MainDestination.RECRUITMENT -> Triple(dest, Icons.Default.Campaign, Icons.Outlined.Campaign)
-            MainDestination.NEW_ENTRY -> Triple(dest, Icons.Default.PersonAdd, Icons.Outlined.PersonAdd)
+    val shellNavItems = resolveMainNavigationDestinations(authenticatedActor).map { dest ->
+        val (selectedIcon, unselectedIcon) = when (dest) {
+            MainDestination.DASHBOARD -> Icons.Default.Analytics to Icons.Outlined.Analytics
+            MainDestination.WORK_REPORTS -> Icons.AutoMirrored.Filled.Assignment to Icons.AutoMirrored.Outlined.Assignment
+            MainDestination.ATTENDANCE -> Icons.Default.CameraAlt to Icons.Outlined.CameraAlt
+            MainDestination.WORKERS -> Icons.Default.Groups to Icons.Outlined.Groups
+            MainDestination.RECRUITMENT -> Icons.Default.Campaign to Icons.Outlined.Campaign
+            MainDestination.NEW_ENTRY -> Icons.Default.PersonAdd to Icons.Outlined.PersonAdd
         }
+        HrpShellNavItem(
+            id = dest,
+            route = dest.route,
+            label = dest.label,
+            selectedIcon = selectedIcon,
+            unselectedIcon = unselectedIcon
+        )
+    }
+
+    val drawerStatusBadgeText = if (authenticatedActor.scopes.isNotEmpty()) {
+        val localizedScopes = authenticatedActor.scopes
+            .map { sc ->
+                when (sc.kind) {
+                    "all" -> "Toàn hệ thống"
+                    "team" -> "Đội nhóm"
+                    "own" -> "Cá nhân"
+                    else -> sc.kind
+                }
+            }
+            .distinct()
+            .joinToString(", ")
+        "Phạm vi: $localizedScopes"
+    } else {
+        null
     }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(304.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surface,
-                windowInsets = WindowInsets(0, 0, 0, 0)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .statusBarsPadding()
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = SemanticColors.SurfaceLight,
-                            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_hrpartner_logo),
-                                contentDescription = "HRPartner",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(5.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "HRPartner",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.testTag("drawer_brand_badge")
-                                ) {
-                                    Text(
-                                        text = brandBadgeLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Hệ thống quản trị nhân sự HRP",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            HrpShellDrawerSheet(
+                displayName = authenticatedActor.displayName,
+                brandBadgeLabel = brandBadgeLabel,
+                brandSubtitle = "Hệ thống quản trị nhân sự HRP",
+                identifierLine = authenticatedActor.displayIdentifier,
+                statusBadgeText = drawerStatusBadgeText,
+                items = shellNavItems,
+                selectedId = currentDestination,
+                themeId = themeId,
+                onSelectItem = { dest ->
+                    if (dest != currentDestination) {
+                        viewModel.navigateTo(dest)
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .hrpMutedTile(cornerRadius = HrpDesignTokens.RadiusMD)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HrpInitialsAvatar(
-                            fullName = authenticatedActor.displayName,
-                            size = 40.dp
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = authenticatedActor.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            authenticatedActor.displayIdentifier?.let { identifierText ->
-                                Text(
-                                    text = identifierText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (authenticatedActor.scopes.isNotEmpty()) {
-                                val localizedScopes = authenticatedActor.scopes
-                                    .map { sc ->
-                                        when (sc.kind) {
-                                            "all" -> "Toàn hệ thống"
-                                            "team" -> "Đội nhóm"
-                                            "own" -> "Cá nhân"
-                                            else -> sc.kind
-                                        }
-                                    }
-                                    .distinct()
-                                    .joinToString(", ")
-                                HrpStatusBadge(
-                                    text = "Phạm vi: $localizedScopes",
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "DANH MỤC CHỨC NĂNG",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-
-                navDestinations.forEach { (dest, icon, _) ->
-                    NavigationDrawerItem(
-                        label = {
-                            Text(
-                                text = dest.label,
-                                fontWeight = if (currentDestination == dest) FontWeight.Bold else FontWeight.Medium
-                            )
-                        },
-                        selected = currentDestination == dest,
-                        onClick = {
-                            HrpHaptics.tick(hapticFeedback)
-                            viewModel.navigateTo(dest)
-                            scope.launch { drawerState.close() }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        icon = { Icon(icon, contentDescription = null) },
-                        colors = NavigationDrawerItemDefaults.colors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .testTag("drawer_item_${dest.route}")
-                    )
-                }
-
-                HorizontalDivider(
-                    color = SemanticColors.SurfaceBorder,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-
-                Text(
-                    text = "CHỦ ĐỀ MÀU SẮC",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MiniBiThemes.forEach { themePalette ->
-                        val selected = themePalette.id == themeId
-                        Box(
-                            modifier = Modifier
-                                .size(if (selected) 30.dp else 26.dp)
-                                .clip(CircleShape)
-                                .background(themePalette.lightPrimary)
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clickable { viewModel.setTheme(themePalette.id) }
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                NavigationDrawerItem(
-                    label = {
-                        Text(
-                            text = "Đăng xuất",
-                            color = SemanticColors.ErrorText,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    selected = false,
-                    onClick = {
-                        HrpHaptics.tick(hapticFeedback)
-                        scope.launch { drawerState.close() }
-                        viewModel.logout()
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(
-                        unselectedContainerColor = SemanticColors.ErrorBg.copy(alpha = 0.45f)
-                    ),
-                    icon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Đăng xuất",
-                            tint = SemanticColors.ErrorText
-                        )
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .navigationBarsPadding()
-                        .padding(bottom = 8.dp)
-                        .testTag("drawer_logout_button")
-                )
-            }
+                    scope.launch { drawerState.close() }
+                },
+                onSelectTheme = { viewModel.setTheme(it) },
+                onLogout = {
+                    scope.launch { drawerState.close() }
+                    viewModel.logout()
+                },
+                hapticFeedback = hapticFeedback
+            )
         }
     ) {
         Scaffold(
@@ -626,338 +419,52 @@ fun MiniBiAppRoot(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    HrpHaptics.tick(hapticFeedback)
-                                    scope.launch { drawerState.open() }
-                                },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(SemanticColors.SurfaceSubtle.copy(alpha = 0.7f))
-                                    .testTag("open_drawer_menu_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Menu,
-                                    contentDescription = "Mở menu điều hướng",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                HrpShellTopBar(
+                    displayName = authenticatedActor.displayName,
+                    brandBadgeLabel = brandBadgeLabel,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    hapticFeedback = hapticFeedback,
+                    trailingActions = {
+                        HrpTopBarBadgedActionButton(
+                            icon = Icons.Outlined.Newspaper,
+                            contentDescription = "Thông báo",
+                            badgeCount = unreadBulletinCount,
+                            buttonTestTag = "topbar_bulletin_button",
+                            badgeTestTag = "topbar_bulletin_badge",
+                            onClick = {
+                                HrpHaptics.tick(hapticFeedback)
+                                bulletinDialogInitialId = null
+                                bulletinDialogOpen = true
                             }
+                        )
 
-                            Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = SemanticColors.SurfaceLight,
-                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clickable {
-                                        HrpHaptics.tick(hapticFeedback)
-                                        scope.launch { drawerState.open() }
-                                    }
-                                    .testTag("topbar_brand_logo")
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_hrpartner_logo),
-                                    contentDescription = "HRPartner",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(4.dp)
-                                )
+                        HrpTopBarBadgedActionButton(
+                            icon = Icons.Default.Notifications,
+                            contentDescription = "Nhắc việc",
+                            badgeCount = enabledReminderCount,
+                            buttonTestTag = "topbar_bell_reminder_button",
+                            badgeTestTag = "topbar_bell_reminder_badge",
+                            onClick = {
+                                HrpHaptics.tick(hapticFeedback)
+                                reminderDialogOpen = true
                             }
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "HRPartner",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.testTag("topbar_brand_badge")
-                                    ) {
-                                        Text(
-                                            text = brandBadgeLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = authenticatedActor.displayName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("topbar_user_fullname")
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            Box(
-                                modifier = Modifier.size(40.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (unreadBulletinCount > 0) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                    } else {
-                                        SemanticColors.SurfaceSubtle
-                                    },
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = if (unreadBulletinCount > 0) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                        } else {
-                                            SemanticColors.SurfaceBorder
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            HrpHaptics.tick(hapticFeedback)
-                                            bulletinDialogInitialId = null
-                                            bulletinDialogOpen = true
-                                        }
-                                        .testTag("topbar_bulletin_button")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Newspaper,
-                                            contentDescription = "Thông báo",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-
-                                if (unreadBulletinCount > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = SemanticColors.ErrorLight,
-                                        border = BorderStroke(1.dp, SemanticColors.SurfaceLight),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .testTag("topbar_bulletin_badge")
-                                    ) {
-                                        Text(
-                                            text = unreadBulletinCount.coerceAtMost(99).toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp).tabularNums(),
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            Box(
-                                modifier = Modifier.size(40.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (enabledReminderCount > 0) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                    } else {
-                                        SemanticColors.SurfaceSubtle
-                                    },
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = if (enabledReminderCount > 0) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                        } else {
-                                            SemanticColors.SurfaceBorder
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            HrpHaptics.tick(hapticFeedback)
-                                            reminderDialogOpen = true
-                                        }
-                                        .testTag("topbar_bell_reminder_button")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Notifications,
-                                            contentDescription = "Nhắc việc",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-
-                                if (enabledReminderCount > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = SemanticColors.ErrorLight,
-                                        border = BorderStroke(1.dp, SemanticColors.SurfaceLight),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .testTag("topbar_bell_reminder_badge")
-                                    ) {
-                                        Text(
-                                            text = enabledReminderCount.coerceAtMost(99).toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp).tabularNums(),
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+                        )
                     }
-                }
+                )
             },
             bottomBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
-                    val currentDensity = LocalDensity.current
-                    val bottomBarDensity = Density(
-                        density = currentDensity.density,
-                        fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
-                    )
-                    CompositionLocalProvider(LocalDensity provides bottomBarDensity) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .windowInsetsPadding(NavigationBarDefaults.windowInsets)
-                                    .height(66.dp)
-                                    .selectableGroup()
-                                    .padding(horizontal = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                navDestinations.forEach { (dest, filledIcon, outlinedIcon) ->
-                                    val selected = currentDestination == dest
-                                    val pillColor by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                        animationSpec = tween(durationMillis = 180),
-                                        label = "bottom_nav_pill_${dest.route}"
-                                    )
-                                    val itemTint by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        animationSpec = tween(durationMillis = 180),
-                                        label = "bottom_nav_tint_${dest.route}"
-                                    )
-                                    val interactionSource = remember { MutableInteractionSource() }
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .selectable(
-                                                selected = selected,
-                                                interactionSource = interactionSource,
-                                                indication = null,
-                                                onClick = {
-                                                    if (!selected) {
-                                                        HrpHaptics.tick(hapticFeedback)
-                                                        viewModel.navigateTo(dest)
-                                                    }
-                                                },
-                                                role = Role.Tab
-                                            )
-                                            .padding(horizontal = 1.dp, vertical = 6.dp)
-                                            .testTag("bottom_nav_${dest.route}"),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(50.dp)
-                                                .height(28.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(pillColor),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (selected) filledIcon else outlinedIcon,
-                                                contentDescription = dest.label,
-                                                tint = itemTint,
-                                                modifier = Modifier.size(21.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = dest.label,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 11.sp,
-                                                lineHeight = 14.sp,
-                                                letterSpacing = (-0.15).sp
-                                            ),
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = itemTint,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Visible,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.testTag("bottom_nav_label_${dest.route}")
-                                        )
-                                    }
-                                }
-                            }
+                HrpShellBottomBar(
+                    items = shellNavItems,
+                    selectedId = currentDestination,
+                    onSelect = { dest ->
+                        if (dest != currentDestination) {
+                            viewModel.navigateTo(dest)
                         }
-                    }
-                }
+                    },
+                    hapticFeedback = hapticFeedback
+                )
             }
         ) { innerPadding ->
             Box(
@@ -1044,68 +551,13 @@ fun MiniBiAppRoot(
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = bannerMessage != null,
-                    enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-                    exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .zIndex(20f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("floating_status_banner_overlay")
-                ) {
-                    bannerMessage?.let { msg ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            shadowElevation = 6.dp,
-                            color = if (bannerIsError) SemanticColors.ErrorLight else SemanticColors.SuccessLight,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (bannerIsError && hasFailedBackgroundUploads) {
-                                    TextButton(
-                                        onClick = { viewModel.retryFailedBackgroundUploads() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.testTag("banner_retry_background_upload_button")
-                                    ) {
-                                        Text(
-                                            text = "Thử lại",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { viewModel.clearBanner() },
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .testTag("dismiss_status_banner_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Đóng thông báo",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                HrpFloatingBannerOverlay(
+                    bannerMessage = bannerMessage,
+                    bannerIsError = bannerIsError,
+                    onDismiss = { viewModel.clearBanner() },
+                    hasRetryAction = hasFailedBackgroundUploads,
+                    onRetry = { viewModel.retryFailedBackgroundUploads() }
+                )
             }
         }
 
@@ -1127,6 +579,78 @@ fun MiniBiAppRoot(
                     bulletinDialogInitialId = null
                 }
             )
+        }
+    }
+}
+
+/**
+ * Circular top-bar icon button with an optional red count badge in the upper-right corner.
+ */
+@Composable
+private fun HrpTopBarBadgedActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    badgeCount: Int,
+    buttonTestTag: String,
+    badgeTestTag: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier.size(40.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (badgeCount > 0) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else {
+                SemanticColors.SurfaceSubtle
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (badgeCount > 0) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                } else {
+                    SemanticColors.SurfaceBorder
+                }
+            ),
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .testTag(buttonTestTag)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        if (badgeCount > 0) {
+            Surface(
+                shape = CircleShape,
+                color = SemanticColors.ErrorLight,
+                border = BorderStroke(1.dp, SemanticColors.SurfaceLight),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag(badgeTestTag)
+            ) {
+                Text(
+                    text = badgeCount.coerceAtMost(99).toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp).tabularNums(),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
         }
     }
 }

@@ -402,6 +402,18 @@ object ActorContractParser {
             emptyList()
         }
 
+        val partnerAccountObj = actorObj.optJSONObject("partner_account")
+        val partnerAccount = if (partnerAccountObj != null) {
+            PartnerAccount(
+                partnerKind = partnerAccountObj.optString("partner_kind", "").trim(),
+                partnerCode = partnerAccountObj.optString("partner_code", "").trim(),
+                accountState = partnerAccountObj.optString("account_state", "").trim(),
+                mustChangePassword = partnerAccountObj.optBoolean("must_change_password", false)
+            )
+        } else {
+            null
+        }
+
         return AppActor(
             appUserId = appUserId,
             displayName = displayName,
@@ -410,7 +422,8 @@ object ActorContractParser {
             selfRecruiterSuggestion = suggestion,
             displayIdentifier = displayIdentifier?.trim()?.ifBlank { null },
             allowedWorkerTabs = allowedWorkerTabs,
-            effectiveReportReviewScopes = effectiveReviewScopes
+            effectiveReportReviewScopes = effectiveReviewScopes,
+            partnerAccount = partnerAccount
         )
     }
 
@@ -439,6 +452,17 @@ object ActorContractParser {
             put("effective_report_review_scopes", JSONArray(actor.effectiveReportReviewScopes))
             if (!actor.displayIdentifier.isNullOrBlank()) {
                 put("display_identifier", actor.displayIdentifier)
+            }
+            actor.partnerAccount?.let { pa ->
+                put(
+                    "partner_account",
+                    JSONObject().apply {
+                        put("partner_kind", pa.partnerKind)
+                        put("partner_code", pa.partnerCode)
+                        put("account_state", pa.accountState)
+                        put("must_change_password", pa.mustChangePassword)
+                    }
+                )
             }
         }
         return obj.toString()
@@ -576,6 +600,10 @@ class MiniBiRepository(
     )
 
     val hrpBulletinService = HrpBulletinService(
+        httpClient = httpClient
+    )
+
+    val partnerPortalService = PartnerPortalService(
         httpClient = httpClient
     )
 
@@ -867,7 +895,8 @@ class MiniBiRepository(
     suspend fun login(
         rawIdentifier: String,
         password: String,
-        rememberAccount: Boolean = true
+        rememberAccount: Boolean = true,
+        loginMode: String? = null
     ): Result<AppActor> = withContext(Dispatchers.IO) {
         val trimmedIdentifier = rawIdentifier.trim()
         if (trimmedIdentifier.isBlank() || password.isEmpty()) {
@@ -883,10 +912,11 @@ class MiniBiRepository(
 
         val loginEpoch = authSessionEpoch.incrementAndGet()
         try {
-            val payloadJson = JSONObject().apply {
-                put("email", trimmedIdentifier)
-                put("password", password)
-            }
+            val payloadJson = PartnerPortalContract.buildLoginPayload(
+                identifier = trimmedIdentifier,
+                password = password,
+                loginMode = loginMode
+            )
             val json = httpClient.postJson(
                 path = "/api/auth/login",
                 bodyJson = payloadJson,
@@ -909,16 +939,18 @@ class MiniBiRepository(
             prefsDataStore.edit { prefs ->
                 prefs[KEY_DISPLAY_IDENTIFIER] = displayId
             }
-            if (rememberAccount) {
-                savedCredentialsStore.saveAccount(
-                    identifier = trimmedIdentifier,
-                    password = password,
-                    displayName = actor.displayName
-                )
-            } else {
-                savedCredentialsStore.removeAccount(trimmedIdentifier)
+            if (!actor.isPartner) {
+                if (rememberAccount) {
+                    savedCredentialsStore.saveAccount(
+                        identifier = trimmedIdentifier,
+                        password = password,
+                        displayName = actor.displayName
+                    )
+                } else {
+                    savedCredentialsStore.removeAccount(trimmedIdentifier)
+                }
+                _savedAccounts.value = savedCredentialsStore.loadAll()
             }
-            _savedAccounts.value = savedCredentialsStore.loadAll()
             val prevActorId = _activeActor.value?.appUserId
             if (prevActorId != null && !prevActorId.equals(actor.appUserId, ignoreCase = true)) {
                 runCatching {

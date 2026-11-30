@@ -19,6 +19,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -42,6 +44,8 @@ import com.example.data.DashboardDatePreset
 import com.example.data.DirectEntryContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
+import com.example.data.PartnerAccount
+import com.example.data.PartnerFooterTab
 import com.example.data.SavedLoginAccount
 import com.example.data.WorkReportFieldSpec
 import com.example.data.WorkReportObligationEntity
@@ -55,6 +59,7 @@ import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.DynamicWorkReportFormCard
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.ProfileAndPhotoSyncStatusCards
 import com.example.ui.screens.WorkerOperationsRowCard
 import com.example.ui.screens.WorkerPrivilegedEditDialog
@@ -86,6 +91,7 @@ import org.junit.runners.model.Statement
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -1219,7 +1225,7 @@ class WorkerUiAuthorizationRobolectricTest {
                     error = null,
                     savedAccounts = savedAccounts,
                     onRemoveSavedAccount = { removedIdentifier = it },
-                    onLoginSubmit = { id, pw, rem -> submittedTriple = Triple(id, pw, rem) }
+                    onLoginSubmit = { id, pw, rem, _ -> submittedTriple = Triple(id, pw, rem) }
                 )
             }
         }
@@ -10277,5 +10283,431 @@ class WorkerUiAuthorizationRobolectricTest {
             editPatchBodies.size == 2 && vm.directEditTarget.value == null
         }
         assertTrue(editPatchBodies[1].contains("\"collaborator_id\":null"))
+    }
+
+    private fun createPartnerTestHarness(
+        prefix: String,
+        dispatcher: Dispatcher
+    ): MiniBiViewModel {
+        val server = MockWebServer()
+        server.dispatcher = dispatcher
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "${prefix}_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "${prefix}_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+        return vm
+    }
+
+    private fun assertPartnerFixedHeaderDisplayed(
+        displayName: String,
+        brandBadgeLabel: String
+    ) {
+        composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_brand_logo").assertIsDisplayed()
+        composeTestRule.onAllNodes(hasText("HRPartner"), useUnmergedTree = true)
+            .onFirst()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_brand_badge", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText(brandBadgeLabel) and hasAnyAncestor(hasTestTag("partner_topbar_brand_badge")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_user_fullname", useUnmergedTree = true)
+            .assertTextEquals(displayName)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_logout").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cổng Vendor").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Cổng Cộng tác viên").assertDoesNotExist()
+    }
+
+    private fun assertPartnerFooterTabsDisplayed(expectedTabs: List<PartnerFooterTab>) {
+        expectedTabs.forEach { tab ->
+            composeTestRule.onNodeWithTag("partner_bottom_nav_${tab.route}").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("partner_bottom_nav_label_${tab.route}", useUnmergedTree = true)
+                .assertTextEquals(tab.label)
+                .assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun partnerPortalRootScreen_headerDisplaysBrandLogoTitleBadgeAndAccountName() {
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        val vendorId = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        val vm = createPartnerTestHarness(
+            prefix = "partner_vendor_shell",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    recordedPaths.add(path)
+                    val body = when {
+                        path.startsWith("/api/auth/login") -> """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$vendorId",
+                                "display_name": "VD DHR",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "VENDOR",
+                                  "partner_code": "dhr.vd",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/recruitment/summary") -> """
+                            {
+                              "ok": true,
+                              "summary": {
+                                "vendor_id": "$vendorId",
+                                "vendor_name": "VD DHR",
+                                "date_from": "2026-11-01",
+                                "date_to": "2026-11-30",
+                                "project_id": null,
+                                "group_by": "month",
+                                "total_workers": 5,
+                                "on_count": 4,
+                                "off_count": 1,
+                                "unconfirmed_count": 0,
+                                "by_project": [],
+                                "by_period": [],
+                                "available_projects": []
+                              }
+                            }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/workers") -> """
+                            {
+                              "ok": true,
+                              "workers": {
+                                "items": [],
+                                "total": 0,
+                                "page": 1,
+                                "page_size": 20,
+                                "available_projects": []
+                              }
+                            }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/profile") -> """
+                            {
+                              "ok": true,
+                              "profile": {
+                                "display_name": "VD DHR",
+                                "address": "Hà Nội",
+                                "phone": "0901234567",
+                                "partner_code": "dhr.vd",
+                                "partner_kind": "VENDOR",
+                                "version": 1
+                              }
+                            }
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+            }
+        )
+
+        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+        }
+        val vendorActor = vm.currentActor.value!!
+        assertEquals("VD DHR", vendorActor.displayName)
+        vm.clearBanner()
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerRecruitmentSummary.value != null && !vm.partnerRecruitmentLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        val expectedVendorTabs = listOf(
+            PartnerFooterTab.OVERVIEW,
+            PartnerFooterTab.WORKERS,
+            PartnerFooterTab.FINANCE,
+            PartnerFooterTab.PUBLIC_JOBS,
+            PartnerFooterTab.ACCOUNT
+        )
+        assertPartnerFooterTabsDisplayed(expectedVendorTabs)
+
+        // Default landing: Tổng quan (OVERVIEW)
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithText("Theo tháng").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tổng NLĐ").assertIsDisplayed()
+
+        // Switch to Nhân sự (WORKERS)
+        composeTestRule.onNodeWithTag("partner_bottom_nav_workers").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerWorkersPage.value != null && !vm.partnerWorkersLoading.value
+        }
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_workers_search").assertIsDisplayed()
+
+        // Switch to Tài chính (FINANCE)
+        composeTestRule.onNodeWithTag("partner_bottom_nav_finance").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_finance_placeholder").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tài chính & Công nợ").assertIsDisplayed()
+        composeTestRule.onNode(hasText("Tính năng theo dõi công nợ", substring = true)).assertIsDisplayed()
+
+        // Switch to Tin tuyển dụng (PUBLIC_JOBS)
+        composeTestRule.onNodeWithTag("partner_bottom_nav_public_jobs").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_public_jobs_placeholder").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Việc đang tuyển công khai").assertIsDisplayed()
+
+        // Switch to Tài khoản (ACCOUNT) hub
+        composeTestRule.onNodeWithTag("partner_bottom_nav_account").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_card_profile").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_card_change_password").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_logout_button").performScrollTo().assertIsDisplayed()
+
+        // Navigate into Hồ sơ cá nhân and back -> fixed HRP header stays visible at every step
+        composeTestRule.onNodeWithTag("partner_card_profile").performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerProfile.value != null && !vm.partnerProfileLoading.value
+        }
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_subscreen_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_back_button").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Hồ sơ cá nhân") and hasAnyAncestor(hasTestTag("partner_subscreen_bar")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_profile_display_name").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_back_button").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+
+        // Navigate into Đổi mật khẩu and back -> fixed HRP header stays visible at every step
+        composeTestRule.onNodeWithTag("partner_card_change_password").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_subscreen_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_back_button").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Đổi mật khẩu") and hasAnyAncestor(hasTestTag("partner_subscreen_bar")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_current_password").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_back_button").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+
+        // Verify Partner login + browsing NEVER hit internal HRP endpoints
+        assertTrue(recordedPaths.any { it.startsWith("/api/auth/login") })
+        assertTrue(recordedPaths.any { it.startsWith("/api/partner/recruitment/summary") })
+        assertTrue(recordedPaths.any { it.startsWith("/api/partner/workers") })
+        assertTrue(recordedPaths.any { it.startsWith("/api/partner/profile") })
+        val forbiddenInternalPrefixes = listOf(
+            "/api/bulletins",
+            "/api/recruitment-posts",
+            "/api/direct-entry/session",
+            "/api/attendance",
+            "/api/work-reports"
+        )
+        assertTrue(
+            "Partner flow must never call internal endpoints, got=$recordedPaths",
+            recordedPaths.none { path -> forbiddenInternalPrefixes.any { prefix -> path.startsWith(prefix) } }
+        )
+    }
+
+    @Test
+    fun partnerPortalRootScreen_collaborator_displaysTwoFooterTabsAndAccountDefaultLanding() {
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        val vm = createPartnerTestHarness(
+            prefix = "partner_ctv_shell",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    recordedPaths.add(request.path.orEmpty())
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
+            }
+        )
+
+        val ctvActor = AppActor(
+            appUserId = "88888888-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            displayName = "CTV Minh Anh",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount(
+                partnerKind = "COLLABORATOR",
+                partnerCode = "CTV_009",
+                accountState = "ACTIVE",
+                mustChangePassword = false
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = ctvActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI",
+                    onLogout = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Only 2 footer tabs for CTV; vendor-only tabs do not exist
+        assertPartnerFooterTabsDisplayed(
+            listOf(PartnerFooterTab.PUBLIC_JOBS, PartnerFooterTab.ACCOUNT)
+        )
+        composeTestRule.onNodeWithTag("partner_bottom_nav_overview").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_workers").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_finance").assertDoesNotExist()
+
+        // Default landing is ACCOUNT hub when publicJobsContent is null
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_card_profile").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_card_change_password").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_card_recruitment").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_card_workers").assertDoesNotExist()
+
+        // Switch to Tin tuyển dụng and back -> fixed HRP header stays visible
+        composeTestRule.onNodeWithTag("partner_bottom_nav_public_jobs").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_public_jobs_placeholder").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Việc đang tuyển công khai").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_bottom_nav_account").performClick()
+        composeTestRule.waitForIdle()
+        assertPartnerFixedHeaderDisplayed(displayName = "CTV Minh Anh", brandBadgeLabel = "BI")
+        composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
+
+        val forbiddenPaths = listOf(
+            "/api/bulletins",
+            "/api/recruitment-posts",
+            "/api/direct-entry/session",
+            "/api/attendance",
+            "/api/work-reports",
+            "/api/partner/recruitment",
+            "/api/partner/workers"
+        )
+        assertTrue(
+            "CTV flow must never call internal or vendor-only endpoints, got=$recordedPaths",
+            recordedPaths.none { path -> forbiddenPaths.any { prefix -> path.startsWith(prefix) } }
+        )
+    }
+
+    @Test
+    fun partnerPortalRootScreen_drawerOpensAndExposesThemePickerBadgeAndLogout() {
+        val vm = createPartnerTestHarness(
+            prefix = "partner_drawer_shell",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+            }
+        )
+
+        val vendorActor = AppActor(
+            appUserId = "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount(
+                partnerKind = "VENDOR",
+                partnerCode = "dhr.vd",
+                accountState = "ACTIVE",
+                mustChangePassword = false
+            )
+        )
+
+        var logoutClicks = 0
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    onLogout = { logoutClicks++ }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Cổng thông tin đối tác HRP").assertIsDisplayed()
+        composeTestRule.onNodeWithText("CHỦ ĐỀ MÀU SẮC").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_drawer_brand_badge", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("BI2") and hasAnyAncestor(hasTestTag("partner_drawer_brand_badge")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_drawer_logout_button").assertIsDisplayed()
+        PartnerFooterTab.entries.forEach { tab ->
+            composeTestRule.onNodeWithTag("partner_drawer_item_${tab.route}").assertIsDisplayed()
+        }
+
+        // Selecting a drawer destination switches tab and closes drawer
+        composeTestRule.onNodeWithTag("partner_drawer_item_finance").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_finance_placeholder").assertIsDisplayed()
+
+        // Re-open drawer and invoke logout
+        composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_drawer_logout_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, logoutClicks)
     }
 }
