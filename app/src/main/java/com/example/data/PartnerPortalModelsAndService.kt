@@ -80,6 +80,20 @@ enum class PartnerPortalSection {
     CHANGE_PASSWORD
 }
 
+enum class PartnerFooterTab(val route: String, val label: String) {
+    OVERVIEW("overview", "Tổng quan"),
+    WORKERS("workers", "Nhân sự"),
+    FINANCE("finance", "Tài chính"),
+    PUBLIC_JOBS("public_jobs", "Tin tuyển dụng"),
+    ACCOUNT("account", "Tài khoản")
+}
+
+enum class PartnerAccountSubScreen {
+    HUB,
+    PROFILE,
+    CHANGE_PASSWORD
+}
+
 object PartnerPortalContract {
 
     fun buildLoginPayload(
@@ -172,6 +186,41 @@ object PartnerPortalContract {
                 PartnerPortalSection.PROFILE,
                 PartnerPortalSection.CHANGE_PASSWORD
             )
+        }
+    }
+
+    fun resolvePartnerFooterTabs(actor: AppActor?): List<PartnerFooterTab> {
+        val partner = actor?.partnerAccount ?: return emptyList()
+        return when (partner.partnerKind.trim().uppercase()) {
+            "VENDOR" -> listOf(
+                PartnerFooterTab.OVERVIEW,
+                PartnerFooterTab.WORKERS,
+                PartnerFooterTab.FINANCE,
+                PartnerFooterTab.PUBLIC_JOBS,
+                PartnerFooterTab.ACCOUNT
+            )
+            "COLLABORATOR" -> listOf(
+                PartnerFooterTab.PUBLIC_JOBS,
+                PartnerFooterTab.ACCOUNT
+            )
+            else -> listOf(
+                PartnerFooterTab.PUBLIC_JOBS,
+                PartnerFooterTab.ACCOUNT
+            )
+        }
+    }
+
+    fun resolveDefaultPartnerLandingTab(
+        actor: AppActor?,
+        publicJobsAvailable: Boolean = false
+    ): PartnerFooterTab {
+        val allowed = resolvePartnerFooterTabs(actor)
+        return when {
+            PartnerFooterTab.OVERVIEW in allowed -> PartnerFooterTab.OVERVIEW
+            publicJobsAvailable && PartnerFooterTab.PUBLIC_JOBS in allowed -> PartnerFooterTab.PUBLIC_JOBS
+            PartnerFooterTab.ACCOUNT in allowed -> PartnerFooterTab.ACCOUNT
+            allowed.isNotEmpty() -> allowed.first()
+            else -> PartnerFooterTab.ACCOUNT
         }
     }
 

@@ -2,189 +2,492 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppActor
+import com.example.data.PartnerAccountSubScreen
+import com.example.data.PartnerFooterTab
 import com.example.data.PartnerPortalContract
-import com.example.data.PartnerPortalSection
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
+import com.example.ui.components.HrpFloatingBannerOverlay
+import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpInitialsAvatar
+import com.example.ui.components.HrpShellBottomBar
+import com.example.ui.components.HrpShellDrawerSheet
+import com.example.ui.components.HrpShellNavItem
+import com.example.ui.components.HrpShellTopBar
 import com.example.ui.components.HrpStatusBadge
-import com.example.ui.components.HrpTopBarBrandIdentity
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.SemanticColors
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PartnerPortalRootScreen(
     actor: AppActor,
     viewModel: MiniBiViewModel,
     brandBadgeLabel: String = "BI",
+    publicJobsContent: (@Composable () -> Unit)? = null,
     onLogout: () -> Unit
 ) {
-    var activeSection by rememberSaveable(actor.appUserId) {
-        mutableStateOf(PartnerPortalSection.HOME)
+    val partner = actor.partnerAccount
+    val themeId by viewModel.themeId.collectAsStateWithLifecycle()
+    val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
+    val bannerIsError by viewModel.statusBannerIsError.collectAsStateWithLifecycle()
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val hapticFeedback = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val allowedTabs = remember(actor.appUserId, partner?.partnerKind) {
+        PartnerPortalContract.resolvePartnerFooterTabs(actor)
+    }
+    val defaultLandingTab = remember(actor.appUserId, partner?.partnerKind, publicJobsContent != null) {
+        PartnerPortalContract.resolveDefaultPartnerLandingTab(
+            actor = actor,
+            publicJobsAvailable = publicJobsContent != null
+        )
+    }
+    var selectedTab by rememberSaveable(actor.appUserId) {
+        mutableStateOf(defaultLandingTab)
+    }
+    val activeTab = if (selectedTab in allowedTabs) {
+        selectedTab
+    } else {
+        defaultLandingTab.takeIf { it in allowedTabs }
+            ?: allowedTabs.firstOrNull()
+            ?: PartnerFooterTab.ACCOUNT
+    }
+    LaunchedEffect(allowedTabs, selectedTab, defaultLandingTab) {
+        if (allowedTabs.isNotEmpty() && selectedTab !in allowedTabs) {
+            selectedTab = defaultLandingTab.takeIf { it in allowedTabs } ?: allowedTabs.first()
+        }
     }
 
-    BackHandler(enabled = activeSection != PartnerPortalSection.HOME) {
-        activeSection = PartnerPortalSection.HOME
+    var accountSubScreen by rememberSaveable(actor.appUserId) {
+        mutableStateOf(PartnerAccountSubScreen.HUB)
     }
 
-    val subScreenTitle = when (activeSection) {
-        PartnerPortalSection.HOME -> ""
-        PartnerPortalSection.RECRUITMENT -> "Tuyển dụng theo dự án"
-        PartnerPortalSection.WORKERS -> "Danh sách NLĐ"
-        PartnerPortalSection.PROFILE -> "Hồ sơ cá nhân"
-        PartnerPortalSection.CHANGE_PASSWORD -> "Đổi mật khẩu"
+    BackHandler(
+        enabled = activeTab == PartnerFooterTab.ACCOUNT && accountSubScreen != PartnerAccountSubScreen.HUB
+    ) {
+        accountSubScreen = PartnerAccountSubScreen.HUB
+    }
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
     }
 
-    Scaffold(
-        topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                TopAppBar(
-                    title = {
-                        if (activeSection == PartnerPortalSection.HOME) {
-                            HrpTopBarBrandIdentity(
-                                subtitle = actor.displayName,
-                                brandBadgeLabel = brandBadgeLabel,
-                                modifier = Modifier.fillMaxWidth(),
-                                logoTestTag = "partner_topbar_brand_logo",
-                                badgeTestTag = "partner_topbar_brand_badge",
-                                subtitleTestTag = "partner_topbar_user_fullname"
-                            )
-                        } else {
-                            Text(
-                                text = subScreenTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        if (activeSection != PartnerPortalSection.HOME) {
+    val navItems = remember(allowedTabs) {
+        allowedTabs.map { tab -> tab.toNavItem() }
+    }
+    val kindLabel = resolvePartnerKindLabel(actor)
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            HrpShellDrawerSheet(
+                displayName = actor.displayName,
+                brandBadgeLabel = brandBadgeLabel,
+                brandSubtitle = "Cổng thông tin đối tác HRP",
+                identifierLine = partner?.partnerCode?.takeIf { it.isNotBlank() },
+                statusBadgeText = kindLabel,
+                items = navItems,
+                selectedId = activeTab,
+                themeId = themeId,
+                onSelectItem = { tab ->
+                    selectedTab = tab
+                    accountSubScreen = PartnerAccountSubScreen.HUB
+                    scope.launch { drawerState.close() }
+                },
+                onSelectTheme = { viewModel.setTheme(it) },
+                onLogout = {
+                    scope.launch { drawerState.close() }
+                    onLogout()
+                },
+                hapticFeedback = hapticFeedback,
+                drawerBadgeTestTag = "partner_drawer_brand_badge",
+                drawerItemTestTagPrefix = "partner_drawer_item_",
+                logoutTestTag = "partner_drawer_logout_button"
+            )
+        }
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                HrpShellTopBar(
+                    displayName = actor.displayName,
+                    brandBadgeLabel = brandBadgeLabel,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    hapticFeedback = hapticFeedback,
+                    menuButtonTestTag = "partner_open_drawer_menu_button",
+                    logoTestTag = "partner_topbar_brand_logo",
+                    badgeTestTag = "partner_topbar_brand_badge",
+                    subtitleTestTag = "partner_topbar_user_fullname",
+                    trailingActions = {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             IconButton(
-                                onClick = { activeSection = PartnerPortalSection.HOME },
-                                modifier = Modifier.testTag("partner_back_button")
+                                onClick = {
+                                    HrpHaptics.tick(hapticFeedback)
+                                    onLogout()
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(SemanticColors.ErrorBg.copy(alpha = 0.65f))
+                                    .border(1.dp, SemanticColors.ErrorBorder, CircleShape)
+                                    .testTag("partner_topbar_logout")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Quay lại"
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = "Đăng xuất",
+                                    tint = SemanticColors.ErrorText,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = onLogout,
-                            modifier = Modifier.testTag("partner_topbar_logout")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Đăng xuất",
-                                tint = SemanticColors.ErrorText
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = SemanticColors.TextPrimary
+                    }
+                )
+            },
+            bottomBar = {
+                if (navItems.isNotEmpty()) {
+                    HrpShellBottomBar(
+                        items = navItems,
+                        selectedId = activeTab,
+                        onSelect = { tab ->
+                            if (tab == activeTab && tab == PartnerFooterTab.ACCOUNT) {
+                                accountSubScreen = PartnerAccountSubScreen.HUB
+                            } else {
+                                selectedTab = tab
+                                if (tab != PartnerFooterTab.ACCOUNT) {
+                                    accountSubScreen = PartnerAccountSubScreen.HUB
+                                }
+                            }
+                        },
+                        hapticFeedback = hapticFeedback,
+                        itemTestTagPrefix = "partner_bottom_nav_",
+                        labelTestTagPrefix = "partner_bottom_nav_label_"
                     )
-                )
-                HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+                }
             }
-        },
-        containerColor = MaterialTheme.colorScheme.background
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (activeSection) {
-                PartnerPortalSection.HOME -> PartnerPortalHomeScreen(
-                    actor = actor,
-                    onNavigate = { target -> activeSection = target },
-                    onLogout = onLogout
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        })
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("partner_screen_content_layer")
+                ) {
+                    when (activeTab) {
+                        PartnerFooterTab.OVERVIEW -> PartnerRecruitmentScreen(viewModel = viewModel)
+                        PartnerFooterTab.WORKERS -> PartnerWorkersScreen(viewModel = viewModel)
+                        PartnerFooterTab.FINANCE -> PartnerFeaturePlaceholderScreen(
+                            testTag = "partner_finance_placeholder",
+                            icon = Icons.Outlined.AccountBalanceWallet,
+                            title = "Tài chính & Công nợ",
+                            description = "Tài chính & Công nợ — Tính năng theo dõi công nợ dành cho Vendor đang được phát triển và sẽ mở khi backend sẵn sàng."
+                        )
+                        PartnerFooterTab.PUBLIC_JOBS -> {
+                            if (publicJobsContent != null) {
+                                publicJobsContent()
+                            } else {
+                                PartnerFeaturePlaceholderScreen(
+                                    testTag = "partner_public_jobs_placeholder",
+                                    icon = Icons.Outlined.Campaign,
+                                    title = "Việc đang tuyển công khai",
+                                    description = "Danh sách tin tuyển dụng công khai đang được hoàn thiện và sẽ hiển thị trực tiếp tại đây."
+                                )
+                            }
+                        }
+                        PartnerFooterTab.ACCOUNT -> when (accountSubScreen) {
+                            PartnerAccountSubScreen.HUB -> PartnerAccountHubScreen(
+                                actor = actor,
+                                kindLabel = kindLabel,
+                                onNavigate = { target -> accountSubScreen = target },
+                                onLogout = onLogout
+                            )
+                            PartnerAccountSubScreen.PROFILE -> PartnerAccountSubScreenScaffold(
+                                title = "Hồ sơ cá nhân",
+                                onBack = { accountSubScreen = PartnerAccountSubScreen.HUB }
+                            ) {
+                                PartnerProfileScreen(viewModel = viewModel)
+                            }
+                            PartnerAccountSubScreen.CHANGE_PASSWORD -> PartnerAccountSubScreenScaffold(
+                                title = "Đổi mật khẩu",
+                                onBack = { accountSubScreen = PartnerAccountSubScreen.HUB }
+                            ) {
+                                PartnerChangePasswordScreen(viewModel = viewModel)
+                            }
+                        }
+                    }
+                }
+
+                HrpFloatingBannerOverlay(
+                    bannerMessage = bannerMessage,
+                    bannerIsError = bannerIsError,
+                    onDismiss = { viewModel.clearBanner() }
                 )
-                PartnerPortalSection.RECRUITMENT -> PartnerRecruitmentScreen(viewModel = viewModel)
-                PartnerPortalSection.WORKERS -> PartnerWorkersScreen(viewModel = viewModel)
-                PartnerPortalSection.PROFILE -> PartnerProfileScreen(viewModel = viewModel)
-                PartnerPortalSection.CHANGE_PASSWORD -> PartnerChangePasswordScreen(viewModel = viewModel)
             }
         }
     }
 }
 
-@Composable
-fun PartnerPortalHomeScreen(
-    actor: AppActor,
-    onNavigate: (PartnerPortalSection) -> Unit,
-    onLogout: () -> Unit
-) {
-    val partner = actor.partnerAccount
-    val allowedSections = PartnerPortalContract.resolveAllowedSections(actor)
-    val kindLabel = when {
-        actor.isVendor -> "Vendor"
-        actor.isCollaborator -> "CTV"
-        else -> "Đối tác"
-    }
+private fun PartnerFooterTab.toNavItem(): HrpShellNavItem<PartnerFooterTab> = when (this) {
+    PartnerFooterTab.OVERVIEW -> HrpShellNavItem(
+        id = this,
+        route = route,
+        label = label,
+        selectedIcon = Icons.Default.Analytics,
+        unselectedIcon = Icons.Outlined.Analytics
+    )
+    PartnerFooterTab.WORKERS -> HrpShellNavItem(
+        id = this,
+        route = route,
+        label = label,
+        selectedIcon = Icons.Default.Groups,
+        unselectedIcon = Icons.Outlined.Groups
+    )
+    PartnerFooterTab.FINANCE -> HrpShellNavItem(
+        id = this,
+        route = route,
+        label = label,
+        selectedIcon = Icons.Default.AccountBalanceWallet,
+        unselectedIcon = Icons.Outlined.AccountBalanceWallet
+    )
+    PartnerFooterTab.PUBLIC_JOBS -> HrpShellNavItem(
+        id = this,
+        route = route,
+        label = label,
+        selectedIcon = Icons.Default.Campaign,
+        unselectedIcon = Icons.Outlined.Campaign
+    )
+    PartnerFooterTab.ACCOUNT -> HrpShellNavItem(
+        id = this,
+        route = route,
+        label = label,
+        selectedIcon = Icons.Default.Badge,
+        unselectedIcon = Icons.Outlined.Badge
+    )
+}
 
+private fun resolvePartnerKindLabel(actor: AppActor): String = when {
+    actor.isVendor -> "Vendor"
+    actor.isCollaborator -> "CTV"
+    else -> "Đối tác"
+}
+
+@Composable
+private fun PartnerFeaturePlaceholderScreen(
+    testTag: String,
+    icon: ImageVector,
+    title: String,
+    description: String
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .hrpCardSurface()
+                .padding(24.dp)
+                .testTag(testTag),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = SemanticColors.TextPrimary,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = SemanticColors.TextSecondary,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun PartnerAccountSubScreenScaffold(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("partner_subscreen_bar")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("partner_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                            tint = SemanticColors.TextPrimary
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = SemanticColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PartnerAccountHubScreen(
+    actor: AppActor,
+    kindLabel: String,
+    onNavigate: (PartnerAccountSubScreen) -> Unit,
+    onLogout: () -> Unit
+) {
+    val partner = actor.partnerAccount
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("partner_account_hub"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(
@@ -245,7 +548,8 @@ fun PartnerPortalHomeScreen(
                 border = BorderStroke(1.dp, SemanticColors.WarningBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigate(PartnerPortalSection.CHANGE_PASSWORD) }
+                    .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
+                    .clickable { onNavigate(PartnerAccountSubScreen.CHANGE_PASSWORD) }
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
@@ -269,39 +573,21 @@ fun PartnerPortalHomeScreen(
             }
         }
 
-        allowedSections.forEach { section ->
-            when (section) {
-                PartnerPortalSection.RECRUITMENT -> PartnerMenuCard(
-                    title = "Tuyển dụng theo dự án",
-                    subtitle = "Tổng quan tuyển dụng, phân bổ theo dự án và theo kỳ",
-                    icon = Icons.Default.Analytics,
-                    testTag = "partner_card_recruitment",
-                    onClick = { onNavigate(PartnerPortalSection.RECRUITMENT) }
-                )
-                PartnerPortalSection.WORKERS -> PartnerMenuCard(
-                    title = "Danh sách NLĐ",
-                    subtitle = "Tìm kiếm, lọc theo dự án và theo dõi trạng thái làm việc",
-                    icon = Icons.Default.Groups,
-                    testTag = "partner_card_workers",
-                    onClick = { onNavigate(PartnerPortalSection.WORKERS) }
-                )
-                PartnerPortalSection.PROFILE -> PartnerMenuCard(
-                    title = "Hồ sơ cá nhân",
-                    subtitle = "Xem thông tin tài khoản và cập nhật tên, địa chỉ, SĐT",
-                    icon = Icons.Default.Badge,
-                    testTag = "partner_card_profile",
-                    onClick = { onNavigate(PartnerPortalSection.PROFILE) }
-                )
-                PartnerPortalSection.CHANGE_PASSWORD -> PartnerMenuCard(
-                    title = "Đổi mật khẩu",
-                    subtitle = "Cập nhật mật khẩu đăng nhập tối thiểu 8 ký tự",
-                    icon = Icons.Default.LockReset,
-                    testTag = "partner_card_change_password",
-                    onClick = { onNavigate(PartnerPortalSection.CHANGE_PASSWORD) }
-                )
-                PartnerPortalSection.HOME -> Unit
-            }
-        }
+        PartnerMenuCard(
+            title = "Hồ sơ cá nhân",
+            subtitle = "Xem thông tin tài khoản và cập nhật tên, địa chỉ, SĐT",
+            icon = Icons.Default.Badge,
+            testTag = "partner_card_profile",
+            onClick = { onNavigate(PartnerAccountSubScreen.PROFILE) }
+        )
+
+        PartnerMenuCard(
+            title = "Đổi mật khẩu",
+            subtitle = "Cập nhật mật khẩu đăng nhập tối thiểu 8 ký tự",
+            icon = Icons.Default.LockReset,
+            testTag = "partner_card_change_password",
+            onClick = { onNavigate(PartnerAccountSubScreen.CHANGE_PASSWORD) }
+        )
 
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -343,7 +629,7 @@ private fun PartnerMenuCard(
         modifier = Modifier
             .fillMaxWidth()
             .hrpCardSurface()
-            .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
+            .clip(RoundedCornerShape(HrpDesignTokens.RadiusCard))
             .clickable(onClick = onClick)
             .padding(16.dp)
             .testTag(testTag),

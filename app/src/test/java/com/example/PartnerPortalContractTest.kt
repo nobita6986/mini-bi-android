@@ -11,6 +11,7 @@ import com.example.data.BackendFailureKind
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.PartnerAccount
+import com.example.data.PartnerFooterTab
 import com.example.data.PartnerPortalContract
 import com.example.data.PartnerPortalSection
 import kotlinx.coroutines.runBlocking
@@ -203,6 +204,86 @@ class PartnerPortalContractTest {
         )
         assertFalse(PartnerPortalSection.RECRUITMENT in sections)
         assertFalse(PartnerPortalSection.WORKERS in sections)
+    }
+
+    private fun testPartnerActor(partnerKind: String): AppActor = AppActor(
+        appUserId = "11111111-2222-4333-8444-555555555555",
+        displayName = "Partner $partnerKind",
+        capabilities = emptyList(),
+        scopes = emptyList(),
+        selfRecruiterSuggestion = null,
+        partnerAccount = PartnerAccount(
+            partnerKind = partnerKind,
+            partnerCode = "${partnerKind}_001",
+            accountState = "ACTIVE",
+            mustChangePassword = false
+        )
+    )
+
+    @Test
+    fun partnerFooterTabs_vendor_returnsAllFiveInExactOrderAndDefaultsToOverview() {
+        val vendorActor = testPartnerActor("VENDOR")
+        val tabs = PartnerPortalContract.resolvePartnerFooterTabs(vendorActor)
+        assertEquals(
+            listOf(
+                PartnerFooterTab.OVERVIEW,
+                PartnerFooterTab.WORKERS,
+                PartnerFooterTab.FINANCE,
+                PartnerFooterTab.PUBLIC_JOBS,
+                PartnerFooterTab.ACCOUNT
+            ),
+            tabs
+        )
+        assertEquals(
+            listOf("Tổng quan", "Nhân sự", "Tài chính", "Tin tuyển dụng", "Tài khoản"),
+            tabs.map { it.label }
+        )
+        assertEquals(
+            PartnerFooterTab.OVERVIEW,
+            PartnerPortalContract.resolveDefaultPartnerLandingTab(vendorActor)
+        )
+        assertEquals(
+            PartnerFooterTab.OVERVIEW,
+            PartnerPortalContract.resolveDefaultPartnerLandingTab(vendorActor, publicJobsAvailable = true)
+        )
+    }
+
+    @Test
+    fun partnerFooterTabs_collaborator_returnsTwoTabsAndDefaultsCorrectly() {
+        val ctvActor = testPartnerActor("COLLABORATOR")
+        val tabs = PartnerPortalContract.resolvePartnerFooterTabs(ctvActor)
+        assertEquals(
+            listOf(
+                PartnerFooterTab.PUBLIC_JOBS,
+                PartnerFooterTab.ACCOUNT
+            ),
+            tabs
+        )
+        assertFalse(PartnerFooterTab.OVERVIEW in tabs)
+        assertFalse(PartnerFooterTab.WORKERS in tabs)
+        assertFalse(PartnerFooterTab.FINANCE in tabs)
+        assertEquals(
+            PartnerFooterTab.ACCOUNT,
+            PartnerPortalContract.resolveDefaultPartnerLandingTab(ctvActor, publicJobsAvailable = false)
+        )
+        assertEquals(
+            PartnerFooterTab.PUBLIC_JOBS,
+            PartnerPortalContract.resolveDefaultPartnerLandingTab(ctvActor, publicJobsAvailable = true)
+        )
+    }
+
+    @Test
+    fun partnerFooterTabs_nonPartnerAndNull_returnEmptyList() {
+        val nonPartnerActor = AppActor(
+            appUserId = "11111111-2222-4333-8444-555555555555",
+            displayName = "Nhân viên HRP",
+            capabilities = listOf("attendance_checkin"),
+            scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+            selfRecruiterSuggestion = null,
+            partnerAccount = null
+        )
+        assertEquals(emptyList<PartnerFooterTab>(), PartnerPortalContract.resolvePartnerFooterTabs(nonPartnerActor))
+        assertEquals(emptyList<PartnerFooterTab>(), PartnerPortalContract.resolvePartnerFooterTabs(null))
     }
 
     @Test

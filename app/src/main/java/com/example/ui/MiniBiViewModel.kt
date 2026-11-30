@@ -1137,6 +1137,7 @@ class MiniBiViewModel internal constructor(
         }
         val previousDestination = _currentDestination.value
         val actor = currentActor.value
+        if (actor?.isPartner == true) return
         if (destination == MainDestination.WORKERS && !canAccessWorkersDestination(actor)) {
             if (actor != null) {
                 ensureInitialWorkerTabLoaded(actor)
@@ -4308,6 +4309,7 @@ class MiniBiViewModel internal constructor(
         val cleanEntryId = entryId.trim()
         if (cleanEntryId.isEmpty()) return
         val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         val reqToken = ++openEntryDetailToken
@@ -7597,6 +7599,7 @@ class MiniBiViewModel internal constructor(
         maxAutoPages: Int = 50
     ) {
         val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedUserId = actor.appUserId
         if (!reset && (_recruitmentPostsLoading.value || _recruitmentPostsLoadingMore.value)) {
@@ -7950,6 +7953,7 @@ class MiniBiViewModel internal constructor(
     ) {
         if (!BULLETIN_REMOTE_API_ENABLED) return
         val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedUserId = actor.appUserId
         val cursorToUse = if (reset) {
@@ -8045,6 +8049,7 @@ class MiniBiViewModel internal constructor(
         val cleanId = bulletinId.trim()
         if (cleanId.isEmpty() || !BULLETIN_REMOTE_API_ENABLED) return
         val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedUserId = actor.appUserId
         val token = ++bulletinDetailFetchToken
@@ -8109,6 +8114,7 @@ class MiniBiViewModel internal constructor(
         val cleanId = bulletinId.trim()
         if (cleanId.isEmpty()) return
         val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedUserId = actor.appUserId
 
