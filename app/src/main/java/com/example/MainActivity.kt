@@ -120,6 +120,7 @@ import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpTopBarBrandIdentity
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.screens.AttendanceScreen
@@ -333,6 +334,7 @@ fun MiniBiAppRoot(
         PartnerPortalRootScreen(
             actor = authenticatedActor,
             viewModel = viewModel,
+            brandBadgeLabel = brandBadgeLabel,
             onLogout = { viewModel.logout() }
         )
         return
@@ -675,69 +677,15 @@ fun MiniBiAppRoot(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = SemanticColors.SurfaceLight,
-                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clickable {
-                                        HrpHaptics.tick(hapticFeedback)
-                                        scope.launch { drawerState.open() }
-                                    }
-                                    .testTag("topbar_brand_logo")
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_hrpartner_logo),
-                                    contentDescription = "HRPartner",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(4.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "HRPartner",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.testTag("topbar_brand_badge")
-                                    ) {
-                                        Text(
-                                            text = brandBadgeLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
+                            HrpTopBarBrandIdentity(
+                                subtitle = authenticatedActor.displayName,
+                                brandBadgeLabel = brandBadgeLabel,
+                                modifier = Modifier.weight(1f),
+                                onLogoClick = {
+                                    HrpHaptics.tick(hapticFeedback)
+                                    scope.launch { drawerState.open() }
                                 }
-                                Text(
-                                    text = authenticatedActor.displayName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("topbar_user_fullname")
-                                )
-                            }
+                            )
 
                             Spacer(modifier = Modifier.width(6.dp))
 

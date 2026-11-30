@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpTopBarBrandIdentity
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.SemanticColors
@@ -66,6 +68,7 @@ import com.example.ui.theme.SemanticColors
 fun PartnerPortalRootScreen(
     actor: AppActor,
     viewModel: MiniBiViewModel,
+    brandBadgeLabel: String = "BI",
     onLogout: () -> Unit
 ) {
     var activeSection by rememberSaveable(actor.appUserId) {
@@ -76,8 +79,8 @@ fun PartnerPortalRootScreen(
         activeSection = PartnerPortalSection.HOME
     }
 
-    val title = when (activeSection) {
-        PartnerPortalSection.HOME -> if (actor.isVendor) "Cổng Vendor" else "Cổng Cộng tác viên"
+    val subScreenTitle = when (activeSection) {
+        PartnerPortalSection.HOME -> ""
         PartnerPortalSection.RECRUITMENT -> "Tuyển dụng theo dự án"
         PartnerPortalSection.WORKERS -> "Danh sách NLĐ"
         PartnerPortalSection.PROFILE -> "Hồ sơ cá nhân"
@@ -86,46 +89,60 @@ fun PartnerPortalRootScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    if (activeSection != PartnerPortalSection.HOME) {
-                        IconButton(
-                            onClick = { activeSection = PartnerPortalSection.HOME },
-                            modifier = Modifier.testTag("partner_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Quay lại"
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TopAppBar(
+                    title = {
+                        if (activeSection == PartnerPortalSection.HOME) {
+                            HrpTopBarBrandIdentity(
+                                subtitle = actor.displayName,
+                                brandBadgeLabel = brandBadgeLabel,
+                                modifier = Modifier.fillMaxWidth(),
+                                logoTestTag = "partner_topbar_brand_logo",
+                                badgeTestTag = "partner_topbar_brand_badge",
+                                subtitleTestTag = "partner_topbar_user_fullname"
+                            )
+                        } else {
+                            Text(
+                                text = subScreenTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = onLogout,
-                        modifier = Modifier.testTag("partner_topbar_logout")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Đăng xuất",
-                            tint = SemanticColors.ErrorText
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SemanticColors.SurfaceLight,
-                    titleContentColor = SemanticColors.TextPrimary
+                    },
+                    navigationIcon = {
+                        if (activeSection != PartnerPortalSection.HOME) {
+                            IconButton(
+                                onClick = { activeSection = PartnerPortalSection.HOME },
+                                modifier = Modifier.testTag("partner_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Quay lại"
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = onLogout,
+                            modifier = Modifier.testTag("partner_topbar_logout")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Đăng xuất",
+                                tint = SemanticColors.ErrorText
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = SemanticColors.TextPrimary
+                    )
                 )
-            )
+                HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+            }
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->

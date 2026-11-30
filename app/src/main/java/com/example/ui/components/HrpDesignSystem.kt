@@ -12,6 +12,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,9 +64,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.SemanticColors
 import com.example.ui.theme.tabularNums
 import java.util.Calendar
@@ -369,6 +373,87 @@ fun HrpInitialsAvatar(
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
+    }
+}
+
+/**
+ * Shared top-bar brand lockup (HRPartner logo, product badge, and logged-in account display name).
+ */
+@Composable
+fun HrpTopBarBrandIdentity(
+    subtitle: String,
+    brandBadgeLabel: String = "BI",
+    modifier: Modifier = Modifier,
+    onLogoClick: (() -> Unit)? = null,
+    logoTestTag: String = "topbar_brand_logo",
+    badgeTestTag: String = "topbar_brand_badge",
+    subtitleTestTag: String = "topbar_user_fullname"
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+    ) {
+        val logoModifier = Modifier
+            .size(40.dp)
+            .let { base -> if (onLogoClick != null) base.clickable(onClick = onLogoClick) else base }
+            .testTag(logoTestTag)
+        Surface(
+            shape = RoundedCornerShape(11.dp),
+            color = SemanticColors.SurfaceLight,
+            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+            modifier = logoModifier
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_hrpartner_logo),
+                contentDescription = "HRPartner",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "HRPartner",
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag(badgeTestTag)
+                ) {
+                    Text(
+                        text = brandBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag(subtitleTestTag)
+            )
+        }
     }
 }
 

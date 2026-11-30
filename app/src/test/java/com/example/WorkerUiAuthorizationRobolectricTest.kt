@@ -42,6 +42,7 @@ import com.example.data.DashboardDatePreset
 import com.example.data.DirectEntryContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
+import com.example.data.PartnerAccount
 import com.example.data.SavedLoginAccount
 import com.example.data.WorkReportFieldSpec
 import com.example.data.WorkReportObligationEntity
@@ -55,6 +56,7 @@ import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.DynamicWorkReportFormCard
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.ProfileAndPhotoSyncStatusCards
 import com.example.ui.screens.WorkerOperationsRowCard
 import com.example.ui.screens.WorkerPrivilegedEditDialog
@@ -10277,5 +10279,76 @@ class WorkerUiAuthorizationRobolectricTest {
             editPatchBodies.size == 2 && vm.directEditTarget.value == null
         }
         assertTrue(editPatchBodies[1].contains("\"collaborator_id\":null"))
+    }
+
+    @Test
+    fun partnerPortalRootScreen_headerDisplaysBrandLogoTitleBadgeAndAccountName() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "partner_header_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "partner_header_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+
+        val vendorActor = AppActor(
+            appUserId = "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount(
+                partnerKind = "VENDOR",
+                partnerCode = "dhr.vd",
+                accountState = "ACTIVE",
+                mustChangePassword = false
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = vendorActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI2",
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("partner_topbar_brand_logo").assertIsDisplayed()
+        composeTestRule.onNodeWithText("HRPartner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_brand_badge", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("BI2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_user_fullname", useUnmergedTree = true)
+            .assertTextEquals("VD DHR")
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cổng Vendor").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Cổng Cộng tác viên").assertDoesNotExist()
+
+        // Navigating to a sub-screen switches header to back button + sub-screen title, then back restores brand lockup
+        composeTestRule.onNodeWithTag("partner_card_change_password").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("partner_back_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_topbar_brand_logo").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("partner_back_button").performClick()
+        composeTestRule.onNodeWithTag("partner_topbar_brand_logo").assertIsDisplayed()
+        composeTestRule.onNodeWithText("HRPartner").assertIsDisplayed()
     }
 }
