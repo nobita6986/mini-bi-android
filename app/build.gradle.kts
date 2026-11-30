@@ -24,17 +24,22 @@ android {
     ?: envProps.getProperty("MINI_BI_SERVER_URL")?.trim()?.takeIf { it.isNotEmpty() }
   val releaseServerUrl = explicitServerUrl ?: "https://bi.hrpartner.vn"
   val debugServerUrl = explicitServerUrl ?: "https://bi.hrpvietnam.com"
+  val explicitPublicJobsUrl = (project.findProperty("MINI_BI_PUBLIC_JOBS_URL") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: envProps.getProperty("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
+  val publicJobsPortalUrl = explicitPublicJobsUrl ?: "https://vieclammienbac.com.vn"
 
   defaultConfig {
     applicationId = "vn.hrpartner.bi"
     minSdk = 24
     targetSdk = 36
-    versionCode = 43
-    versionName = "1.0.6.30112026"
+    versionCode = 44
+    versionName = "1.0.7.30112026"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     buildConfigField("String", "DEFAULT_SERVER_URL", "\"$releaseServerUrl\"")
+    buildConfigField("String", "PUBLIC_JOBS_PORTAL_URL", "\"$publicJobsPortalUrl\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

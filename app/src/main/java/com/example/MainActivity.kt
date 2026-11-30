@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.HrpBulletinManager
+import com.example.data.PublicJobsPortalService
 import com.example.data.TaskReminderManager
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
@@ -97,6 +99,8 @@ import com.example.ui.screens.HrpBulletinDialog
 import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
+import com.example.ui.screens.PublicJobsPortalContent
+import com.example.ui.screens.PublicJobsPortalPreLoginScreen
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
@@ -178,7 +182,8 @@ internal fun resolveBrandBadgeLabel(serverUrl: String = BuildConfig.DEFAULT_SERV
 fun MiniBiAppRoot(
     viewModel: MiniBiViewModel,
     pendingBulletinId: String? = null,
-    onConsumePendingBulletinId: () -> Unit = {}
+    onConsumePendingBulletinId: () -> Unit = {},
+    publicJobsService: PublicJobsPortalService? = null
 ) {
     val sessionBootstrapping by viewModel.sessionBootstrapping.collectAsStateWithLifecycle()
     val actor by viewModel.currentActor.collectAsStateWithLifecycle()
@@ -197,6 +202,18 @@ fun MiniBiAppRoot(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hapticFeedback = LocalHapticFeedback.current
+    val activePublicJobsService = remember(publicJobsService) {
+        publicJobsService ?: PublicJobsPortalService()
+    }
+    val authStateKey = actor?.let { "${it.appUserId}:${it.isPartner}" }
+    var lastAuthStateKey by rememberSaveable { mutableStateOf(authStateKey) }
+    var showPreLoginLoginScreen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(authStateKey) {
+        if (authStateKey != lastAuthStateKey) {
+            lastAuthStateKey = authStateKey
+            showPreLoginLoginScreen = false
+        }
+    }
 
     if (sessionBootstrapping) {
         Scaffold(
@@ -277,21 +294,30 @@ fun MiniBiAppRoot(
 
     val authenticatedActor = actor
     if (authenticatedActor == null) {
-        LoginScreen(
-            busy = loginBusy,
-            error = loginError,
-            brandBadgeLabel = brandBadgeLabel,
-            savedAccounts = savedAccounts,
-            onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
-            onLoginSubmit = { identifier, password, rememberAccount, accountType ->
-                viewModel.login(
-                    identifier = identifier,
-                    password = password,
-                    rememberAccount = rememberAccount,
-                    loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
-                )
-            }
-        )
+        if (!showPreLoginLoginScreen) {
+            PublicJobsPortalPreLoginScreen(
+                service = activePublicJobsService,
+                brandBadgeLabel = brandBadgeLabel,
+                onOpenLogin = { showPreLoginLoginScreen = true }
+            )
+        } else {
+            LoginScreen(
+                busy = loginBusy,
+                error = loginError,
+                brandBadgeLabel = brandBadgeLabel,
+                savedAccounts = savedAccounts,
+                onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
+                onLoginSubmit = { identifier, password, rememberAccount, accountType ->
+                    viewModel.login(
+                        identifier = identifier,
+                        password = password,
+                        rememberAccount = rememberAccount,
+                        loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
+                    )
+                },
+                onBackToPublicJobs = { showPreLoginLoginScreen = false }
+            )
+        }
         return
     }
 
@@ -300,6 +326,9 @@ fun MiniBiAppRoot(
             actor = authenticatedActor,
             viewModel = viewModel,
             brandBadgeLabel = brandBadgeLabel,
+            publicJobsContent = {
+                PublicJobsPortalContent(service = activePublicJobsService)
+            },
             onLogout = { viewModel.logout() }
         )
         return

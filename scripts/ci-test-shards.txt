@@ -7,11 +7,12 @@
 # 3. No stale/non-existent or non-@Test class may remain in this manifest.
 # 4. Every shard (1..2) must contain at least one test class.
 
-# Shard 1: Contract, Security, Encrypted Session, Direct Entry, Work Reports & Server-Time Suites (4 classes, 25 @Test)
+# Shard 1: Contract, Security, Encrypted Session, Direct Entry, Public Jobs, Work Reports & Server-Time Suites
 1:com.example.AttendanceServerTimeAlignmentTest
 1:com.example.AuthSessionAndSecurityContractTest
 1:com.example.DirectEntryAndWorkerContractTest
 1:com.example.PartnerPortalContractTest
+1:com.example.PublicJobsPortalContractTest
 1:com.example.WorkReportsReportingAndAttendanceContractTest
 
 # Shard 2: Compose UI Authorization Robolectric & Smoke Suites (3 classes, 4 @Test)

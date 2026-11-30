@@ -154,6 +154,10 @@ fun PartnerPortalRootScreen(
     val navItems = remember(allowedTabs) {
         allowedTabs.map { tab -> tab.toNavItem() }
     }
+    val drawerItems = remember(navItems) {
+        listOfNotNull(navItems.find { it.id == PartnerFooterTab.PUBLIC_JOBS }) +
+            navItems.filter { it.id != PartnerFooterTab.PUBLIC_JOBS }
+    }
     val kindLabel = resolvePartnerKindLabel(actor)
 
     ModalNavigationDrawer(
@@ -165,7 +169,7 @@ fun PartnerPortalRootScreen(
                 brandSubtitle = "Cổng thông tin đối tác HRP",
                 identifierLine = partner?.partnerCode?.takeIf { it.isNotBlank() },
                 statusBadgeText = kindLabel,
-                items = navItems,
+                items = drawerItems,
                 selectedId = activeTab,
                 themeId = themeId,
                 onSelectItem = { tab ->
