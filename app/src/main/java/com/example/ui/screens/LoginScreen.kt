@@ -152,16 +152,16 @@ fun LoginScreen(
                 .widthIn(max = 420.dp)
                 .verticalScroll(scrollState)
                 .imePadding()
-                .padding(start = 20.dp, end = 20.dp, top = 56.dp, bottom = 20.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 42.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = SemanticColors.SurfaceLight,
                 border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
                 shadowElevation = 2.dp,
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(56.dp)
                     .testTag("login_brand_logo")
             ) {
                 Image(
@@ -170,11 +170,11 @@ fun LoginScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(8.dp)
+                        .padding(7.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = "HRP $brandBadgeLabel",
@@ -194,7 +194,7 @@ fun LoginScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Column(
                 modifier = Modifier
@@ -203,8 +203,8 @@ fun LoginScreen(
                         cornerRadius = HrpDesignTokens.RadiusHero,
                         shadowElevation = 1.dp
                     )
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
@@ -336,6 +336,7 @@ fun LoginScreen(
                 SingleChoiceSegmentedButtonRow(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(40.dp)
                         .testTag("login_account_type_row")
                 ) {
                     LoginAccountType.entries.forEachIndexed { index, type ->
