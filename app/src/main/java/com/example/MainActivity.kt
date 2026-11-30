@@ -126,7 +126,9 @@ import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
+import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
@@ -315,9 +317,23 @@ fun MiniBiAppRoot(
             brandBadgeLabel = brandBadgeLabel,
             savedAccounts = savedAccounts,
             onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
-            onLoginSubmit = { identifier, password, rememberAccount ->
-                viewModel.login(identifier, password, rememberAccount)
+            onLoginSubmit = { identifier, password, rememberAccount, accountType ->
+                viewModel.login(
+                    identifier = identifier,
+                    password = password,
+                    rememberAccount = rememberAccount,
+                    loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
+                )
             }
+        )
+        return
+    }
+
+    if (authenticatedActor.isPartner) {
+        PartnerPortalRootScreen(
+            actor = authenticatedActor,
+            viewModel = viewModel,
+            onLogout = { viewModel.logout() }
         )
         return
     }

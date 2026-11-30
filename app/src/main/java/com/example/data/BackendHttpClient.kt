@@ -312,6 +312,25 @@ class BackendHttpClient(
         return executeJson(builder.build(), requireOkTrue = requireOkTrue, clearSessionOn401 = clearSessionOn401)
     }
 
+    suspend fun patchJson(
+        path: String,
+        bodyJson: JSONObject,
+        idempotencyKey: String? = null,
+        requireOkTrue: Boolean = true,
+        clearSessionOn401: Boolean = true
+    ): JSONObject {
+        val url = resolveUrl(path)
+        val builder = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .patch(bodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+        if (!idempotencyKey.isNullOrBlank()) {
+            builder.header("Idempotency-Key", idempotencyKey)
+        }
+        return executeJson(builder.build(), requireOkTrue = requireOkTrue, clearSessionOn401 = clearSessionOn401)
+    }
+
     suspend fun postMultipartJson(
         path: String,
         multipartBody: RequestBody,

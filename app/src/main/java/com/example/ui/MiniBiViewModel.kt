@@ -49,6 +49,10 @@ import com.example.data.LeaveRequestProjection
 import com.example.data.MiniBiRepository
 import com.example.data.NewWorkerEntryDraft
 import com.example.data.OwnSubmissionItem
+import com.example.data.PartnerPortalContract
+import com.example.data.PartnerProfile
+import com.example.data.PartnerRecruitmentSummary
+import com.example.data.PartnerWorkersPage
 import com.example.data.PendingDuplicateCccdSubmission
 import com.example.data.PendingEntryAttachmentTask
 import com.example.data.RecruitmentPostContract
@@ -584,6 +588,53 @@ class MiniBiViewModel internal constructor(
     private val _salaryAdvanceDetailError = MutableStateFlow<String?>(null)
     val salaryAdvanceDetailError: StateFlow<String?> = _salaryAdvanceDetailError.asStateFlow()
 
+    // Partner Portal States (Vendor / Collaborator)
+    private val _partnerProfile = MutableStateFlow<PartnerProfile?>(null)
+    val partnerProfile: StateFlow<PartnerProfile?> = _partnerProfile.asStateFlow()
+
+    private val _partnerProfileLoading = MutableStateFlow(false)
+    val partnerProfileLoading: StateFlow<Boolean> = _partnerProfileLoading.asStateFlow()
+
+    private val _partnerProfileSaving = MutableStateFlow(false)
+    val partnerProfileSaving: StateFlow<Boolean> = _partnerProfileSaving.asStateFlow()
+
+    private val _partnerProfileError = MutableStateFlow<String?>(null)
+    val partnerProfileError: StateFlow<String?> = _partnerProfileError.asStateFlow()
+
+    private val _partnerProfileSavedMessage = MutableStateFlow<String?>(null)
+    val partnerProfileSavedMessage: StateFlow<String?> = _partnerProfileSavedMessage.asStateFlow()
+
+    private val _partnerChangePasswordBusy = MutableStateFlow(false)
+    val partnerChangePasswordBusy: StateFlow<Boolean> = _partnerChangePasswordBusy.asStateFlow()
+
+    private val _partnerChangePasswordError = MutableStateFlow<String?>(null)
+    val partnerChangePasswordError: StateFlow<String?> = _partnerChangePasswordError.asStateFlow()
+
+    private val _partnerChangePasswordSuccess = MutableStateFlow<String?>(null)
+    val partnerChangePasswordSuccess: StateFlow<String?> = _partnerChangePasswordSuccess.asStateFlow()
+
+    private val _partnerRecruitmentSummary = MutableStateFlow<PartnerRecruitmentSummary?>(null)
+    val partnerRecruitmentSummary: StateFlow<PartnerRecruitmentSummary?> = _partnerRecruitmentSummary.asStateFlow()
+
+    private val _partnerRecruitmentLoading = MutableStateFlow(false)
+    val partnerRecruitmentLoading: StateFlow<Boolean> = _partnerRecruitmentLoading.asStateFlow()
+
+    private val _partnerRecruitmentError = MutableStateFlow<String?>(null)
+    val partnerRecruitmentError: StateFlow<String?> = _partnerRecruitmentError.asStateFlow()
+
+    private val _partnerWorkersPage = MutableStateFlow<PartnerWorkersPage?>(null)
+    val partnerWorkersPage: StateFlow<PartnerWorkersPage?> = _partnerWorkersPage.asStateFlow()
+
+    private val _partnerWorkersLoading = MutableStateFlow(false)
+    val partnerWorkersLoading: StateFlow<Boolean> = _partnerWorkersLoading.asStateFlow()
+
+    private val _partnerWorkersError = MutableStateFlow<String?>(null)
+    val partnerWorkersError: StateFlow<String?> = _partnerWorkersError.asStateFlow()
+
+    private var partnerProfileJob: Job? = null
+    private var partnerRecruitmentJob: Job? = null
+    private var partnerWorkersJob: Job? = null
+
     private val _salaryAdvanceConflictBanner = MutableStateFlow<String?>(null)
     val salaryAdvanceConflictBanner: StateFlow<String?> = _salaryAdvanceConflictBanner.asStateFlow()
 
@@ -1030,6 +1081,12 @@ class MiniBiViewModel internal constructor(
                 if (sessionGeneration != expectedGen) return@launch
                 if (res.isSuccess) {
                     val baseActor = res.getOrThrow()
+                    if (baseActor.isPartner) {
+                        bindActorGeneration(baseActor)
+                        if (!isSessionValid(expectedGen, baseActor.appUserId)) return@launch
+                        _sessionBootstrapping.value = false
+                        return@launch
+                    }
                     val resolvedActor = repository.syncDirectEntrySession(baseActor)
                         ?: baseActor.copy(allowedWorkerTabs = emptyList())
                     bindActorGeneration(resolvedActor)
@@ -1184,7 +1241,12 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    fun login(identifier: String, password: String, rememberAccount: Boolean = true) {
+    fun login(
+        identifier: String,
+        password: String,
+        rememberAccount: Boolean = true,
+        loginMode: String? = null
+    ) {
         if (_loginBusy.value) return
         _loginBusy.value = true
         _loginError.value = null
@@ -1198,7 +1260,8 @@ class MiniBiViewModel internal constructor(
                 val result = repository.login(
                     rawIdentifier = identifier,
                     password = password,
-                    rememberAccount = rememberAccount
+                    rememberAccount = rememberAccount,
+                    loginMode = loginMode
                 )
                 if (sessionGeneration != loginGen) return@launch
                 result.onSuccess { actor ->
@@ -1240,8 +1303,16 @@ class MiniBiViewModel internal constructor(
                         resetSalaryAdvanceAllState()
                         resetRecruitmentPostsState()
                         resetBulletinsState()
+                        resetPartnerPortalState()
                     }
                     val postResetGen = sessionGeneration
+                    if (actor.isPartner) {
+                        bindActorGeneration(actor)
+                        if (!isSessionValid(postResetGen, actor.appUserId)) return@onSuccess
+                        _loginError.value = null
+                        showBanner("Xin chào ${actor.displayName}")
+                        return@onSuccess
+                    }
                     val resolvedActor = repository.syncDirectEntrySession(actor)
                         ?: actor.copy(allowedWorkerTabs = emptyList())
                     bindActorGeneration(resolvedActor)
@@ -1554,6 +1625,222 @@ class MiniBiViewModel internal constructor(
         resetSalaryAdvanceAllState()
         resetRecruitmentPostsState()
         resetBulletinsState()
+        resetPartnerPortalState()
+    }
+
+    private fun resetPartnerPortalState() {
+        partnerProfileJob?.cancel()
+        partnerProfileJob = null
+        partnerRecruitmentJob?.cancel()
+        partnerRecruitmentJob = null
+        partnerWorkersJob?.cancel()
+        partnerWorkersJob = null
+        _partnerProfile.value = null
+        _partnerProfileLoading.value = false
+        _partnerProfileSaving.value = false
+        _partnerProfileError.value = null
+        _partnerProfileSavedMessage.value = null
+        _partnerChangePasswordBusy.value = false
+        _partnerChangePasswordError.value = null
+        _partnerChangePasswordSuccess.value = null
+        _partnerRecruitmentSummary.value = null
+        _partnerRecruitmentLoading.value = false
+        _partnerRecruitmentError.value = null
+        _partnerWorkersPage.value = null
+        _partnerWorkersLoading.value = false
+        _partnerWorkersError.value = null
+    }
+
+    fun clearPartnerProfileMessages() {
+        _partnerProfileError.value = null
+        _partnerProfileSavedMessage.value = null
+    }
+
+    fun clearPartnerChangePasswordMessages() {
+        _partnerChangePasswordError.value = null
+        _partnerChangePasswordSuccess.value = null
+    }
+
+    fun loadPartnerProfile() {
+        val actor = currentActor.value?.takeIf { it.isPartner } ?: return
+        val guard = captureMutationSessionGuard()
+        partnerProfileJob?.cancel()
+        _partnerProfileLoading.value = true
+        _partnerProfileError.value = null
+        partnerProfileJob = viewModelScope.launch {
+            try {
+                val loaded = repository.partnerPortalService.fetchPartnerProfile()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerProfile.value = loaded
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerProfileError.value = (e as? BackendApiException)?.message
+                    ?: "Không thể tải hồ sơ đối tác."
+            } finally {
+                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                    _partnerProfileLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun savePartnerProfile(
+        displayName: String,
+        address: String,
+        phone: String
+    ) {
+        val current = _partnerProfile.value ?: return
+        if (_partnerProfileSaving.value) return
+        val guard = captureMutationSessionGuard()
+        _partnerProfileSaving.value = true
+        _partnerProfileError.value = null
+        _partnerProfileSavedMessage.value = null
+        viewModelScope.launch {
+            try {
+                val idempotencyKey = java.util.UUID.randomUUID().toString()
+                val updated = repository.partnerPortalService.updatePartnerProfile(
+                    displayName = displayName,
+                    address = address,
+                    phone = phone,
+                    expectedVersion = current.version,
+                    idempotencyKey = idempotencyKey
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerProfile.value = updated
+                _partnerProfileSavedMessage.value = "Đã cập nhật hồ sơ thành công."
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(guard)) return@launch
+                if (e.kind == BackendFailureKind.CONFLICT) {
+                    runCatching { repository.partnerPortalService.fetchPartnerProfile() }
+                        .onFailure { it.rethrowIfCancelled() }
+                        .onSuccess { refreshed ->
+                            if (isMutationSessionStillValid(guard)) {
+                                _partnerProfile.value = refreshed
+                            }
+                        }
+                    if (!isMutationSessionStillValid(guard)) return@launch
+                    _partnerProfileError.value =
+                        "Hồ sơ vừa được cập nhật ở nơi khác (lệch phiên bản). Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra rồi lưu lại."
+                } else {
+                    _partnerProfileError.value = e.message
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerProfileError.value = e.message ?: "Không thể lưu hồ sơ đối tác."
+            } finally {
+                if (isMutationSessionStillValid(guard)) {
+                    _partnerProfileSaving.value = false
+                }
+            }
+        }
+    }
+
+    fun changePartnerPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ) {
+        if (_partnerChangePasswordBusy.value) return
+        val guard = captureMutationSessionGuard()
+        _partnerChangePasswordBusy.value = true
+        _partnerChangePasswordError.value = null
+        _partnerChangePasswordSuccess.value = null
+        viewModelScope.launch {
+            try {
+                repository.partnerPortalService.changePassword(
+                    currentPassword = currentPassword,
+                    newPassword = newPassword,
+                    confirmPassword = confirmPassword
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerChangePasswordSuccess.value = "Đổi mật khẩu thành công. Đang làm mới phiên đăng nhập..."
+                bootstrapSession()
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerChangePasswordError.value = (e as? BackendApiException)?.message
+                    ?: e.message
+                    ?: "Không thể đổi mật khẩu."
+            } finally {
+                if (isMutationSessionStillValid(guard)) {
+                    _partnerChangePasswordBusy.value = false
+                }
+            }
+        }
+    }
+
+    fun loadPartnerRecruitmentSummary(
+        fromDate: String? = null,
+        toDate: String? = null,
+        projectId: String? = null,
+        groupBy: String = "month"
+    ) {
+        val actor = currentActor.value?.takeIf { it.isVendor } ?: return
+        val guard = captureMutationSessionGuard()
+        partnerRecruitmentJob?.cancel()
+        _partnerRecruitmentLoading.value = true
+        _partnerRecruitmentError.value = null
+        partnerRecruitmentJob = viewModelScope.launch {
+            try {
+                val summary = repository.partnerPortalService.fetchRecruitmentSummary(
+                    fromDate = fromDate,
+                    toDate = toDate,
+                    projectId = projectId,
+                    groupBy = groupBy
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerRecruitmentSummary.value = summary
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerRecruitmentError.value = (e as? BackendApiException)?.message
+                    ?: "Không thể tải báo cáo tuyển dụng."
+            } finally {
+                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                    _partnerRecruitmentLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadPartnerWorkers(
+        page: Int = 1,
+        pageSize: Int = 20,
+        search: String? = null,
+        projectId: String? = null,
+        fromDate: String? = null,
+        toDate: String? = null
+    ) {
+        val actor = currentActor.value?.takeIf { it.isVendor } ?: return
+        val guard = captureMutationSessionGuard()
+        partnerWorkersJob?.cancel()
+        _partnerWorkersLoading.value = true
+        _partnerWorkersError.value = null
+        partnerWorkersJob = viewModelScope.launch {
+            try {
+                val result = repository.partnerPortalService.fetchPartnerWorkers(
+                    page = page,
+                    pageSize = pageSize,
+                    search = search,
+                    projectId = projectId,
+                    fromDate = fromDate,
+                    toDate = toDate
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerWorkersPage.value = result
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _partnerWorkersError.value = (e as? BackendApiException)?.message
+                    ?: "Không thể tải danh sách người lao động."
+            } finally {
+                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                    _partnerWorkersLoading.value = false
+                }
+            }
+        }
     }
 
     fun logout() {

@@ -31,8 +31,13 @@ data class AppActor(
     val selfRecruiterSuggestion: String?,
     val displayIdentifier: String? = null, // Non-authoritative display-only login identifier
     val allowedWorkerTabs: List<String> = emptyList(),
-    val effectiveReportReviewScopes: List<String> = emptyList()
+    val effectiveReportReviewScopes: List<String> = emptyList(),
+    val partnerAccount: PartnerAccount? = null
 ) {
+    val isPartner: Boolean get() = partnerAccount != null
+    val isVendor: Boolean get() = partnerAccount?.partnerKind == "VENDOR"
+    val isCollaborator: Boolean get() = partnerAccount?.partnerKind == "COLLABORATOR"
+
     val safeAllowedWorkerTabs: List<String>
         get() = ActorContractParser.sanitizeAllowedWorkerTabs(allowedWorkerTabs)
 
@@ -77,6 +82,13 @@ data class AppActor(
      */
     fun canAttemptPmSalaryAdvanceContext(): Boolean = "managed" in safeAllowedWorkerTabs
 }
+
+data class PartnerAccount(
+    val partnerKind: String, // "VENDOR" | "COLLABORATOR"
+    val partnerCode: String,
+    val accountState: String, // "ACTIVE" | "PENDING" | ...
+    val mustChangePassword: Boolean
+)
 
 // 2. Reporting & Duplicate CCCD Projection Models (Backend authority only)
 enum class DashboardDatePreset(val key: String, val label: String) {

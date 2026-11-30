@@ -1219,7 +1219,7 @@ class WorkerUiAuthorizationRobolectricTest {
                     error = null,
                     savedAccounts = savedAccounts,
                     onRemoveSavedAccount = { removedIdentifier = it },
-                    onLoginSubmit = { id, pw, rem -> submittedTriple = Triple(id, pw, rem) }
+                    onLoginSubmit = { id, pw, rem, _ -> submittedTriple = Triple(id, pw, rem) }
                 )
             }
         }

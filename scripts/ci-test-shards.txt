@@ -11,6 +11,7 @@
 1:com.example.AttendanceServerTimeAlignmentTest
 1:com.example.AuthSessionAndSecurityContractTest
 1:com.example.DirectEntryAndWorkerContractTest
+1:com.example.PartnerPortalContractTest
 1:com.example.WorkReportsReportingAndAttendanceContractTest
 
 # Shard 2: Compose UI Authorization Robolectric & Smoke Suites (3 classes, 4 @Test)
