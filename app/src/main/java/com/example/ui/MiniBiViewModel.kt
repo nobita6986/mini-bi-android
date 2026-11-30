@@ -632,8 +632,14 @@ class MiniBiViewModel internal constructor(
     val partnerWorkersError: StateFlow<String?> = _partnerWorkersError.asStateFlow()
 
     private var partnerProfileJob: Job? = null
+    private var partnerProfileToken: Long = 0L
     private var partnerRecruitmentJob: Job? = null
+    private var partnerRecruitmentToken: Long = 0L
     private var partnerWorkersJob: Job? = null
+    private var partnerWorkersToken: Long = 0L
+
+    private fun AppActor.isVendorPartner(): Boolean =
+        isVendor || partnerAccount?.partnerKind?.trim().equals("VENDOR", ignoreCase = true)
 
     private val _salaryAdvanceConflictBanner = MutableStateFlow<String?>(null)
     val salaryAdvanceConflictBanner: StateFlow<String?> = _salaryAdvanceConflictBanner.asStateFlow()
@@ -1085,6 +1091,12 @@ class MiniBiViewModel internal constructor(
                         bindActorGeneration(baseActor)
                         if (!isSessionValid(expectedGen, baseActor.appUserId)) return@launch
                         _sessionBootstrapping.value = false
+                        if (baseActor.isVendorPartner() &&
+                            _partnerRecruitmentSummary.value == null &&
+                            !_partnerRecruitmentLoading.value
+                        ) {
+                            loadPartnerRecruitmentSummary()
+                        }
                         return@launch
                     }
                     val resolvedActor = repository.syncDirectEntrySession(baseActor)
@@ -1254,10 +1266,16 @@ class MiniBiViewModel internal constructor(
         val loginGen = ++sessionGeneration
         cancelAllInFlightSessionJobs()
         bootstrapJob?.cancel()
+        _sessionBootstrapping.value = false
         viewModelScope.launch {
             try {
                 logoutJob?.join()
                 val previousActorId = currentActor.value?.appUserId
+                if (previousActorId == null) {
+                    lastBoundActorId = null
+                    lastBoundActorFromRepo = false
+                    resetPartnerPortalState()
+                }
                 val result = repository.login(
                     rawIdentifier = identifier,
                     password = password,
@@ -1266,9 +1284,11 @@ class MiniBiViewModel internal constructor(
                 )
                 if (sessionGeneration != loginGen) return@launch
                 result.onSuccess { actor ->
-                    if (previousActorId != null && !previousActorId.equals(actor.appUserId, ignoreCase = true)) {
+                    val isDifferentExistingActor =
+                        previousActorId != null && !previousActorId.equals(actor.appUserId, ignoreCase = true)
+                    if (isDifferentExistingActor) {
                         resetSessionScopedViewModelState()
-                    } else {
+                    } else if (previousActorId != null || !actor.isPartner) {
                         ++sessionGeneration
                         cancelAllInFlightSessionJobs()
                         ++workerFetchToken
@@ -1312,6 +1332,12 @@ class MiniBiViewModel internal constructor(
                         if (!isSessionValid(postResetGen, actor.appUserId)) return@onSuccess
                         _loginError.value = null
                         showBanner("Xin chào ${actor.displayName}")
+                        if (actor.isVendorPartner() &&
+                            _partnerRecruitmentSummary.value == null &&
+                            !_partnerRecruitmentLoading.value
+                        ) {
+                            loadPartnerRecruitmentSummary()
+                        }
                         return@onSuccess
                     }
                     val resolvedActor = repository.syncDirectEntrySession(actor)
@@ -1630,10 +1656,13 @@ class MiniBiViewModel internal constructor(
     }
 
     private fun resetPartnerPortalState() {
+        ++partnerProfileToken
         partnerProfileJob?.cancel()
         partnerProfileJob = null
+        ++partnerRecruitmentToken
         partnerRecruitmentJob?.cancel()
         partnerRecruitmentJob = null
+        ++partnerWorkersToken
         partnerWorkersJob?.cancel()
         partnerWorkersJob = null
         _partnerProfile.value = null
@@ -1663,23 +1692,24 @@ class MiniBiViewModel internal constructor(
     }
 
     fun loadPartnerProfile() {
-        val actor = currentActor.value?.takeIf { it.isPartner } ?: return
+        currentActor.value?.takeIf { it.isPartner } ?: return
         val guard = captureMutationSessionGuard()
+        val token = ++partnerProfileToken
         partnerProfileJob?.cancel()
         _partnerProfileLoading.value = true
         _partnerProfileError.value = null
         partnerProfileJob = viewModelScope.launch {
             try {
                 val loaded = repository.partnerPortalService.fetchPartnerProfile()
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerProfileToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerProfile.value = loaded
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerProfileToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerProfileError.value = (e as? BackendApiException)?.message
                     ?: "Không thể tải hồ sơ đối tác."
             } finally {
-                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                if (token == partnerProfileToken) {
                     _partnerProfileLoading.value = false
                 }
             }
@@ -1778,8 +1808,9 @@ class MiniBiViewModel internal constructor(
         projectId: String? = null,
         groupBy: String = "month"
     ) {
-        val actor = currentActor.value?.takeIf { it.isVendor } ?: return
+        currentActor.value?.takeIf { it.isVendorPartner() } ?: return
         val guard = captureMutationSessionGuard()
+        val token = ++partnerRecruitmentToken
         partnerRecruitmentJob?.cancel()
         _partnerRecruitmentLoading.value = true
         _partnerRecruitmentError.value = null
@@ -1791,15 +1822,15 @@ class MiniBiViewModel internal constructor(
                     projectId = projectId,
                     groupBy = groupBy
                 )
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerRecruitmentToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerRecruitmentSummary.value = summary
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerRecruitmentToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerRecruitmentError.value = (e as? BackendApiException)?.message
                     ?: "Không thể tải báo cáo tuyển dụng."
             } finally {
-                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                if (token == partnerRecruitmentToken) {
                     _partnerRecruitmentLoading.value = false
                 }
             }
@@ -1814,8 +1845,9 @@ class MiniBiViewModel internal constructor(
         fromDate: String? = null,
         toDate: String? = null
     ) {
-        val actor = currentActor.value?.takeIf { it.isVendor } ?: return
+        currentActor.value?.takeIf { it.isVendorPartner() } ?: return
         val guard = captureMutationSessionGuard()
+        val token = ++partnerWorkersToken
         partnerWorkersJob?.cancel()
         _partnerWorkersLoading.value = true
         _partnerWorkersError.value = null
@@ -1829,15 +1861,15 @@ class MiniBiViewModel internal constructor(
                     fromDate = fromDate,
                     toDate = toDate
                 )
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerWorkersToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerWorkersPage.value = result
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
-                if (!isMutationSessionStillValid(guard)) return@launch
+                if (token != partnerWorkersToken || !isMutationSessionStillValid(guard)) return@launch
                 _partnerWorkersError.value = (e as? BackendApiException)?.message
                     ?: "Không thể tải danh sách người lao động."
             } finally {
-                if (isMutationSessionStillValid(guard) && currentActor.value?.appUserId == actor.appUserId) {
+                if (token == partnerWorkersToken) {
                     _partnerWorkersLoading.value = false
                 }
             }

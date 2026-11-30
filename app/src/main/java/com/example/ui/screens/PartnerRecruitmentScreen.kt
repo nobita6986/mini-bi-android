@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,16 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +36,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.MiniBiViewModel
+import com.example.ui.components.HrpCompactFilterChipRow
 import com.example.ui.components.HrpDesignTokens
+import com.example.ui.components.HrpFilterChipItem
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.theme.JetBrainsMono
@@ -47,6 +47,8 @@ import com.example.ui.theme.tabularNums
 
 @Composable
 fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
+    val actor by viewModel.currentActor.collectAsStateWithLifecycle()
+    val loginBusy by viewModel.loginBusy.collectAsStateWithLifecycle()
     val summary by viewModel.partnerRecruitmentSummary.collectAsStateWithLifecycle()
     val loading by viewModel.partnerRecruitmentLoading.collectAsStateWithLifecycle()
     val error by viewModel.partnerRecruitmentError.collectAsStateWithLifecycle()
@@ -56,8 +58,47 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var groupBy by remember { mutableStateOf("month") }
 
-    LaunchedEffect(Unit) {
-        viewModel.loadPartnerRecruitmentSummary(groupBy = groupBy)
+    fun loadSummary(
+        nextGroupBy: String = groupBy,
+        nextProjectId: String? = selectedProjectId
+    ) {
+        viewModel.loadPartnerRecruitmentSummary(
+            fromDate = fromDate.trim().ifBlank { null },
+            toDate = toDate.trim().ifBlank { null },
+            projectId = nextProjectId,
+            groupBy = nextGroupBy
+        )
+    }
+
+    LaunchedEffect(actor?.appUserId, loginBusy) {
+        if (actor != null && !loginBusy && !loading && (
+                summary == null ||
+                summary?.groupBy != groupBy ||
+                summary?.projectId != selectedProjectId
+            )
+        ) {
+            loadSummary()
+        }
+    }
+
+    val periodChipItems = remember {
+        listOf(
+            HrpFilterChipItem(
+                key = "month",
+                label = "Theo tháng",
+                testTag = "partner_recruitment_group_month"
+            ),
+            HrpFilterChipItem(
+                key = "week",
+                label = "Theo tuần",
+                testTag = "partner_recruitment_group_week"
+            ),
+            HrpFilterChipItem(
+                key = "day",
+                label = "Theo ngày",
+                testTag = "partner_recruitment_group_day"
+            )
+        )
     }
 
     val projectOptions = remember(summary) {
@@ -82,28 +123,18 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
+                HrpCompactFilterChipRow(
+                    items = periodChipItems,
+                    selectedKey = groupBy,
+                    onSelect = { key ->
+                        groupBy = key
+                        loadSummary(nextGroupBy = key)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf("month" to "Theo tháng", "week" to "Theo tuần", "day" to "Theo ngày").forEach { (key, label) ->
-                        FilterChip(
-                            selected = groupBy == key,
-                            onClick = {
-                                groupBy = key
-                                viewModel.loadPartnerRecruitmentSummary(
-                                    fromDate = fromDate.ifBlank { null },
-                                    toDate = toDate.ifBlank { null },
-                                    projectId = selectedProjectId,
-                                    groupBy = key
-                                )
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
+                        .testTag("partner_recruitment_period_chips"),
+                    equalWeight = true
+                )
 
                 if (projectOptions.size > 1) {
                     KeyedSelectDropdownField(
@@ -116,12 +147,7 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                         onSelect = { opt ->
                             val nextId = opt.id.ifBlank { null }
                             selectedProjectId = nextId
-                            viewModel.loadPartnerRecruitmentSummary(
-                                fromDate = fromDate.ifBlank { null },
-                                toDate = toDate.ifBlank { null },
-                                projectId = nextId,
-                                groupBy = groupBy
-                            )
+                            loadSummary(nextProjectId = nextId)
                         },
                         testTag = "partner_recruitment_project_dropdown"
                     )
@@ -150,19 +176,22 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                 }
 
                 Button(
-                    onClick = {
-                        viewModel.loadPartnerRecruitmentSummary(
-                            fromDate = fromDate.ifBlank { null },
-                            toDate = toDate.ifBlank { null },
-                            projectId = selectedProjectId,
-                            groupBy = groupBy
-                        )
-                    },
+                    onClick = { loadSummary() },
                     enabled = !loading,
                     shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Áp dụng bộ lọc")
+                }
+
+                if (loading && summary != null) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = SemanticColors.SurfaceBorder
+                    )
                 }
             }
         }
@@ -188,17 +217,38 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                     border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = errMsg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SemanticColors.ErrorText,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SemanticColors.ErrorText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { loadSummary() },
+                            enabled = !loading,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Thử lại", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }
 
         summary?.let { data ->
+            val rangeLabel = when {
+                data.dateFrom.isNotBlank() && data.dateTo.isNotBlank() -> "${data.dateFrom} → ${data.dateTo}"
+                data.dateFrom.isNotBlank() -> "Từ ${data.dateFrom}"
+                data.dateTo.isNotBlank() -> "Đến ${data.dateTo}"
+                else -> "Tất cả thời gian"
+            }
             item {
                 Column(
                     modifier = Modifier
@@ -208,7 +258,7 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Tổng quan (${data.dateFrom.ifBlank { "—" }} → ${data.dateTo.ifBlank { "—" }})",
+                        text = "Tổng quan ($rangeLabel)",
                         style = MaterialTheme.typography.labelLarge.tabularNums(),
                         fontWeight = FontWeight.Bold,
                         color = SemanticColors.TextPrimary

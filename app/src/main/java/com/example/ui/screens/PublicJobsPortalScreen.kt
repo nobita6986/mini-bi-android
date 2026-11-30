@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,15 +12,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,25 +76,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.PublicJobCardViewModel
+import com.example.data.PublicJobDetailGeneralViewModel
 import com.example.data.PublicJobDetailResult
+import com.example.data.PublicJobItem
 import com.example.data.PublicJobsApiException
 import com.example.data.PublicJobsContract
 import com.example.data.PublicJobsFacets
@@ -96,6 +104,8 @@ import com.example.data.PublicJobsPortalService
 import com.example.data.PublicJobsQuery
 import com.example.data.QuickApplySubmitResult
 import com.example.data.RecruitmentPostContract
+import com.example.data.RecruitmentPostDetailCompensationViewModel
+import com.example.data.RecruitmentPostLaborTypeSummary
 import com.example.ui.components.HrpCompactFilterChip
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpFilterChipItem
@@ -1039,228 +1049,195 @@ private fun PublicJobsFilterDialog(
     }
     val availableLaborTypes = facets?.laborTypes.orEmpty()
 
-    Dialog(
+    PublicPortalDialogContainer(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        surfaceTestTag = "public_jobs_filter_dialog"
     ) {
-        Surface(
-            shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
-            color = SemanticColors.SurfaceLight,
-            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+        PublicDialogHeader(
+            title = "Bộ lọc tìm kiếm",
+            onClose = onDismiss
+        )
+
+        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 12.dp)
-                .testTag("public_jobs_filter_dialog")
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            PublicFilterChipSection(
+                title = "Tỉnh / Thành phố",
+                allLabel = "Tất cả",
+                allTestTag = "public_jobs_filter_province_all",
+                items = availableProvinces.map { province ->
+                    HrpFilterChipItem(
+                        key = province.provinceCode,
+                        label = "${province.displayName} (${province.jobCount})",
+                        testTag = "public_jobs_filter_province_${province.provinceCode}"
+                    )
+                },
+                selectedKey = draftProvinceCode,
+                onSelect = { selectedCode ->
+                    draftProvinceCode = selectedCode
+                    if (selectedCode != null) {
+                        val parkStillValid = facets?.industrialParks.orEmpty().any { park ->
+                            park.industrialParkCode.equals(draftParkCode, ignoreCase = true) &&
+                                park.provinceCode.equals(selectedCode, ignoreCase = true)
+                        }
+                        if (!parkStillValid) {
+                            draftParkCode = null
+                        }
+                    }
+                }
+            )
+
+            PublicFilterChipSection(
+                title = "Khu công nghiệp",
+                allLabel = "Tất cả KCN",
+                allTestTag = "public_jobs_filter_park_all",
+                items = visibleParks.map { park ->
+                    HrpFilterChipItem(
+                        key = park.industrialParkCode,
+                        label = "${park.displayName} (${park.jobCount})",
+                        testTag = "public_jobs_filter_park_${park.industrialParkCode}"
+                    )
+                },
+                selectedKey = draftParkCode,
+                onSelect = { draftParkCode = it }
+            )
+
+            if (availableLaborTypes.isNotEmpty()) {
+                PublicFilterChipSection(
+                    title = "Hình thức lao động",
+                    allLabel = "Tất cả",
+                    allTestTag = "public_jobs_filter_labor_all",
+                    items = availableLaborTypes.map { labor ->
+                        HrpFilterChipItem(
+                            key = labor.laborTypeKey,
+                            label = "${labor.displayName} (${labor.jobCount})",
+                            testTag = "public_jobs_filter_labor_${labor.laborTypeKey}"
+                        )
+                    },
+                    selectedKey = draftLaborTypeKey,
+                    onSelect = { draftLaborTypeKey = it }
+                )
+            }
+
+            PublicFilterChipSection(
+                title = "Ca làm việc",
+                allLabel = "Tất cả",
+                allTestTag = "public_jobs_filter_shift_all",
+                items = RecruitmentPostContract.SHIFT_PATTERN_LABELS.map { (key, label) ->
+                    HrpFilterChipItem(
+                        key = key,
+                        label = label,
+                        testTag = "public_jobs_filter_shift_$key"
+                    )
+                },
+                selectedKey = draftShiftPattern,
+                onSelect = { draftShiftPattern = it }
+            )
+
+            PublicFilterChipSection(
+                title = "Giới tính yêu cầu",
+                allLabel = "Tất cả",
+                allTestTag = "public_jobs_filter_gender_all",
+                items = RecruitmentPostContract.GENDER_REQUIREMENT_LABELS.map { (key, label) ->
+                    HrpFilterChipItem(
+                        key = key,
+                        label = label,
+                        testTag = "public_jobs_filter_gender_$key"
+                    )
+                },
+                selectedKey = draftGender,
+                onSelect = { draftGender = it }
+            )
+
+            Surface(
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                color = SemanticColors.SurfaceSubtle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
+                    .toggleable(
+                        value = draftSalaryAdvance,
+                        role = Role.Switch,
+                        onValueChange = { draftSalaryAdvance = it }
+                    )
+                    .testTag("public_jobs_filter_salary_advance")
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Bộ lọc tìm kiếm",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = "Hỗ trợ ứng lương",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
                         color = SemanticColors.TextPrimary
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            tint = SemanticColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
+                    Switch(
+                        checked = draftSalaryAdvance,
+                        onCheckedChange = null
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = {
+                    draftProvinceCode = null
+                    draftParkCode = null
+                    draftLaborTypeKey = null
+                    draftShiftPattern = null
+                    draftGender = null
+                    draftSalaryAdvance = false
+                },
+                modifier = Modifier.testTag("public_jobs_filter_reset")
+            ) {
+                Text("Đặt lại", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                modifier = Modifier.testTag("public_jobs_filter_cancel")
+            ) {
+                Text("Hủy", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Button(
+                onClick = {
+                    onApply(
+                        currentQuery.copy(
+                            provinceCode = draftProvinceCode,
+                            industrialParkCode = draftParkCode,
+                            laborTypeKey = draftLaborTypeKey,
+                            shiftPattern = draftShiftPattern,
+                            genderRequirement = draftGender,
+                            salaryAdvanceAvailable = draftSalaryAdvance,
+                            page = 1
                         )
-                    }
-                }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    PublicFilterChipSection(
-                        title = "Tỉnh / Thành phố",
-                        allLabel = "Tất cả",
-                        allTestTag = "public_jobs_filter_province_all",
-                        items = availableProvinces.map { province ->
-                            HrpFilterChipItem(
-                                key = province.provinceCode,
-                                label = "${province.displayName} (${province.jobCount})",
-                                testTag = "public_jobs_filter_province_${province.provinceCode}"
-                            )
-                        },
-                        selectedKey = draftProvinceCode,
-                        onSelect = { selectedCode ->
-                            draftProvinceCode = selectedCode
-                            if (selectedCode != null) {
-                                val parkStillValid = facets?.industrialParks.orEmpty().any { park ->
-                                    park.industrialParkCode.equals(draftParkCode, ignoreCase = true) &&
-                                        park.provinceCode.equals(selectedCode, ignoreCase = true)
-                                }
-                                if (!parkStillValid) {
-                                    draftParkCode = null
-                                }
-                            }
-                        }
                     )
-
-                    PublicFilterChipSection(
-                        title = "Khu công nghiệp",
-                        allLabel = "Tất cả KCN",
-                        allTestTag = "public_jobs_filter_park_all",
-                        items = visibleParks.map { park ->
-                            HrpFilterChipItem(
-                                key = park.industrialParkCode,
-                                label = "${park.displayName} (${park.jobCount})",
-                                testTag = "public_jobs_filter_park_${park.industrialParkCode}"
-                            )
-                        },
-                        selectedKey = draftParkCode,
-                        onSelect = { draftParkCode = it }
-                    )
-
-                    if (availableLaborTypes.isNotEmpty()) {
-                        PublicFilterChipSection(
-                            title = "Hình thức lao động",
-                            allLabel = "Tất cả",
-                            allTestTag = "public_jobs_filter_labor_all",
-                            items = availableLaborTypes.map { labor ->
-                                HrpFilterChipItem(
-                                    key = labor.laborTypeKey,
-                                    label = "${labor.displayName} (${labor.jobCount})",
-                                    testTag = "public_jobs_filter_labor_${labor.laborTypeKey}"
-                                )
-                            },
-                            selectedKey = draftLaborTypeKey,
-                            onSelect = { draftLaborTypeKey = it }
-                        )
-                    }
-
-                    PublicFilterChipSection(
-                        title = "Ca làm việc",
-                        allLabel = "Tất cả",
-                        allTestTag = "public_jobs_filter_shift_all",
-                        items = RecruitmentPostContract.SHIFT_PATTERN_LABELS.map { (key, label) ->
-                            HrpFilterChipItem(
-                                key = key,
-                                label = label,
-                                testTag = "public_jobs_filter_shift_$key"
-                            )
-                        },
-                        selectedKey = draftShiftPattern,
-                        onSelect = { draftShiftPattern = it }
-                    )
-
-                    PublicFilterChipSection(
-                        title = "Giới tính yêu cầu",
-                        allLabel = "Tất cả",
-                        allTestTag = "public_jobs_filter_gender_all",
-                        items = RecruitmentPostContract.GENDER_REQUIREMENT_LABELS.map { (key, label) ->
-                            HrpFilterChipItem(
-                                key = key,
-                                label = label,
-                                testTag = "public_jobs_filter_gender_$key"
-                            )
-                        },
-                        selectedKey = draftGender,
-                        onSelect = { draftGender = it }
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        color = SemanticColors.SurfaceSubtle,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
-                            .toggleable(
-                                value = draftSalaryAdvance,
-                                role = Role.Switch,
-                                onValueChange = { draftSalaryAdvance = it }
-                            )
-                            .testTag("public_jobs_filter_salary_advance")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Hỗ trợ ứng lương",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = SemanticColors.TextPrimary
-                            )
-                            Switch(
-                                checked = draftSalaryAdvance,
-                                onCheckedChange = null
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = {
-                            draftProvinceCode = null
-                            draftParkCode = null
-                            draftLaborTypeKey = null
-                            draftShiftPattern = null
-                            draftGender = null
-                            draftSalaryAdvance = false
-                        },
-                        modifier = Modifier.testTag("public_jobs_filter_reset")
-                    ) {
-                        Text("Đặt lại")
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                        modifier = Modifier.testTag("public_jobs_filter_cancel")
-                    ) {
-                        Text("Hủy")
-                    }
-                    Button(
-                        onClick = {
-                            onApply(
-                                currentQuery.copy(
-                                    provinceCode = draftProvinceCode,
-                                    industrialParkCode = draftParkCode,
-                                    laborTypeKey = draftLaborTypeKey,
-                                    shiftPattern = draftShiftPattern,
-                                    genderRequirement = draftGender,
-                                    salaryAdvanceAvailable = draftSalaryAdvance,
-                                    page = 1
-                                )
-                            )
-                        },
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                        modifier = Modifier.testTag("public_jobs_filter_apply")
-                    ) {
-                        Text("Áp dụng", fontWeight = FontWeight.Bold)
-                    }
-                }
+                },
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                modifier = Modifier.testTag("public_jobs_filter_apply")
+            ) {
+                Text("Áp dụng", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1314,7 +1291,7 @@ private fun PublicJobDetailDialog(
     slug: String,
     service: PublicJobsPortalService,
     onSelectRelatedSlug: (String) -> Unit,
-    onQuickApply: (com.example.data.PublicJobItem) -> Unit,
+    onQuickApply: (PublicJobItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     var detailResult by remember(slug) { mutableStateOf<PublicJobDetailResult?>(null) }
@@ -1344,299 +1321,492 @@ private fun PublicJobDetailDialog(
         detailResult?.item?.let { PublicJobsContract.toDetailViewModel(it) }
     }
 
-    Dialog(
+    PublicPortalDialogContainer(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        surfaceTestTag = "public_job_detail_dialog"
     ) {
-        Surface(
-            shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
-            color = SemanticColors.SurfaceLight,
-            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 8.dp)
-                .testTag("public_job_detail_dialog")
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+        PublicDialogHeader(
+            title = detailViewModel?.general?.customerNameDisplay ?: "Chi tiết việc làm",
+            subtitle = detailViewModel?.general?.let { "${it.industrialParkName} · ${it.provinceName}" },
+            onClose = onDismiss,
+            closeButtonTestTag = "public_job_detail_close_button"
+        )
+
+        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        when {
+            loading -> {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(32.dp)
+                        .testTag("public_job_detail_loading"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            error != null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp)
+                        .testTag("public_job_detail_error"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = detailViewModel?.general?.customerNameDisplay ?: "Chi tiết việc làm",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = SemanticColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        text = error.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SemanticColors.ErrorText,
+                        textAlign = TextAlign.Center
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("public_job_detail_close_button")
+                    Button(
+                        onClick = { retryNonce++ },
+                        shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                        modifier = Modifier.testTag("public_job_detail_retry_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            tint = SemanticColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Text("Thử lại")
                     }
                 }
+            }
 
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
+            detailResult != null && detailViewModel != null -> {
+                val detail = detailResult!!
+                val g = detailViewModel.general
+                val c = detailViewModel.candidate
+                val comp = detailViewModel.compensation
+                val docs = detailViewModel.documents
 
-                when {
-                    loading -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp)
-                                .testTag("public_job_detail_loading"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .background(SemanticColors.BackgroundLight)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Level 1: Hero Highlights Card
+                    PublicJobHeroCard(
+                        general = g,
+                        comp = comp,
+                        laborTypes = detail.item.general.laborTypes
+                    )
 
-                    error != null -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp)
-                                .testTag("public_job_detail_error"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = error.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SemanticColors.ErrorText,
-                                textAlign = TextAlign.Center
+                    // Level 2: Section 1 — General Information
+                    PublicDetailSectionCard(title = "1. Thông tin chung") {
+                        PublicDetailStatPillsRow(
+                            stats = listOf(
+                                "Số lượng" to g.expectedHeadcountDisplay,
+                                "Hình thức" to g.laborTypesDisplay
                             )
-                            Button(
-                                onClick = { retryNonce++ },
-                                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                                modifier = Modifier.testTag("public_job_detail_retry_button")
-                            ) {
-                                Text("Thử lại")
+                        )
+
+                        PublicDetailTextBlock(
+                            label = "Công việc",
+                            text = g.jobDescriptionDisplay
+                        )
+
+                        val generalRows = buildList {
+                            add("Khách hàng" to g.customerNameDisplay)
+                            add("Khu vực" to "${g.industrialParkName}, ${g.provinceName}")
+                            add("Môi trường" to g.environmentTypesDisplay)
+                            add("Tư thế làm việc" to g.workPosturesDisplay)
+                            add("Ca làm" to g.shiftPatternDisplay)
+                            if (isProvidedPublicValue(g.manufacturingIndustryDisplay)) {
+                                add("Ngành nghề" to g.manufacturingIndustryDisplay)
                             }
+                            if (isProvidedPublicValue(g.investmentOriginDisplay)) {
+                                add("Vốn đầu tư" to g.investmentOriginDisplay)
+                            }
+                        }
+                        PublicDetailKeyValueList(rows = generalRows)
+
+                        if (isProvidedPublicValue(g.shiftDetailsDisplay)) {
+                            PublicDetailTextBlock(
+                                label = "Chi tiết ca làm",
+                                text = g.shiftDetailsDisplay
+                            )
+                        }
+                        if (isProvidedPublicValue(g.supplyScheduleTextDisplay)) {
+                            PublicDetailTextBlock(
+                                label = "Lịch cung ứng",
+                                text = g.supplyScheduleTextDisplay
+                            )
                         }
                     }
 
-                    detailResult != null && detailViewModel != null -> {
-                        val detail = detailResult!!
-                        val g = detailViewModel.general
-                        val c = detailViewModel.candidate
-                        val comp = detailViewModel.compensation
-                        val docs = detailViewModel.documents
+                    // Level 2: Section 2 — Candidate Requirements
+                    PublicDetailSectionCard(title = "2. Yêu cầu ứng viên") {
+                        PublicDetailStatPillsRow(
+                            stats = listOf(
+                                "Độ tuổi" to c.ageRangeDisplay,
+                                "Giới tính" to c.genderDisplay
+                            )
+                        )
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        val entryTestIsLong = c.entryTestFormatDisplay.length > 28
+                        val candidateRows = buildList {
+                            add("Học vấn" to c.minimumEducationDisplay)
+                            add("Kinh nghiệm" to c.experienceRequiredDisplay)
+                            add("Nhận NLĐ cũ" to c.acceptsFormerWorkersDisplay)
+                            if (!entryTestIsLong) {
+                                add("Kiểm tra đầu vào" to c.entryTestFormatDisplay)
+                            }
+                        }
+                        PublicDetailKeyValueList(rows = candidateRows)
+
+                        if (entryTestIsLong) {
+                            PublicDetailTextBlock(
+                                label = "Kiểm tra đầu vào",
+                                text = c.entryTestFormatDisplay
+                            )
+                        }
+                        if (
+                            detail.item.candidate.experienceRequired &&
+                            isProvidedPublicValue(c.experienceDetailsDisplay)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = SemanticColors.SuccessBg.copy(alpha = 0.6f),
-                                border = BorderStroke(1.dp, SemanticColors.SuccessLight.copy(alpha = 0.28f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "Thu nhập: ${comp.incomeRangeDisplay} · LCB: ${comp.baseSalaryVndDisplay}",
-                                        style = MaterialTheme.typography.labelMedium.tabularNums(),
-                                        fontWeight = FontWeight.Bold,
-                                        color = SemanticColors.SuccessText
-                                    )
-                                    Text(
-                                        text = "${g.industrialParkName}, ${g.provinceName} · ${g.laborTypesDisplay} · SL: ${g.expectedHeadcountDisplay}",
-                                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                                        color = SemanticColors.TextSecondary
-                                    )
-                                }
-                            }
+                            PublicDetailTextBlock(
+                                label = "Chi tiết kinh nghiệm",
+                                text = c.experienceDetailsDisplay
+                            )
+                        }
+                        if (isProvidedPublicValue(c.otherRequirementsDisplay)) {
+                            PublicDetailTextBlock(
+                                label = "Yêu cầu khác",
+                                text = c.otherRequirementsDisplay
+                            )
+                        }
+                    }
 
-                            PublicDetailSectionCard(title = "1. Thông tin chung") {
-                                PublicDetailPairRow("Khách hàng", g.customerNameDisplay, "Khu vực", "${g.industrialParkName}, ${g.provinceName}")
-                                PublicDetailPairRow("Hình thức", g.laborTypesDisplay, "Số lượng", g.expectedHeadcountDisplay)
-                                PublicDetailMetaRow("Công việc", g.jobDescriptionDisplay)
-                                PublicDetailPairRow("Môi trường", g.environmentTypesDisplay, "Tư thế", g.workPosturesDisplay)
-                                PublicDetailPairRow("Ca làm", g.shiftPatternDisplay, "Chi tiết ca", g.shiftDetailsDisplay)
-                                if (isProvidedPublicValue(g.manufacturingIndustryDisplay) || isProvidedPublicValue(g.investmentOriginDisplay)) {
-                                    PublicDetailPairRow("Ngành nghề", g.manufacturingIndustryDisplay, "Vốn đầu tư", g.investmentOriginDisplay)
-                                }
-                                if (isProvidedPublicValue(g.supplyScheduleTextDisplay)) {
-                                    PublicDetailMetaRow("Lịch cung ứng", g.supplyScheduleTextDisplay)
-                                }
-                            }
-
-                            PublicDetailSectionCard(title = "2. Yêu cầu ứng viên") {
-                                PublicDetailPairRow("Độ tuổi", c.ageRangeDisplay, "Giới tính", c.genderDisplay)
-                                PublicDetailPairRow("Học vấn", c.minimumEducationDisplay, "Kinh nghiệm", c.experienceRequiredDisplay)
-                                if (isProvidedPublicValue(c.experienceDetailsDisplay)) {
-                                    PublicDetailMetaRow("Chi tiết kinh nghiệm", c.experienceDetailsDisplay)
-                                }
-                                PublicDetailPairRow("Nhận NLĐ cũ", c.acceptsFormerWorkersDisplay, "Kiểm tra đầu vào", c.entryTestFormatDisplay)
-                                if (isProvidedPublicValue(c.otherRequirementsDisplay)) {
-                                    PublicDetailMetaRow("Yêu cầu khác", c.otherRequirementsDisplay)
-                                }
-                            }
-
-                            PublicDetailSectionCard(title = "3. Lương, thưởng và phúc lợi") {
-                                PublicDetailPairRow("Lương cơ bản", comp.baseSalaryVndDisplay, "Thu nhập dự kiến", comp.incomeRangeDisplay)
-                                val optionalCompRows = listOf(
-                                    "Điều kiện lương cơ bản" to comp.baseSalaryConditionsDisplay,
-                                    "Thưởng chuyên cần" to comp.attendanceBonusVndDisplay,
-                                    "Điều kiện chuyên cần" to comp.attendanceBonusConditionsDisplay,
-                                    "Phụ cấp đời sống" to comp.livingAllowanceVndDisplay,
-                                    "Điều kiện PC đời sống" to comp.livingAllowanceConditionsDisplay,
-                                    "Phụ cấp thâm niên" to comp.seniorityAllowanceVndDisplay,
-                                    "Điều kiện PC thâm niên" to comp.seniorityAllowanceConditionsDisplay,
-                                    "Phụ cấp độc hại/KHV" to comp.eyesightAllowanceVndDisplay,
-                                    "Điều kiện PC độc hại/KHV" to comp.eyesightAllowanceConditionsDisplay,
-                                    "Phụ cấp khác" to comp.otherAllowanceTextDisplay
+                    // Level 2: Section 3 — Compensation & Benefits (4 structured Level 3 sub-blocks)
+                    PublicDetailSectionCard(title = "3. Lương, thưởng và phúc lợi") {
+                        // (a) Lương & Thu nhập chính
+                        PublicDetailSubGroup(title = "Lương & Thu nhập chính") {
+                            PublicDetailKeyValueRow(
+                                label = "Lương cơ bản",
+                                value = comp.baseSalaryVndDisplay,
+                                valueWeight = FontWeight.Bold,
+                                valueAlign = TextAlign.End
+                            )
+                            PublicDetailDivider()
+                            PublicDetailKeyValueRow(
+                                label = "Thu nhập dự kiến",
+                                value = comp.incomeRangeDisplay,
+                                valueColor = SemanticColors.SuccessText,
+                                valueWeight = FontWeight.Bold,
+                                valueAlign = TextAlign.End
+                            )
+                            if (isProvidedPublicValue(comp.baseSalaryConditionsDisplay)) {
+                                PublicDetailDivider()
+                                PublicDetailTextBlock(
+                                    label = "Điều kiện lương cơ bản",
+                                    text = comp.baseSalaryConditionsDisplay,
+                                    elevated = false
                                 )
-                                optionalCompRows.forEach { (label, value) ->
-                                    if (isProvidedPublicValue(value)) {
-                                        PublicDetailMetaRow(label, value)
+                            }
+                        }
+
+                        // (b) Thưởng & Phụ cấp
+                        val providedAllowances = listOf(
+                            PublicAllowanceItem(
+                                title = "Thưởng chuyên cần",
+                                amountDisplay = comp.attendanceBonusVndDisplay,
+                                conditionDisplay = comp.attendanceBonusConditionsDisplay
+                            ),
+                            PublicAllowanceItem(
+                                title = "Phụ cấp đời sống",
+                                amountDisplay = comp.livingAllowanceVndDisplay,
+                                conditionDisplay = comp.livingAllowanceConditionsDisplay
+                            ),
+                            PublicAllowanceItem(
+                                title = "Phụ cấp thâm niên",
+                                amountDisplay = comp.seniorityAllowanceVndDisplay,
+                                conditionDisplay = comp.seniorityAllowanceConditionsDisplay
+                            ),
+                            PublicAllowanceItem(
+                                title = "Phụ cấp độc hại / KHV",
+                                amountDisplay = comp.eyesightAllowanceVndDisplay,
+                                conditionDisplay = comp.eyesightAllowanceConditionsDisplay
+                            )
+                        ).filter { item ->
+                            isProvidedPublicValue(item.amountDisplay) ||
+                                isProvidedPublicValue(item.conditionDisplay)
+                        }
+                        val hasOtherAllowance = isProvidedPublicValue(comp.otherAllowanceTextDisplay)
+
+                        PublicDetailSubGroup(title = "Thưởng & Phụ cấp") {
+                            if (providedAllowances.isEmpty() && !hasOtherAllowance) {
+                                Text(
+                                    text = "Chưa có thông tin thưởng và phụ cấp bổ sung.",
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                    color = SemanticColors.TextMuted
+                                )
+                            } else {
+                                providedAllowances.forEachIndexed { index, allowance ->
+                                    if (index > 0) PublicDetailDivider()
+                                    PublicAllowanceRow(item = allowance)
+                                }
+                                if (hasOtherAllowance) {
+                                    if (providedAllowances.isNotEmpty()) PublicDetailDivider()
+                                    PublicDetailTextBlock(
+                                        label = "Phụ cấp khác",
+                                        text = comp.otherAllowanceTextDisplay,
+                                        elevated = false
+                                    )
+                                }
+                            }
+                        }
+
+                        // (c) Chính sách trả lương & Ứng lương
+                        PublicDetailSubGroup(title = "Chính sách trả lương & Ứng lương") {
+                            if (comp.salaryPaymentScheduleDisplay.length > 28) {
+                                PublicDetailTextBlock(
+                                    label = "Ngày trả lương",
+                                    text = comp.salaryPaymentScheduleDisplay,
+                                    elevated = false
+                                )
+                            } else {
+                                PublicDetailKeyValueRow(
+                                    label = "Ngày trả lương",
+                                    value = comp.salaryPaymentScheduleDisplay,
+                                    valueWeight = FontWeight.SemiBold,
+                                    valueAlign = TextAlign.End
+                                )
+                            }
+
+                            PublicDetailDivider()
+                            PublicDetailStatusRow(
+                                label = "Ứng lương",
+                                statusText = if (detail.item.compensation.salaryAdvanceAvailable) "Có hỗ trợ" else "Không",
+                                highlighted = detail.item.compensation.salaryAdvanceAvailable
+                            )
+                            if (detail.item.compensation.salaryAdvanceAvailable) {
+                                if (isProvidedPublicValue(comp.salaryAdvanceAmountVndDisplay)) {
+                                    PublicDetailDivider()
+                                    PublicDetailKeyValueRow(
+                                        label = "Mức ứng lương",
+                                        value = comp.salaryAdvanceAmountVndDisplay,
+                                        valueWeight = FontWeight.SemiBold,
+                                        valueAlign = TextAlign.End
+                                    )
+                                }
+                                if (isProvidedPublicValue(comp.salaryAdvanceScheduleDisplay)) {
+                                    PublicDetailDivider()
+                                    if (comp.salaryAdvanceScheduleDisplay.length > 28) {
+                                        PublicDetailTextBlock(
+                                            label = "Lịch ứng lương",
+                                            text = comp.salaryAdvanceScheduleDisplay,
+                                            elevated = false
+                                        )
+                                    } else {
+                                        PublicDetailKeyValueRow(
+                                            label = "Lịch ứng lương",
+                                            value = comp.salaryAdvanceScheduleDisplay,
+                                            valueAlign = TextAlign.End
+                                        )
                                     }
                                 }
-                                PublicDetailPairRow("Ngày trả lương", comp.salaryPaymentScheduleDisplay, "Ứng lương", comp.salaryAdvanceAvailableDisplay)
-                                if (isProvidedPublicValue(comp.salaryAdvanceAmountVndDisplay) || isProvidedPublicValue(comp.salaryAdvanceScheduleDisplay)) {
-                                    PublicDetailPairRow("Mức ứng lương", comp.salaryAdvanceAmountVndDisplay, "Lịch ứng lương", comp.salaryAdvanceScheduleDisplay)
-                                }
-                                PublicDetailPairRow("Lương tuần", comp.weeklySalaryAvailableDisplay, "Lịch lương tuần", comp.weeklySalaryPaymentScheduleDisplay)
-                                PublicDetailPairRow("Ca ngày 8h", comp.dayShift8hVndDisplay, "Ca ngày 11h", comp.dayShift11hVndDisplay)
-                                PublicDetailPairRow("Ca đêm 8h", comp.nightShift8hVndDisplay, "Ca đêm 11h", comp.nightShift11hVndDisplay)
-                                PublicDetailPairRow("Chủ nhật ngày 11h", comp.sundayDay11hVndDisplay, "Chủ nhật đêm 11h", comp.sundayNight11hVndDisplay)
-                                PublicDetailPairRow("Ngày lễ ngày 11h", comp.holidayDay11hVndDisplay, "Ngày lễ đêm 11h", comp.holidayNight11hVndDisplay)
-                                PublicDetailPairRow("Đồng phục/bảo hộ", comp.ppeProvidedDisplay, "Chi tiết bảo hộ", comp.ppeDetailsDisplay)
-                                if (isProvidedPublicValue(comp.otherBenefitsDisplay)) {
-                                    PublicDetailMetaRow("Phúc lợi khác", comp.otherBenefitsDisplay)
-                                }
                             }
 
-                            PublicDetailSectionCard(title = "4. Hồ sơ ứng viên cần chuẩn bị") {
-                                val checklist = listOf(
-                                    Triple("CCCD gốc & bản sao", docs.requireOriginalCccdAndCopy, docs.requireOriginalCccdAndCopyDisplay),
-                                    Triple("Sơ yếu lý lịch công chứng", docs.requireCertifiedResume, docs.requireCertifiedResumeDisplay),
-                                    Triple("Giấy khám sức khỏe (6 tháng)", docs.requireHealthCertificateWithin6Months, docs.requireHealthCertificateWithin6MonthsDisplay),
-                                    Triple("Ảnh 3x4", docs.requirePhoto3x4, docs.requirePhoto3x4Display),
-                                    Triple("Bằng cấp/chứng chỉ", docs.requireDegreeOrCertificate, docs.requireDegreeOrCertificateDisplay),
-                                    Triple("Sổ BHXH", docs.requireSocialInsuranceBook, docs.requireSocialInsuranceBookDisplay),
-                                    Triple("Giấy tờ khác", docs.requireOtherDocuments, docs.requireOtherDocumentsDisplay)
+                            PublicDetailDivider()
+                            PublicDetailStatusRow(
+                                label = "Lương tuần",
+                                statusText = if (detail.item.compensation.weeklySalaryAvailable) "Có hỗ trợ" else "Không",
+                                highlighted = detail.item.compensation.weeklySalaryAvailable
+                            )
+                            if (
+                                detail.item.compensation.weeklySalaryAvailable &&
+                                isProvidedPublicValue(comp.weeklySalaryPaymentScheduleDisplay)
+                            ) {
+                                PublicDetailDivider()
+                                if (comp.weeklySalaryPaymentScheduleDisplay.length > 28) {
+                                    PublicDetailTextBlock(
+                                        label = "Lịch lương tuần",
+                                        text = comp.weeklySalaryPaymentScheduleDisplay,
+                                        elevated = false
+                                    )
+                                } else {
+                                    PublicDetailKeyValueRow(
+                                        label = "Lịch lương tuần",
+                                        value = comp.weeklySalaryPaymentScheduleDisplay,
+                                        valueAlign = TextAlign.End
+                                    )
+                                }
+                            }
+                        }
+
+                        // (d) Đơn giá ca làm & Bảo hộ
+                        val providedShiftRates = listOf(
+                            "Ca ngày 8h" to comp.dayShift8hVndDisplay,
+                            "Ca ngày 11h" to comp.dayShift11hVndDisplay,
+                            "Ca đêm 8h" to comp.nightShift8hVndDisplay,
+                            "Ca đêm 11h" to comp.nightShift11hVndDisplay,
+                            "Chủ nhật ngày 11h" to comp.sundayDay11hVndDisplay,
+                            "Chủ nhật đêm 11h" to comp.sundayNight11hVndDisplay,
+                            "Ngày lễ ngày 11h" to comp.holidayDay11hVndDisplay,
+                            "Ngày lễ đêm 11h" to comp.holidayNight11hVndDisplay
+                        ).filter { (_, value) -> isProvidedPublicValue(value) }
+
+                        PublicDetailSubGroup(title = "Đơn giá ca làm & Bảo hộ") {
+                            if (providedShiftRates.isNotEmpty()) {
+                                PublicDetailKeyValueList(
+                                    rows = providedShiftRates,
+                                    valueAlign = TextAlign.End,
+                                    boldValues = true,
+                                    labelWeight = 0.56f
                                 )
-                                checklist.forEach { (label, required, display) ->
-                                    PublicDetailDocRow(label = label, required = required, value = display)
-                                }
-                                if (docs.requireOtherDocuments && isProvidedPublicValue(docs.otherDocumentsTextDisplay)) {
-                                    PublicDetailMetaRow("Chi tiết giấy tờ khác", docs.otherDocumentsTextDisplay)
-                                }
+                            } else {
+                                Text(
+                                    text = "Chưa cung cấp đơn giá chi tiết theo ca.",
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                    color = SemanticColors.TextMuted
+                                )
                             }
 
-                            if (detail.relatedItems.isNotEmpty()) {
-                                PublicDetailSectionCard(
-                                    title = "Việc làm liên quan",
-                                    modifier = Modifier.testTag("public_job_detail_related_section")
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        detail.relatedItems.forEach { related ->
-                                            val relCard = remember(related) { PublicJobsContract.toCardViewModel(related) }
-                                            Surface(
-                                                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                                                color = SemanticColors.SurfaceLight,
-                                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(HrpDesignTokens.RadiusXS))
-                                                    .clickable { onSelectRelatedSlug(relCard.publicSlug) }
-                                                    .testTag("public_job_related_card_${relCard.publicSlug}")
+                            PublicDetailDivider()
+                            PublicDetailStatusRow(
+                                label = "Đồng phục / bảo hộ",
+                                statusText = comp.ppeProvidedDisplay,
+                                highlighted = detail.item.compensation.ppeProvided
+                            )
+                            if (
+                                detail.item.compensation.ppeProvided &&
+                                isProvidedPublicValue(comp.ppeDetailsDisplay)
+                            ) {
+                                PublicDetailDivider()
+                                PublicDetailTextBlock(
+                                    label = "Chi tiết bảo hộ",
+                                    text = comp.ppeDetailsDisplay,
+                                    elevated = false
+                                )
+                            }
+                            if (isProvidedPublicValue(comp.otherBenefitsDisplay)) {
+                                PublicDetailDivider()
+                                PublicDetailTextBlock(
+                                    label = "Phúc lợi khác",
+                                    text = comp.otherBenefitsDisplay,
+                                    elevated = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Level 2: Section 4 — Required Application Documents
+                    PublicDetailSectionCard(title = "4. Hồ sơ ứng viên cần chuẩn bị") {
+                        val checklist = listOf(
+                            Triple("CCCD gốc & bản sao", docs.requireOriginalCccdAndCopy, docs.requireOriginalCccdAndCopyDisplay),
+                            Triple("Sơ yếu lý lịch công chứng", docs.requireCertifiedResume, docs.requireCertifiedResumeDisplay),
+                            Triple("Giấy khám sức khỏe (6 tháng)", docs.requireHealthCertificateWithin6Months, docs.requireHealthCertificateWithin6MonthsDisplay),
+                            Triple("Ảnh 3x4", docs.requirePhoto3x4, docs.requirePhoto3x4Display),
+                            Triple("Bằng cấp/chứng chỉ", docs.requireDegreeOrCertificate, docs.requireDegreeOrCertificateDisplay),
+                            Triple("Sổ BHXH", docs.requireSocialInsuranceBook, docs.requireSocialInsuranceBookDisplay),
+                            Triple("Giấy tờ khác", docs.requireOtherDocuments, docs.requireOtherDocumentsDisplay)
+                        )
+                        checklist.forEachIndexed { index, (label, required, display) ->
+                            if (index > 0) PublicDetailDivider()
+                            PublicDetailDocRow(label = label, required = required, value = display)
+                        }
+                        if (docs.requireOtherDocuments && isProvidedPublicValue(docs.otherDocumentsTextDisplay)) {
+                            PublicDetailDivider()
+                            PublicDetailTextBlock(
+                                label = "Chi tiết giấy tờ khác",
+                                text = docs.otherDocumentsTextDisplay
+                            )
+                        }
+                    }
+
+                    // Level 2: Related Jobs
+                    if (detail.relatedItems.isNotEmpty()) {
+                        PublicDetailSectionCard(
+                            title = "Việc làm liên quan",
+                            modifier = Modifier.testTag("public_job_detail_related_section")
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                detail.relatedItems.forEach { related ->
+                                    val relCard = remember(related) { PublicJobsContract.toCardViewModel(related) }
+                                    Surface(
+                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                        color = SemanticColors.BackgroundLight,
+                                        border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
+                                            .clickable { onSelectRelatedSlug(relCard.publicSlug) }
+                                            .testTag("public_job_related_card_${relCard.publicSlug}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
                                             ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = relCard.customerNameDisplay,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${relCard.industrialParkName} · ${relCard.provinceName}",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = SemanticColors.TextSecondary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = relCard.baseSalaryAndIncomeDisplay,
-                                                            style = MaterialTheme.typography.labelSmall.tabularNums(),
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = SemanticColors.SuccessText,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        imageVector = Icons.Default.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = SemanticColors.TextMuted,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
+                                                Text(
+                                                    text = relCard.customerNameDisplay,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${relCard.industrialParkName} · ${relCard.provinceName}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = SemanticColors.TextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = relCard.baseSalaryAndIncomeDisplay,
+                                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = SemanticColors.SuccessText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = null,
+                                                tint = SemanticColors.TextMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                }
 
-                        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                HorizontalDivider(color = SemanticColors.SurfaceBorder)
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Button(
-                                onClick = { onQuickApply(detail.item) },
-                                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .testTag("public_job_detail_apply_button")
-                            ) {
-                                Text(
-                                    text = "Ứng tuyển nhanh",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SemanticColors.SurfaceLight)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Button(
+                        onClick = { onQuickApply(detail.item) },
+                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("public_job_detail_apply_button")
+                    ) {
+                        Text(
+                            text = "Ứng tuyển nhanh",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -1731,233 +1901,252 @@ private fun QuickApplyDialog(
         }
     }
 
-    Dialog(
+    PublicPortalDialogContainer(
         onDismissRequest = { if (!submitting) onDismiss() },
+        dismissOnBackPress = !submitting,
+        dismissOnClickOutside = !submitting,
+        surfaceTestTag = "quick_apply_dialog"
+    ) {
+        PublicDialogHeader(
+            title = "Ứng tuyển nhanh",
+            subtitle = "${target.customerName} · ${target.locationDisplay}",
+            closeEnabled = !submitting,
+            onClose = onDismiss
+        )
+
+        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { updated ->
+                    nameInput = updated
+                    nameError = null
+                    if (serverErrorField == "applicant_name") {
+                        serverError = null
+                        serverErrorField = null
+                    }
+                    handleInputChanged(updated, phoneInput)
+                },
+                label = { Text("Họ và tên") },
+                placeholder = { Text("VD: Nguyễn Văn A") },
+                isError = nameError != null || serverErrorField == "applicant_name",
+                supportingText = nameError?.let { msg -> { Text(msg) } },
+                singleLine = true,
+                enabled = !submitting,
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_apply_name_input")
+            )
+
+            OutlinedTextField(
+                value = phoneInput,
+                onValueChange = { updated ->
+                    phoneInput = updated
+                    phoneError = null
+                    if (serverErrorField == "applicant_phone") {
+                        serverError = null
+                        serverErrorField = null
+                    }
+                    handleInputChanged(nameInput, updated)
+                },
+                label = { Text("Số điện thoại") },
+                placeholder = { Text("VD: 0912345678") },
+                isError = phoneError != null || serverErrorField == "applicant_phone",
+                supportingText = phoneError?.let { msg -> { Text(msg) } },
+                singleLine = true,
+                enabled = !submitting,
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { submitApplication() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_apply_phone_input")
+            )
+
+            if (!serverError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                    color = SemanticColors.ErrorBg,
+                    border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_apply_error_box")
+                ) {
+                    Text(
+                        text = serverError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.ErrorText,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            submitResult?.let { result ->
+                Surface(
+                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                    color = SemanticColors.SuccessBg,
+                    border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("quick_apply_success_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = SemanticColors.SuccessText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Đã tiếp nhận hồ sơ ứng tuyển",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.SuccessText
+                            )
+                        }
+                        Text(
+                            text = "Mã hồ sơ: ${result.applicationId}",
+                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                            color = SemanticColors.SuccessText
+                        )
+                        if (result.idempotentReplay) {
+                            Text(
+                                text = "Đã ghi nhận trước đó (không tạo trùng đơn)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.SuccessText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !submitting,
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .testTag("quick_apply_close_button")
+            ) {
+                Text("Đóng", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            Button(
+                onClick = submitApplication,
+                enabled = !submitting,
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(42.dp)
+                    .testTag("quick_apply_submit_button")
+            ) {
+                if (submitting) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Đang gửi…", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Text("Gửi ứng tuyển", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Edge-to-edge safe dialog wrapper for targetSdk 36 + enableEdgeToEdge():
+ * constrains the card strictly inside WindowInsets.safeDrawing (status bar, navigation bar,
+ * display cutout, and IME) with comfortable outer margin so pinned bottom CTAs are never clipped.
+ */
+@Composable
+private fun PublicPortalDialogContainer(
+    onDismissRequest: () -> Unit,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    surfaceTestTag: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            dismissOnBackPress = !submitting,
-            dismissOnClickOutside = !submitting
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside
         )
     ) {
-        Surface(
-            shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
-            color = SemanticColors.SurfaceLight,
-            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 12.dp)
-                .testTag("quick_apply_dialog")
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+            if (dismissOnClickOutside) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ứng tuyển nhanh",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = SemanticColors.TextPrimary
-                        )
-                        Text(
-                            text = "${target.customerName} · ${target.locationDisplay}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SemanticColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        enabled = !submitting,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            tint = SemanticColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                Column(
+                        .fillMaxSize()
+                        .pointerInput(onDismissRequest) {
+                            detectTapGestures(onTap = { onDismissRequest() })
+                        }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
+                    color = SemanticColors.SurfaceLight,
+                    border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                    shadowElevation = 6.dp,
                     modifier = Modifier
+                        .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .testTag(surfaceTestTag)
                 ) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { updated ->
-                            nameInput = updated
-                            nameError = null
-                            if (serverErrorField == "applicant_name") {
-                                serverError = null
-                                serverErrorField = null
-                            }
-                            handleInputChanged(updated, phoneInput)
-                        },
-                        label = { Text("Họ và tên") },
-                        placeholder = { Text("VD: Nguyễn Văn A") },
-                        isError = nameError != null || serverErrorField == "applicant_name",
-                        supportingText = nameError?.let { msg -> { Text(msg) } },
-                        singleLine = true,
-                        enabled = !submitting,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("quick_apply_name_input")
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        content = content
                     )
-
-                    OutlinedTextField(
-                        value = phoneInput,
-                        onValueChange = { updated ->
-                            phoneInput = updated
-                            phoneError = null
-                            if (serverErrorField == "applicant_phone") {
-                                serverError = null
-                                serverErrorField = null
-                            }
-                            handleInputChanged(nameInput, updated)
-                        },
-                        label = { Text("Số điện thoại") },
-                        placeholder = { Text("VD: 0912345678") },
-                        isError = phoneError != null || serverErrorField == "applicant_phone",
-                        supportingText = phoneError?.let { msg -> { Text(msg) } },
-                        singleLine = true,
-                        enabled = !submitting,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Phone,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { submitApplication() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("quick_apply_phone_input")
-                    )
-
-                    if (!serverError.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                            color = SemanticColors.ErrorBg,
-                            border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("quick_apply_error_box")
-                        ) {
-                            Text(
-                                text = serverError.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SemanticColors.ErrorText,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    submitResult?.let { result ->
-                        Surface(
-                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                            color = SemanticColors.SuccessBg,
-                            border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics(mergeDescendants = true) {}
-                                .testTag("quick_apply_success_card")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = SemanticColors.SuccessText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Đã tiếp nhận hồ sơ ứng tuyển",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SemanticColors.SuccessText
-                                    )
-                                }
-                                Text(
-                                    text = "Mã hồ sơ: ${result.applicationId}",
-                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                                    color = SemanticColors.SuccessText
-                                )
-                                if (result.idempotentReplay) {
-                                    Text(
-                                        text = "Đã ghi nhận trước đó (không tạo trùng đơn)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SemanticColors.SuccessText
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !submitting,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .testTag("quick_apply_close_button")
-                    ) {
-                        Text("Đóng")
-                    }
-
-                    Button(
-                        onClick = submitApplication,
-                        enabled = !submitting,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .height(42.dp)
-                            .testTag("quick_apply_submit_button")
-                    ) {
-                        if (submitting) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Đang gửi…", fontWeight = FontWeight.Bold)
-                        } else {
-                            Text("Gửi ứng tuyển", fontWeight = FontWeight.Bold)
-                        }
-                    }
                 }
             }
         }
@@ -1965,24 +2154,225 @@ private fun QuickApplyDialog(
 }
 
 @Composable
-private fun PublicSectionHeading(title: String) {
+private fun PublicDialogHeader(
+    title: String,
+    subtitle: String? = null,
+    closeEnabled: Boolean = true,
+    closeButtonTestTag: String? = null,
+    onClose: () -> Unit
+) {
     Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = SemanticColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SemanticColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(
+            onClick = onClose,
+            enabled = closeEnabled,
             modifier = Modifier
-                .width(3.dp)
-                .height(16.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.primary)
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
+                .size(34.dp)
+                .then(if (closeButtonTestTag != null) Modifier.testTag(closeButtonTestTag) else Modifier)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Đóng",
+                tint = SemanticColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PublicJobHeroCard(
+    general: PublicJobDetailGeneralViewModel,
+    comp: RecruitmentPostDetailCompensationViewModel,
+    laborTypes: List<RecruitmentPostLaborTypeSummary>
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .hrpCardSurface(cornerRadius = HrpDesignTokens.RadiusCard)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Location badge + labor type / headcount summary
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = SemanticColors.InfoBg,
+                border = BorderStroke(1.dp, SemanticColors.InfoBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = SemanticColors.InfoText,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "${general.industrialParkName} · ${general.provinceName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.InfoText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isProvidedPublicValue(general.expectedHeadcountDisplay)) {
+                PublicCardBadgePill(
+                    text = "SL: ${general.expectedHeadcountDisplay}",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    bold = true
+                )
+            }
+
+            if (laborTypes.isNotEmpty()) {
+                laborTypes.forEach { labor ->
+                    PublicCardBadgePill(
+                        text = labor.displayName,
+                        containerColor = SemanticColors.SurfaceSubtle,
+                        contentColor = SemanticColors.TextPrimary
+                    )
+                }
+            } else if (isProvidedPublicValue(general.laborTypesDisplay)) {
+                PublicCardBadgePill(
+                    text = general.laborTypesDisplay,
+                    containerColor = SemanticColors.SurfaceSubtle,
+                    contentColor = SemanticColors.TextPrimary
+                )
+            }
+
+            if (isProvidedPublicValue(general.shiftPatternDisplay)) {
+                PublicCardBadgePill(
+                    text = general.shiftPatternDisplay,
+                    containerColor = SemanticColors.SurfaceSubtle,
+                    contentColor = SemanticColors.TextSecondary
+                )
+            }
+        }
+
+        // Prominent side-by-side Thu nhập & Lương cơ bản mini KPI tiles
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PublicHeroMetricTile(
+                label = "Thu nhập dự kiến",
+                value = comp.incomeRangeDisplay,
+                containerColor = SemanticColors.SuccessBg.copy(alpha = 0.65f),
+                borderColor = SemanticColors.SuccessBorder.copy(alpha = 0.75f),
+                labelColor = SemanticColors.SuccessText,
+                valueColor = SemanticColors.SuccessText,
+                icon = Icons.Default.Payments,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            PublicHeroMetricTile(
+                label = "Lương cơ bản",
+                value = comp.baseSalaryVndDisplay,
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                labelColor = MaterialTheme.colorScheme.primary,
+                valueColor = SemanticColors.TextPrimary,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun PublicHeroMetricTile(
+    label: String,
+    value: String,
+    containerColor: Color,
+    borderColor: Color,
+    labelColor: Color,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    Surface(
+        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = labelColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = labelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.tabularNums().copy(lineHeight = 20.sp),
+                fontWeight = FontWeight.Bold,
+                color = valueColor
+            )
+        }
     }
 }
 
@@ -1993,81 +2383,288 @@ private fun PublicDetailSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .hrpCardSurface(cornerRadius = HrpDesignTokens.RadiusCard)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        PublicSectionHeading(title = title)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        HorizontalDivider(color = SemanticColors.SurfaceBorder.copy(alpha = 0.75f))
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpMutedTile()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content
         )
     }
 }
 
 @Composable
-private fun PublicDetailPairRow(
-    leftLabel: String,
-    leftValue: String,
-    rightLabel: String,
-    rightValue: String
+private fun PublicDetailSubGroup(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .hrpMutedTile(
+                cornerRadius = HrpDesignTokens.RadiusMD,
+                containerColor = SemanticColors.BackgroundLight
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = SemanticColors.TextPrimary
+        )
+        content()
+    }
+}
+
+@Composable
+private fun PublicDetailStatPillsRow(
+    stats: List<Pair<String, String>>
 ) {
     Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        stats.forEach { (label, value) ->
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .hrpMutedTile(
+                        cornerRadius = HrpDesignTokens.RadiusMD,
+                        containerColor = SemanticColors.SurfaceSubtle.copy(alpha = 0.75f)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SemanticColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = SemanticColors.TextPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublicDetailKeyValueList(
+    rows: List<Pair<String, String>>,
+    valueAlign: TextAlign = TextAlign.Start,
+    boldValues: Boolean = false,
+    labelWeight: Float = 0.42f
+) {
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        rows.forEachIndexed { index, (label, value) ->
+            if (index > 0) PublicDetailDivider()
+            PublicDetailKeyValueRow(
+                label = label,
+                value = value,
+                valueWeight = if (boldValues) FontWeight.SemiBold else FontWeight.Medium,
+                valueAlign = valueAlign,
+                labelWeight = labelWeight
+            )
+        }
+    }
+}
+
+@Composable
+private fun PublicDetailKeyValueRow(
+    label: String,
+    value: String,
+    valueColor: Color = SemanticColors.TextPrimary,
+    valueWeight: FontWeight = FontWeight.Medium,
+    valueAlign: TextAlign = TextAlign.Start,
+    labelWeight: Float = 0.42f
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top
     ) {
-        PublicLabelValueText(
-            label = leftLabel,
-            value = leftValue,
-            maxLines = 2,
-            modifier = Modifier.weight(1f)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = FontWeight.Normal,
+                lineHeight = 19.sp
+            ),
+            color = SemanticColors.TextSecondary,
+            modifier = Modifier.weight(labelWeight)
         )
-        PublicLabelValueText(
-            label = rightLabel,
-            value = rightValue,
-            maxLines = 2,
-            modifier = Modifier.weight(1f)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.tabularNums().copy(lineHeight = 20.sp),
+            fontWeight = valueWeight,
+            color = valueColor,
+            textAlign = valueAlign,
+            modifier = Modifier.weight(1f - labelWeight)
         )
     }
 }
 
 @Composable
-private fun PublicDetailMetaRow(
+private fun PublicDetailStatusRow(
     label: String,
-    value: String
+    statusText: String,
+    highlighted: Boolean
 ) {
-    PublicLabelValueText(
-        label = label,
-        value = value,
-        maxLines = Int.MAX_VALUE,
-        modifier = Modifier.fillMaxWidth()
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = FontWeight.Normal,
+                lineHeight = 19.sp
+            ),
+            color = SemanticColors.TextSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        HrpStatusBadge(
+            text = statusText,
+            containerColor = if (highlighted) SemanticColors.SuccessBg else SemanticColors.SurfaceSubtle,
+            contentColor = if (highlighted) SemanticColors.SuccessText else SemanticColors.TextMuted,
+            borderColor = if (highlighted) SemanticColors.SuccessBorder else SemanticColors.SurfaceBorder
+        )
+    }
 }
 
 @Composable
-private fun PublicLabelValueText(
+private fun PublicDetailTextBlock(
     label: String,
-    value: String,
-    maxLines: Int,
-    modifier: Modifier = Modifier
+    text: String,
+    elevated: Boolean = true
 ) {
-    Text(
-        text = buildAnnotatedString {
-            withStyle(SpanStyle(color = SemanticColors.TextMuted)) {
-                append("$label: ")
+    val blockModifier = if (elevated) {
+        Modifier
+            .fillMaxWidth()
+            .hrpMutedTile(
+                cornerRadius = HrpDesignTokens.RadiusMD,
+                containerColor = SemanticColors.BackgroundLight
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    }
+    Column(
+        modifier = blockModifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = SemanticColors.TextSecondary
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium.tabularNums().copy(lineHeight = 21.sp),
+            color = SemanticColors.TextPrimary
+        )
+    }
+}
+
+private data class PublicAllowanceItem(
+    val title: String,
+    val amountDisplay: String,
+    val conditionDisplay: String
+)
+
+@Composable
+private fun PublicAllowanceRow(item: PublicAllowanceItem) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 19.sp
+                ),
+                color = SemanticColors.TextSecondary,
+                modifier = Modifier.weight(0.48f)
+            )
+            if (isProvidedPublicValue(item.amountDisplay)) {
+                Text(
+                    text = item.amountDisplay,
+                    style = MaterialTheme.typography.bodyMedium.tabularNums().copy(lineHeight = 20.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = SemanticColors.TextPrimary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(0.52f)
+                )
             }
-            withStyle(SpanStyle(color = SemanticColors.TextPrimary, fontWeight = FontWeight.Medium)) {
-                append(value)
-            }
-        },
-        style = MaterialTheme.typography.labelSmall.tabularNums(),
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        }
+        if (isProvidedPublicValue(item.conditionDisplay)) {
+            Text(
+                text = item.conditionDisplay,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                color = SemanticColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun PublicDetailDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = SemanticColors.SurfaceBorder.copy(alpha = 0.75f)
     )
 }
 
@@ -2078,21 +2675,24 @@ private fun PublicDetailDocRow(
     value: String
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
             color = SemanticColors.TextPrimary,
             modifier = Modifier.weight(1f)
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         HrpStatusBadge(
             text = value,
-            containerColor = if (required) SemanticColors.SuccessBg else SemanticColors.SurfaceLight,
-            contentColor = if (required) SemanticColors.SuccessText else SemanticColors.TextMuted
+            containerColor = if (required) SemanticColors.SuccessBg else SemanticColors.SurfaceSubtle,
+            contentColor = if (required) SemanticColors.SuccessText else SemanticColors.TextMuted,
+            borderColor = if (required) SemanticColors.SuccessBorder else SemanticColors.SurfaceBorder
         )
     }
 }
