@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.data.HrpCompanyProfileData
 import com.example.data.PublicJobsApiException
 import com.example.data.PublicJobsContract
 import com.example.data.PublicJobsPortalService
@@ -634,47 +633,5 @@ class PublicJobsPortalContractTest {
         assertEquals("RATE_LIMITED", headerFallback429.backendCode)
         assertEquals(25, headerFallback429.retryAfterSeconds)
         assertTrue(headerFallback429.message.contains("25"))
-    }
-
-    @Test
-    fun companyProfileData_matchesVerbatimHrpFields() {
-        val profile = HrpCompanyProfileData.profile
-        assertEquals("CÔNG TY TNHH HRP VIỆT NAM", profile.legalName)
-        assertEquals("HRP VIET NAM COMPANY LIMITED", profile.englishName)
-        assertEquals("HRP Việt Nam", profile.brandName)
-        assertEquals("2500754513", profile.taxCode)
-        assertEquals("Connecting for Success.", profile.tagline)
-        assertEquals(
-            "Khu đất DV Tân Ngọc, Thống Nhất, Bắc Kế, Xã Bình Tuyền, Tỉnh Phú Thọ, Việt Nam",
-            profile.address
-        )
-        assertEquals(2, profile.hotlines.size)
-        assertEquals("0211 2216999", profile.hotlines[0].display)
-        assertEquals("02112216999", profile.hotlines[0].digits)
-        assertEquals("tel:02112216999", profile.hotlines[0].telUri)
-        assertEquals("0964 984 866", profile.hotlines[1].display)
-        assertEquals("0964984866", profile.hotlines[1].digits)
-        assertEquals("tel:0964984866", profile.hotlines[1].telUri)
-        assertEquals("nhanluchrp@gmail.com", profile.email)
-        assertEquals("mailto:nhanluchrp@gmail.com", profile.emailMailtoUri)
-        assertEquals("https://hrpvietnam.com/", profile.website)
-        assertEquals("https://www.google.com/maps?q=21.314035,105.680883", profile.mapExternalUrl)
-
-        assertEquals(
-            listOf(
-                "Cung ứng và cho thuê lại lao động thời vụ ngắn hạn, dài hạn",
-                "Dịch vụ gia công và kiểm tra, phân loại linh kiện điện tử",
-                "Dịch vụ giới thiệu lao động, việc làm",
-                "Dịch vụ bốc xếp hàng hóa",
-                "Dịch vụ đóng gói hàng hóa"
-            ),
-            profile.services
-        )
-
-        assertEquals(2, profile.aboutSections.size)
-        assertEquals("HRP Việt Nam – Kết nối doanh nghiệp và người lao động", profile.aboutSections[0].title)
-        assertEquals(3, profile.aboutSections[0].paragraphs.size)
-        assertEquals("Sàn Việc Làm Miền Bắc", profile.aboutSections[1].title)
-        assertEquals(3, profile.aboutSections[1].paragraphs.size)
     }
 }

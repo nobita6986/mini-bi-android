@@ -55,7 +55,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +99,6 @@ import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.PublicJobsPortalContent
-import com.example.ui.screens.PublicJobsPortalPreLoginScreen
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
@@ -205,15 +203,6 @@ fun MiniBiAppRoot(
     val activePublicJobsService = remember(publicJobsService) {
         publicJobsService ?: PublicJobsPortalService()
     }
-    val authStateKey = actor?.let { "${it.appUserId}:${it.isPartner}" }
-    var lastAuthStateKey by rememberSaveable { mutableStateOf(authStateKey) }
-    var showPreLoginLoginScreen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(authStateKey) {
-        if (authStateKey != lastAuthStateKey) {
-            lastAuthStateKey = authStateKey
-            showPreLoginLoginScreen = false
-        }
-    }
 
     if (sessionBootstrapping) {
         Scaffold(
@@ -294,30 +283,21 @@ fun MiniBiAppRoot(
 
     val authenticatedActor = actor
     if (authenticatedActor == null) {
-        if (!showPreLoginLoginScreen) {
-            PublicJobsPortalPreLoginScreen(
-                service = activePublicJobsService,
-                brandBadgeLabel = brandBadgeLabel,
-                onOpenLogin = { showPreLoginLoginScreen = true }
-            )
-        } else {
-            LoginScreen(
-                busy = loginBusy,
-                error = loginError,
-                brandBadgeLabel = brandBadgeLabel,
-                savedAccounts = savedAccounts,
-                onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
-                onLoginSubmit = { identifier, password, rememberAccount, accountType ->
-                    viewModel.login(
-                        identifier = identifier,
-                        password = password,
-                        rememberAccount = rememberAccount,
-                        loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
-                    )
-                },
-                onBackToPublicJobs = { showPreLoginLoginScreen = false }
-            )
-        }
+        LoginScreen(
+            busy = loginBusy,
+            error = loginError,
+            brandBadgeLabel = brandBadgeLabel,
+            savedAccounts = savedAccounts,
+            onRemoveSavedAccount = { viewModel.removeSavedAccount(it) },
+            onLoginSubmit = { identifier, password, rememberAccount, accountType ->
+                viewModel.login(
+                    identifier = identifier,
+                    password = password,
+                    rememberAccount = rememberAccount,
+                    loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
+                )
+            }
+        )
         return
     }
 

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -68,7 +66,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,8 +86,7 @@ import com.example.ui.theme.SemanticColors
 
 enum class LoginAccountType(val label: String) {
     HRP("HRP"),
-    PARTNER("Vendor / CTV"),
-    WORKER("NLĐ")
+    PARTNER("Vendor / CTV")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,12 +97,8 @@ fun LoginScreen(
     onLoginSubmit: (String, String, Boolean, LoginAccountType) -> Unit,
     brandBadgeLabel: String = "BI",
     savedAccounts: List<SavedLoginAccount> = emptyList(),
-    onRemoveSavedAccount: (String) -> Unit = {},
-    onBackToPublicJobs: (() -> Unit)? = null
+    onRemoveSavedAccount: (String) -> Unit = {}
 ) {
-    BackHandler(enabled = onBackToPublicJobs != null) {
-        onBackToPublicJobs?.invoke()
-    }
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -351,7 +343,7 @@ fun LoginScreen(
                         SegmentedButton(
                             selected = selectedAccountType == type,
                             onClick = {
-                                if (type != LoginAccountType.WORKER && selectedAccountType != type) {
+                                if (selectedAccountType != type) {
                                     HrpHaptics.tick(hapticFeedback)
                                     focusManager.clearFocus()
                                     selectedAccountType = type
@@ -364,7 +356,6 @@ fun LoginScreen(
                                 index = index,
                                 count = LoginAccountType.entries.size
                             ),
-                            enabled = type != LoginAccountType.WORKER,
                             modifier = Modifier.testTag("login_type_${type.name}")
                         ) {
                             Text(
@@ -563,49 +554,6 @@ fun LoginScreen(
                             text = "Đăng Nhập",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        if (onBackToPublicJobs != null) {
-            val backShape = RoundedCornerShape(HrpDesignTokens.RadiusMD)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Surface(
-                    shape = backShape,
-                    color = SemanticColors.SurfaceLight.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                    modifier = Modifier
-                        .clip(backShape)
-                        .clickable(role = Role.Button) {
-                            HrpHaptics.tick(hapticFeedback)
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onBackToPublicJobs()
-                        }
-                        .testTag("login_back_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = null,
-                            tint = SemanticColors.TextPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Quay lại",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SemanticColors.TextPrimary
                         )
                     }
                 }

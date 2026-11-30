@@ -1,12 +1,6 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,16 +14,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,27 +31,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.automirrored.outlined.Login
-import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Work
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,7 +51,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -86,20 +63,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -113,8 +86,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.R
-import com.example.data.HrpCompanyProfileData
 import com.example.data.PublicJobCardViewModel
 import com.example.data.PublicJobDetailResult
 import com.example.data.PublicJobsApiException
@@ -129,11 +100,8 @@ import com.example.ui.components.HrpCompactFilterChip
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpFilterChipItem
 import com.example.ui.components.HrpHaptics
-import com.example.ui.components.HrpShellBottomBar
-import com.example.ui.components.HrpShellNavItem
 import com.example.ui.components.HrpSkeletonCard
 import com.example.ui.components.HrpStatusBadge
-import com.example.ui.components.HrpTopBarBrandIdentity
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.components.hrpPressableScale
@@ -143,128 +111,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class PublicPreLoginDestination(val route: String, val label: String) {
-    JOBS("jobs", "Việc làm"),
-    ABOUT("about", "Giới thiệu"),
-    CONTACT("contact", "Liên hệ"),
-    LOGIN("login", "Đăng nhập")
-}
-
 private data class QuickApplyTarget(
     val slug: String,
     val customerName: String,
     val locationDisplay: String
 )
-
-private fun PublicPreLoginDestination.toNavItem(): HrpShellNavItem<PublicPreLoginDestination> = when (this) {
-    PublicPreLoginDestination.JOBS -> HrpShellNavItem(
-        id = this,
-        route = route,
-        label = label,
-        selectedIcon = Icons.Default.Work,
-        unselectedIcon = Icons.Outlined.WorkOutline
-    )
-    PublicPreLoginDestination.ABOUT -> HrpShellNavItem(
-        id = this,
-        route = route,
-        label = label,
-        selectedIcon = Icons.Default.Info,
-        unselectedIcon = Icons.Outlined.Info
-    )
-    PublicPreLoginDestination.CONTACT -> HrpShellNavItem(
-        id = this,
-        route = route,
-        label = label,
-        selectedIcon = Icons.Default.Phone,
-        unselectedIcon = Icons.Outlined.Phone
-    )
-    PublicPreLoginDestination.LOGIN -> HrpShellNavItem(
-        id = this,
-        route = route,
-        label = label,
-        selectedIcon = Icons.AutoMirrored.Filled.Login,
-        unselectedIcon = Icons.AutoMirrored.Outlined.Login
-    )
-}
-
-@Composable
-fun PublicJobsPortalPreLoginScreen(
-    service: PublicJobsPortalService,
-    brandBadgeLabel: String = "BI",
-    onOpenLogin: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val hapticFeedback = LocalHapticFeedback.current
-    var activeDestination by rememberSaveable { mutableStateOf(PublicPreLoginDestination.JOBS) }
-    val navItems = remember { PublicPreLoginDestination.entries.map { it.toNavItem() } }
-
-    BackHandler(enabled = activeDestination != PublicPreLoginDestination.JOBS) {
-        activeDestination = PublicPreLoginDestination.JOBS
-    }
-
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HrpTopBarBrandIdentity(
-                            subtitle = "Sàn Việc Làm Miền Bắc",
-                            brandBadgeLabel = brandBadgeLabel,
-                            modifier = Modifier.weight(1f),
-                            logoTestTag = "prelogin_topbar_brand_logo",
-                            badgeTestTag = "prelogin_topbar_brand_badge",
-                            subtitleTestTag = "prelogin_topbar_subtitle"
-                        )
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
-                }
-            }
-        },
-        bottomBar = {
-            HrpShellBottomBar(
-                items = navItems,
-                selectedId = activeDestination,
-                onSelect = { destination ->
-                    if (destination == PublicPreLoginDestination.LOGIN) {
-                        onOpenLogin()
-                    } else {
-                        activeDestination = destination
-                    }
-                },
-                hapticFeedback = hapticFeedback,
-                itemTestTagPrefix = "prelogin_bottom_nav_",
-                labelTestTagPrefix = "prelogin_bottom_nav_label_"
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .imePadding()
-        ) {
-            when (activeDestination) {
-                PublicPreLoginDestination.JOBS -> PublicJobsPortalContent(service = service)
-                PublicPreLoginDestination.ABOUT -> PublicAboutScreen()
-                PublicPreLoginDestination.CONTACT -> PublicContactScreen()
-                PublicPreLoginDestination.LOGIN -> PublicJobsPortalContent(service = service)
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2114,307 +1965,6 @@ private fun QuickApplyDialog(
 }
 
 @Composable
-fun PublicAboutScreen(modifier: Modifier = Modifier) {
-    val profile = HrpCompanyProfileData.profile
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SemanticColors.BackgroundLight)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-            .testTag("public_about_screen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpCardSurface()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SemanticColors.SurfaceLight,
-                    border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_hrpartner_logo),
-                        contentDescription = profile.brandName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(6.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = profile.legalName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = SemanticColors.TextPrimary
-                    )
-                    Text(
-                        text = profile.englishName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SemanticColors.TextSecondary
-                    )
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HrpStatusBadge(
-                    text = "MST: ${profile.taxCode}",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = profile.tagline,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SemanticColors.TextSecondary
-                )
-            }
-        }
-
-        profile.aboutSections.forEach { section ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpCardSurface()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PublicSectionHeading(title = section.title)
-                section.paragraphs.forEach { paragraph ->
-                    Text(
-                        text = paragraph,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SemanticColors.TextSecondary
-                    )
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpCardSurface()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PublicSectionHeading(title = "Lĩnh vực hoạt động & Dịch vụ")
-            profile.services.forEachIndexed { idx, serviceName ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hrpMutedTile(cornerRadius = HrpDesignTokens.RadiusXS)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(22.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "${idx + 1}",
-                                style = MaterialTheme.typography.labelSmall.tabularNums(),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    Text(
-                        text = serviceName,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = SemanticColors.TextPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PublicContactScreen(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val profile = HrpCompanyProfileData.profile
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SemanticColors.BackgroundLight)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-            .testTag("public_contact_screen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpCardSurface()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PublicSectionHeading(title = profile.legalName)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Business,
-                    contentDescription = null,
-                    tint = SemanticColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "MST: ${profile.taxCode}",
-                    style = MaterialTheme.typography.bodyMedium.tabularNums(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = SemanticColors.TextPrimary
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.LocationOn,
-                    contentDescription = null,
-                    tint = SemanticColors.TextMuted,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .size(16.dp)
-                )
-                Text(
-                    text = profile.address,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SemanticColors.TextSecondary,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpCardSurface()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PublicSectionHeading(title = "Kênh liên hệ trực tiếp")
-
-            profile.hotlines.forEach { hotline ->
-                PublicContactActionRow(
-                    icon = Icons.Default.Phone,
-                    label = "Hotline",
-                    value = hotline.display,
-                    testTag = "public_contact_hotline_${hotline.digits}",
-                    onClick = { launchExternalIntent(context, Intent.ACTION_DIAL, hotline.telUri) }
-                )
-            }
-
-            PublicContactActionRow(
-                icon = Icons.Default.Email,
-                label = "Email",
-                value = profile.email,
-                testTag = "public_contact_email",
-                onClick = { launchExternalIntent(context, Intent.ACTION_SENDTO, profile.emailMailtoUri) }
-            )
-
-            PublicContactActionRow(
-                icon = Icons.Default.Language,
-                label = "Website",
-                value = profile.website,
-                testTag = "public_contact_website",
-                onClick = { launchExternalIntent(context, Intent.ACTION_VIEW, profile.website) }
-            )
-
-            PublicContactActionRow(
-                icon = Icons.Default.Map,
-                label = "Bản đồ Google Maps",
-                value = "Mở chỉ đường tới văn phòng HRP Việt Nam",
-                testTag = "public_contact_map",
-                onClick = { launchExternalIntent(context, Intent.ACTION_VIEW, profile.mapExternalUrl) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun PublicContactActionRow(
-    icon: ImageVector,
-    label: String,
-    value: String,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-        color = SemanticColors.SurfaceSubtle,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SemanticColors.TextMuted
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium.tabularNums(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = SemanticColors.TextPrimary
-                )
-            }
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = SemanticColors.TextMuted,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun PublicSectionHeading(title: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2572,14 +2122,4 @@ private fun isProvidedPublicValue(raw: String?): Boolean {
     return trimmed.isNotEmpty() &&
         trimmed != RecruitmentPostContract.UNPROVIDED_LABEL &&
         trimmed != "Chưa cập nhật"
-}
-
-private fun launchExternalIntent(context: Context, action: String, uriString: String) {
-    runCatching {
-        val intent = Intent(action, Uri.parse(uriString))
-        if (context !is Activity) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
 }
