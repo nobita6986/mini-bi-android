@@ -182,7 +182,15 @@ data class GeneralOverviewSnapshot(
 data class ReportingOverviewResult(
     val snapshot: GeneralOverviewSnapshot,
     val teamBuckets: List<BiBucketItem> = emptyList(),
-    val allowedScopes: List<String> = emptyList(),
+    val grantedScopes: List<String> = emptyList(),
+    val allowedScopes: List<String> = grantedScopes,
+    val providerFilter: String = "all",
+    val eligibleEpisodeTotal: Int = snapshot.totalProfiles,
+    val hiredInPeriodCount: Int = snapshot.totalProfiles,
+    val unknownCount: Int = 0,
+    val futureEpisodeCount: Int = 0,
+    val scopeCountAll: Int? = null,
+    val totalHired: Int = 0,
     val dedupeKey: String = "entry_id",
     val serverAuthoritative: Boolean = true
 )
