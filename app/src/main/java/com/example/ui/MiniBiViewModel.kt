@@ -6,6 +6,7 @@ import android.content.Context
 import android.location.Geocoder
 import android.location.LocationManager
 import android.net.Uri
+import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -68,6 +69,8 @@ import com.example.data.RecruitmentPostItem
 import com.example.data.RecruitmentPostLaborTypeSummary
 import com.example.data.RecruitmentPostListResult
 import com.example.data.CreateSalaryAdvanceValidationResult
+import com.example.data.DashboardOverviewTelemetry
+import com.example.data.ReportingOverviewFetchOutcome
 import com.example.data.SalaryAdvanceActorContext
 import com.example.data.SalaryAdvanceContract
 import com.example.data.SalaryAdvanceRequestDetail
@@ -248,10 +251,29 @@ class MiniBiViewModel internal constructor(
     private val _dashboardDatePreset = MutableStateFlow(DashboardDatePreset.ALL_TIME)
     val dashboardDatePreset: StateFlow<DashboardDatePreset> = _dashboardDatePreset.asStateFlow()
 
+    private val _dashboardSelectedTabKey = MutableStateFlow("overview")
+    val dashboardSelectedTabKey: StateFlow<String> = _dashboardSelectedTabKey.asStateFlow()
+
+    private val _dashboardDebugTelemetry = MutableStateFlow<DashboardOverviewTelemetry?>(null)
+    val dashboardDebugTelemetry: StateFlow<DashboardOverviewTelemetry?> = _dashboardDebugTelemetry.asStateFlow()
+
+    private data class ScopedOverviewFullCache(
+        val actorUserId: String,
+        val serverUrl: String,
+        val allowedScopes: Set<String>,
+        val teamPage: PaginatedScopeWorkers?,
+        val managedPage: PaginatedScopeWorkers?,
+        val recruitedPage: PaginatedScopeWorkers?,
+        val isCompleteAllTime: Boolean
+    )
+
     private var cachedAdminTeamCodeMap: Map<String, String>? = null
     private var cachedTeamScopeWorkers: List<WorkerProfileEntity> = emptyList()
     private var cachedTeamTotalSummary: Int = 0
     private var lastSelectedTeamBucketKey: String? = null
+    private var cachedScopedOverviewAllTime: ScopedOverviewFullCache? = null
+    private var overviewEndpointUnavailableForHost: String? = null
+    private var pendingDashboardActionTag: String = "open"
 
     private val _duplicateGroups = MutableStateFlow<List<DuplicateCccdGroupItem>>(emptyList())
     val duplicateGroups: StateFlow<List<DuplicateCccdGroupItem>> = _duplicateGroups.asStateFlow()
@@ -946,6 +968,7 @@ class MiniBiViewModel internal constructor(
         if (prevId != null && !prevId.equals(cleanId, ignoreCase = true)) {
             ++sessionGeneration
             cancelAllInFlightSessionJobs()
+            clearDashboardInMemoryCaches()
             resetPartnerPortalState()
         }
         lastBoundActorId = cleanId
@@ -1046,6 +1069,8 @@ class MiniBiViewModel internal constructor(
     init {
         bootstrapSession()
     }
+
+    internal fun isLogoutInProgressForTest(): Boolean = logoutJob?.isActive == true
 
     internal fun cancelScopeForTest() {
         clearBanner()
@@ -1288,7 +1313,15 @@ class MiniBiViewModel internal constructor(
         viewModelScope.launch {
             repository.setServerUrl(url)
                 .onSuccess {
+                    clearDashboardInMemoryCaches()
                     resetPartnerPortalState()
+                    _generalOverview.value = null
+                    _generalOverviewError.value = null
+                    _workforceDeep.value = null
+                    _workforceError.value = null
+                    _teamReport.value = null
+                    _teamReportError.value = null
+                    _teamScopeOptions.value = emptyList()
                     showBanner("Đã cập nhật URL máy chủ: $it")
                 }
                 .onFailure { err ->
@@ -1623,10 +1656,8 @@ class MiniBiViewModel internal constructor(
         _teamReportError.value = null
         _teamScopeOptions.value = emptyList()
         _dashboardDatePreset.value = DashboardDatePreset.ALL_TIME
-        cachedAdminTeamCodeMap = null
-        cachedTeamScopeWorkers = emptyList()
-        cachedTeamTotalSummary = 0
-        lastSelectedTeamBucketKey = null
+        _dashboardSelectedTabKey.value = "overview"
+        clearDashboardInMemoryCaches()
         _duplicateGroups.value = emptyList()
         _duplicateError.value = null
         _duplicatePage.value = 1
@@ -2139,8 +2170,51 @@ class MiniBiViewModel internal constructor(
     private data class PaginatedScopeWorkers(
         val items: List<WorkerProfileEntity>,
         val summary: WorkerDirectorySummary,
-        val authorizationDate: String
+        val authorizationDate: String,
+        val pagesLoaded: Int = 1,
+        val hitPageCap: Boolean = false,
+        val isComplete: Boolean = true
     )
+
+    private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+
+    private fun clearDashboardInMemoryCaches() {
+        cachedAdminTeamCodeMap = null
+        cachedTeamScopeWorkers = emptyList()
+        cachedTeamTotalSummary = 0
+        lastSelectedTeamBucketKey = null
+        cachedScopedOverviewAllTime = null
+        overviewEndpointUnavailableForHost = null
+        _dashboardDebugTelemetry.value = null
+    }
+
+    private fun recordDashboardTelemetry(telemetry: DashboardOverviewTelemetry) {
+        _dashboardDebugTelemetry.value = telemetry
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                Log.d(
+                    "MiniBiDashPerf",
+                    "action=${telemetry.action} preset=${telemetry.presetKey} " +
+                        "audience=${telemetry.audienceKind} src=${telemetry.dataSource} " +
+                        "req=${telemetry.httpRequestCount} pages=${telemetry.pagesLoaded} " +
+                        "cap=${telemetry.hitPageCap} primaryMs=${telemetry.primaryReadyMs} " +
+                        "secMs=${telemetry.secondaryReadyMs ?: -1} " +
+                        "secReq=${telemetry.secondaryHttpRequestCount} " +
+                        "fallback404=${telemetry.overviewFallback404}"
+                )
+            }
+        }
+    }
+
+    private fun normalizeTeamBucketsWithMap(
+        buckets: List<BiBucketItem>,
+        codeMap: Map<String, String>
+    ): List<BiBucketItem> = buckets.map { b ->
+        val canonicalCode = codeMap[b.key.lowercase(Locale.ROOT)]
+            ?: codeMap["display:${b.display.trim().lowercase(Locale.ROOT)}"]
+            ?: b.key
+        if (canonicalCode != b.key) b.copy(key = canonicalCode) else b
+    }
 
     private fun filterWorkersByDateRange(
         items: List<WorkerProfileEntity>,
@@ -2160,7 +2234,9 @@ class MiniBiViewModel internal constructor(
         actor: AppActor,
         teamRef: String,
         fromDate: String? = null,
-        toDate: String? = null
+        toDate: String? = null,
+        sourceWorkers: List<WorkerProfileEntity> = cachedTeamScopeWorkers,
+        totalSummaryOverride: Int? = cachedTeamTotalSummary
     ): TeamReportSnapshot {
         val recruiterMap = _catalog.value?.recruiters.orEmpty().associateBy { it.recruiterId }
         val teamGrants = actor.scopes
@@ -2177,15 +2253,15 @@ class MiniBiViewModel internal constructor(
         val canFilterByCatalogTeam = teamGrants.size > 1 &&
             recruiterMap.values.any { it.teamId == teamRef }
         val baseRows = if (canFilterByCatalogTeam) {
-            cachedTeamScopeWorkers.filter { row ->
+            sourceWorkers.filter { row ->
                 recruiterMap[row.recruiterId]?.teamId == teamRef
             }
         } else {
-            cachedTeamScopeWorkers
+            sourceWorkers
         }
         val scopedRows = filterWorkersByDateRange(baseRows, fromDate, toDate)
         val hasDateFilter = !fromDate.isNullOrBlank() || !toDate.isNullOrBlank()
-        val totalOverride = if (!hasDateFilter && teamGrants.size <= 1) cachedTeamTotalSummary else null
+        val totalOverride = if (!hasDateFilter && teamGrants.size <= 1) totalSummaryOverride else null
         return WorkReportsContract.buildTeamReportFromWorkerRows(
             bucketKey = "grant:$teamRef",
             bucketDisplay = bucketDisplay,
@@ -2193,6 +2269,320 @@ class MiniBiViewModel internal constructor(
             recruiterCatalogById = recruiterMap,
             totalWorkersOverride = totalOverride
         )
+    }
+
+    private fun buildScopedOverviewSnapshot(
+        actor: AppActor,
+        teamPage: PaginatedScopeWorkers?,
+        managedPage: PaginatedScopeWorkers?,
+        recruitedPage: PaginatedScopeWorkers?,
+        presetFrom: String?,
+        presetTo: String?
+    ): GeneralOverviewSnapshot {
+        val isTeamActor = actor.hasScopeKind("team")
+        val hasPresetFilter = !presetFrom.isNullOrBlank() || !presetTo.isNullOrBlank()
+        val recruiterMap = _catalog.value?.recruiters.orEmpty().associateBy { it.recruiterId }
+
+        val mergedByEntry = linkedMapOf<String, WorkerProfileEntity>()
+        teamPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
+        managedPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
+        recruitedPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
+        val rows = filterWorkersByDateRange(mergedByEntry.values.toList(), presetFrom, presetTo)
+
+        val workingCount = rows.count { it.employmentStatus.equals("ON", ignoreCase = true) }
+        val waitingCount = rows.count { it.employmentStatus.equals("UNCONFIRMED", ignoreCase = true) }
+        val leftCount = rows.count { it.employmentStatus.equals("OFF", ignoreCase = true) }
+
+        val totalProfiles = if (hasPresetFilter) {
+            rows.size
+        } else {
+            maxOf(
+                rows.size,
+                teamPage?.summary?.totalWorkers ?: 0,
+                managedPage?.summary?.totalWorkers ?: 0,
+                recruitedPage?.summary?.totalWorkers ?: 0
+            )
+        }
+
+        val workingRatePct = if (rows.isNotEmpty()) {
+            (((workingCount.toDouble() / rows.size.toDouble()) * 1000.0).roundToInt()) / 10f
+        } else {
+            null
+        }
+
+        val denominator = rows.size.coerceAtLeast(1)
+        val byProject = if (rows.isNotEmpty()) {
+            WorkReportsContract.buildBucketsFromKeyLabels(
+                pairs = rows.map {
+                    it.projectId.ifBlank { "unknown" } to it.projectDisplay.ifBlank { "Chưa rõ dự án" }
+                },
+                denominator = denominator
+            ).take(10)
+        } else {
+            emptyList()
+        }
+        val leadingProject = byProject.firstOrNull { it.key != "unknown" }
+            ?: byProject.firstOrNull()
+
+        val byRecruiter = if (rows.isNotEmpty()) {
+            WorkReportsContract.buildBucketsFromKeyLabels(
+                pairs = rows.map {
+                    it.recruiterId.ifBlank { "unknown" } to it.recruiterDisplay.ifBlank { "Chưa rõ người tuyển" }
+                },
+                denominator = denominator
+            ).take(10)
+        } else {
+            emptyList()
+        }
+
+        val byLaborType = if (rows.isNotEmpty()) {
+            WorkReportsContract.buildBucketsFromKeyLabels(
+                pairs = rows.map {
+                    it.laborType.ifBlank { "unknown" } to it.laborTypeDisplay.ifBlank { "Loại hình khác" }
+                },
+                denominator = denominator
+            ).take(10)
+        } else {
+            emptyList()
+        }
+
+        val byProvider = if (rows.isNotEmpty() && recruiterMap.isNotEmpty()) {
+            WorkReportsContract.buildBucketsFromKeyLabels(
+                pairs = rows.map { row ->
+                    when (recruiterMap[row.recruiterId]?.providerType?.lowercase(Locale.ROOT)) {
+                        "hrp" -> "hrp" to "HRP"
+                        "vendor" -> "vendor" to "Vendor"
+                        else -> "unknown" to "Chưa phân loại"
+                    }
+                },
+                denominator = denominator
+            )
+        } else {
+            emptyList()
+        }
+
+        val byDateCounts = rows
+            .filter { it.firstWorkDate.isNotBlank() }
+            .groupingBy { it.firstWorkDate.trim() }
+            .eachCount()
+        val hiringSummary = WorkReportsContract.computeHiringDaySummary(byDateCounts, rows.size)
+
+        val distinctProjectsInRows = rows.map { it.projectId }.filter { it.isNotBlank() }.distinct().size
+        val projectCount = if (hasPresetFilter) {
+            distinctProjectsInRows
+        } else {
+            maxOf(
+                distinctProjectsInRows,
+                teamPage?.summary?.projectCount ?: 0,
+                managedPage?.summary?.projectCount ?: 0,
+                recruitedPage?.summary?.projectCount ?: 0
+            )
+        }
+        val distinctRecruitersInRows = rows.map { it.recruiterId }.filter { it.isNotBlank() }.distinct().size
+        val recruiterCount = if (hasPresetFilter) {
+            distinctRecruitersInRows
+        } else {
+            maxOf(
+                distinctRecruitersInRows,
+                teamPage?.summary?.recruiterCount ?: 0,
+                managedPage?.summary?.recruiterCount ?: 0,
+                recruitedPage?.summary?.recruiterCount ?: 0
+            )
+        }
+        val asOfDate = teamPage?.authorizationDate?.ifBlank { null }
+            ?: managedPage?.authorizationDate?.ifBlank { null }
+            ?: recruitedPage?.authorizationDate?.ifBlank { null }
+            ?: DirectEntryContract.todayIsoInHcm()
+
+        val teamGrants = actor.scopes
+            .filter { it.kind == "team" && !it.reference.isNullOrBlank() }
+            .mapNotNull { it.reference?.trim() }
+            .distinct()
+        val grantedTeamNames = teamGrants.mapNotNull { ref ->
+            recruiterMap.values
+                .firstOrNull { it.teamId == ref && !it.teamDisplayName.isNullOrBlank() }
+                ?.teamDisplayName
+                ?.trim()
+        }.distinct()
+
+        val scopeDescription = if (isTeamActor) {
+            when {
+                grantedTeamNames.size == 1 && (managedPage?.summary?.totalWorkers ?: 0) == 0 ->
+                    grantedTeamNames.first()
+                grantedTeamNames.isNotEmpty() ->
+                    "${grantedTeamNames.joinToString(", ")} & dự án phụ trách"
+                else -> "Nhóm & dự án phụ trách"
+            }
+        } else {
+            "Cá nhân & dự án phụ trách"
+        }
+
+        val filteredManagedTotal = managedPage?.let {
+            if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
+        }
+        val filteredRecruitedTotal = recruitedPage?.let {
+            if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
+        }
+        val filteredTeamTotal = teamPage?.let {
+            if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
+        }
+
+        return GeneralOverviewSnapshot(
+            asOfDate = asOfDate,
+            scopeDescription = scopeDescription,
+            totalProfiles = totalProfiles,
+            workingCount = workingCount,
+            waitingCount = waitingCount,
+            leftCount = leftCount,
+            audienceKind = if (isTeamActor) "team" else "own",
+            isPeriodFiltered = hasPresetFilter,
+            workingRatePct = workingRatePct,
+            placementRatePct = null,
+            projectCount = projectCount,
+            recruiterCount = recruiterCount,
+            managedTotal = filteredManagedTotal,
+            recruitedTotal = filteredRecruitedTotal,
+            teamTotal = filteredTeamTotal,
+            activeHiringDays = hiringSummary.activeHiringDays,
+            avgPerActiveDay = hiringSummary.avgPerActiveDay,
+            peakDailyCount = hiringSummary.peakDailyCount,
+            peakDateIso = hiringSummary.peakDateIso,
+            leadingProject = leadingProject,
+            byRecruiter = byRecruiter,
+            byProject = byProject,
+            bySecondaryGroup = byLaborType,
+            secondaryGroupTitle = "Cơ cấu theo loại hình lao động",
+            byProvider = byProvider,
+            periodFromDate = if (hasPresetFilter) presetFrom else null,
+            periodToDate = if (hasPresetFilter) presetTo else null,
+            periodNewEpisodes = if (hasPresetFilter) rows.size else null,
+            periodOnInflow = if (hasPresetFilter) workingCount else null,
+            periodOffInflow = if (hasPresetFilter) leftCount else null
+        )
+    }
+
+    fun selectDashboardTab(
+        tabKey: String,
+        actor: AppActor? = currentActor.value
+    ) {
+        val normalized = if (tabKey == "team") "team" else "overview"
+        _dashboardSelectedTabKey.value = normalized
+        if (normalized == "team" && _teamReport.value == null && !_teamReportLoading.value) {
+            ensureActiveTeamReportLoaded(actor)
+        }
+    }
+
+    private fun ensureActiveTeamReportLoaded(actor: AppActor? = currentActor.value) {
+        val targetActor = resolveSessionActor(actor) ?: return
+        if (!targetActor.hasScopeKind("all") && !targetActor.hasScopeKind("team")) return
+        val (effectiveFrom, effectiveTo) = WorkReportsContract.resolveDatePresetRange(_dashboardDatePreset.value)
+        val hasPresetFilter = !effectiveFrom.isNullOrBlank() || !effectiveTo.isNullOrBlank()
+
+        if (targetActor.canViewDeepWorkforceReport()) {
+            val normalizedTeams = _teamScopeOptions.value
+            val prevReport = _teamReport.value
+            val targetPrevKey = prevReport?.bucketKey ?: lastSelectedTeamBucketKey
+            val matchedExistingBucket = if (!targetPrevKey.isNullOrBlank()) {
+                normalizedTeams.firstOrNull { b ->
+                    b.key == targetPrevKey ||
+                        (prevReport != null && b.display == prevReport.bucketDisplay) ||
+                        runCatching { WorkReportsContract.encodeTeamBucketKey(b.key) == targetPrevKey }
+                            .getOrDefault(false)
+                }
+            } else {
+                null
+            }
+            val targetBucket = matchedExistingBucket
+                ?: normalizedTeams.firstOrNull { it.key != "unknown" && it.key != "__system_vendor__" }
+                ?: normalizedTeams.firstOrNull { it.key != "unknown" }
+                ?: normalizedTeams.firstOrNull()
+            if (targetBucket != null) {
+                loadTeamReport(targetBucket.key, effectiveFrom, effectiveTo, actorOverride = targetActor)
+            }
+            return
+        }
+
+        val recruiterMap = _catalog.value?.recruiters.orEmpty().associateBy { it.recruiterId }
+        val teamGrants = targetActor.scopes
+            .filter { it.kind == "team" && !it.reference.isNullOrBlank() }
+            .mapNotNull { it.reference?.trim() }
+            .distinct()
+        val cachedAllTimeTeam = cachedScopedOverviewAllTime
+            ?.takeIf { it.actorUserId.equals(targetActor.appUserId, ignoreCase = true) && it.isCompleteAllTime }
+            ?.teamPage
+        val teamWorkersSource = cachedAllTimeTeam?.items ?: cachedTeamScopeWorkers
+        val totalSummary = cachedAllTimeTeam?.summary?.totalWorkers ?: cachedTeamTotalSummary
+        cachedTeamScopeWorkers = teamWorkersSource
+        cachedTeamTotalSummary = totalSummary
+
+        when {
+            teamGrants.isEmpty() -> {
+                _teamScopeOptions.value = emptyList()
+                val filteredTeamRows = filterWorkersByDateRange(teamWorkersSource, effectiveFrom, effectiveTo)
+                _teamReportError.value = null
+                _teamReport.value = WorkReportsContract.buildTeamReportFromWorkerRows(
+                    bucketKey = "grant:team",
+                    bucketDisplay = "Nhóm của tôi",
+                    rows = filteredTeamRows,
+                    recruiterCatalogById = recruiterMap,
+                    totalWorkersOverride = if (hasPresetFilter) null else totalSummary
+                )
+            }
+
+            teamGrants.all { teamGrantUuidRegex.matches(it) } -> {
+                val grantSnapshots = teamGrants.map { ref ->
+                    buildGrantedTeamSnapshotFromCache(
+                        actor = targetActor,
+                        teamRef = ref,
+                        fromDate = effectiveFrom,
+                        toDate = effectiveTo,
+                        sourceWorkers = teamWorkersSource,
+                        totalSummaryOverride = totalSummary
+                    )
+                }
+                _teamScopeOptions.value = if (grantSnapshots.size > 1) {
+                    grantSnapshots.map { snap ->
+                        BiBucketItem(
+                            key = snap.bucketKey,
+                            display = snap.bucketDisplay,
+                            count = snap.totalRecruited,
+                            sharePct = 100f
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                val existingKey = _teamReport.value?.bucketKey ?: lastSelectedTeamBucketKey
+                val chosenSnap = grantSnapshots.firstOrNull { it.bucketKey == existingKey }
+                    ?: grantSnapshots.first()
+                lastSelectedTeamBucketKey = chosenSnap.bucketKey
+                _teamReportError.value = null
+                _teamReport.value = chosenSnap
+            }
+
+            else -> {
+                val selectedGrant = teamGrants.first()
+                _teamScopeOptions.value = if (teamGrants.size > 1) {
+                    teamGrants.map { ref ->
+                        BiBucketItem(
+                            key = ref,
+                            display = ref,
+                            count = 0,
+                            sharePct = 0f
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                loadTeamReport(
+                    bucketKeyOrTeamCode = selectedGrant,
+                    fromDate = effectiveFrom,
+                    toDate = effectiveTo,
+                    fallbackToTeamCacheOnError = teamWorkersSource.isNotEmpty(),
+                    actorOverride = targetActor
+                )
+            }
+        }
     }
 
     fun selectDashboardDatePreset(
@@ -2205,25 +2595,230 @@ class MiniBiViewModel internal constructor(
         ) {
             return
         }
-        if (_dashboardDatePreset.value != preset) {
+        val presetChanged = _dashboardDatePreset.value != preset
+        if (presetChanged) {
             _teamReport.value?.bucketKey?.let { lastSelectedTeamBucketKey = it }
-            _generalOverview.value = null
             _teamReport.value = null
-            _generalOverviewError.value = null
             _teamReportError.value = null
+            _generalOverviewError.value = null
+            pendingDashboardActionTag = "preset"
         }
         _dashboardDatePreset.value = preset
-        refreshDashboardData(actor)
+        refreshDashboardData(actor = actor, forceRefresh = false, clearOverviewBeforeFetch = presetChanged)
     }
 
-    fun refreshDashboardData(actor: AppActor? = currentActor.value) {
+    fun refreshDashboardData(
+        actor: AppActor? = currentActor.value,
+        forceRefresh: Boolean = false
+    ) {
+        refreshDashboardData(actor = actor, forceRefresh = forceRefresh, clearOverviewBeforeFetch = false)
+    }
+
+    private fun refreshDashboardData(
+        actor: AppActor?,
+        forceRefresh: Boolean,
+        clearOverviewBeforeFetch: Boolean
+    ) {
         val resolvedActor = actor ?: return
-        if (resolvedActor.canViewDeepWorkforceReport()) {
-            refreshWorkforceDeep()
+        val actionTag = if (forceRefresh) "refresh" else pendingDashboardActionTag.ifBlank { "open" }
+        pendingDashboardActionTag = "open"
+        val preset = _dashboardDatePreset.value
+        val (presetFrom, presetTo) = WorkReportsContract.resolveDatePresetRange(preset)
+
+        if (forceRefresh) {
+            cachedScopedOverviewAllTime = null
+            overviewEndpointUnavailableForHost = null
+            workforceDeepJob?.cancel()
+            scopedOverviewJob?.cancel()
+            teamReportJob?.cancel()
+        }
+
+        val allowedWorkerScopes = resolvedActor.safeAllowedWorkerTabs
+            .filter { it in DirectEntryContract.ALLOWED_WORKER_SCOPES }
+            .toSet()
+
+        // Fast path: filter in-memory when complete ALL_TIME scoped pages are already cached for this actor & host
+        val fullCache = cachedScopedOverviewAllTime
+        if (!forceRefresh &&
+            !resolvedActor.canViewDeepWorkforceReport() &&
+            fullCache != null &&
+            fullCache.isCompleteAllTime &&
+            fullCache.actorUserId.equals(resolvedActor.appUserId, ignoreCase = true) &&
+            fullCache.allowedScopes == allowedWorkerScopes
+        ) {
+            val startedAtMs = monotonicNowMs()
+            _workforceDeep.value = null
+            _workforceError.value = null
+            _generalOverviewError.value = null
+            _generalOverviewLoading.value = false
+            val snapshot = buildScopedOverviewSnapshot(
+                actor = resolvedActor,
+                teamPage = fullCache.teamPage,
+                managedPage = fullCache.managedPage,
+                recruitedPage = fullCache.recruitedPage,
+                presetFrom = presetFrom,
+                presetTo = presetTo
+            )
+            if (resolvedActor.hasScopeKind("team")) {
+                cachedTeamScopeWorkers = fullCache.teamPage?.items.orEmpty()
+                cachedTeamTotalSummary = fullCache.teamPage?.summary?.totalWorkers ?: cachedTeamScopeWorkers.size
+            }
+            _generalOverview.value = snapshot
+            recordDashboardTelemetry(
+                DashboardOverviewTelemetry(
+                    action = actionTag,
+                    presetKey = preset.key,
+                    audienceKind = snapshot.audienceKind,
+                    dataSource = "scoped_ram_cache",
+                    httpRequestCount = 0,
+                    pagesLoaded = 0,
+                    hitPageCap = false,
+                    primaryReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L)
+                )
+            )
+            if (_dashboardSelectedTabKey.value == "team") {
+                ensureActiveTeamReportLoaded(resolvedActor)
+            }
+            return
+        }
+
+        if (clearOverviewBeforeFetch) {
+            _generalOverview.value = null
+        }
+
+        val startedAtMs = monotonicNowMs()
+        launchDeduplicatedSessionJob(
+            key = "reporting_overview:${preset.key}",
+            actorOverride = resolvedActor,
+            force = forceRefresh
+        ) { targetActor, gen ->
+            val currentHost = repository.resolveEffectiveServerUrl()
+            var handedOffToFallback = false
+            _generalOverviewLoading.value = true
+            _generalOverviewError.value = null
+            _workforceError.value = null
+            try {
+                if (overviewEndpointUnavailableForHost != currentHost) {
+                    when (
+                        val outcome = repository.workReportsAndReportingService.fetchReportingOverview(
+                            fromDate = presetFrom,
+                            toDate = presetTo
+                        )
+                    ) {
+                        is ReportingOverviewFetchOutcome.Ready -> {
+                            if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                            val res = outcome.result
+                            _workforceDeep.value = null
+                            if (res.teamBuckets.isNotEmpty()) {
+                                val normalizedBuckets = cachedAdminTeamCodeMap
+                                    ?.let { normalizeTeamBucketsWithMap(res.teamBuckets, it) }
+                                    ?: res.teamBuckets
+                                _teamScopeOptions.value = normalizedBuckets
+                            }
+                            _generalOverview.value = res.snapshot
+                            _generalOverviewLoading.value = false
+                            recordDashboardTelemetry(
+                                DashboardOverviewTelemetry(
+                                    action = actionTag,
+                                    presetKey = preset.key,
+                                    audienceKind = res.snapshot.audienceKind,
+                                    dataSource = "overview_api",
+                                    httpRequestCount = 1,
+                                    pagesLoaded = 1,
+                                    hitPageCap = false,
+                                    primaryReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L)
+                                )
+                            )
+                            if (_dashboardSelectedTabKey.value == "team") {
+                                ensureActiveTeamReportLoaded(targetActor)
+                            }
+                            return@launchDeduplicatedSessionJob
+                        }
+
+                        ReportingOverviewFetchOutcome.NotAvailable -> {
+                            if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                            overviewEndpointUnavailableForHost = currentHost
+                            handedOffToFallback = true
+                            dispatchLegacyDashboardOverview(
+                                actor = targetActor,
+                                fromDate = presetFrom,
+                                toDate = presetTo,
+                                presetKey = preset.key,
+                                actionTag = actionTag,
+                                startedAtMs = startedAtMs,
+                                priorHttpRequests = 1,
+                                overviewFallback404 = true
+                            )
+                            return@launchDeduplicatedSessionJob
+                        }
+                    }
+                } else {
+                    handedOffToFallback = true
+                    dispatchLegacyDashboardOverview(
+                        actor = targetActor,
+                        fromDate = presetFrom,
+                        toDate = presetTo,
+                        presetKey = preset.key,
+                        actionTag = actionTag,
+                        startedAtMs = startedAtMs,
+                        priorHttpRequests = 0,
+                        overviewFallback404 = false
+                    )
+                    return@launchDeduplicatedSessionJob
+                }
+            } catch (e: BackendApiException) {
+                if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                if (e.kind == BackendFailureKind.FORBIDDEN) {
+                    // Fail closed when server revokes reporting permission — never fall back to legacy workers/deep calls
+                    cachedScopedOverviewAllTime = null
+                    _workforceDeep.value = null
+                    _teamReport.value = null
+                    _generalOverview.value = null
+                }
+                _generalOverviewError.value = e.message
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                _generalOverviewError.value = e.message ?: "Không thể tải báo cáo tổng quát từ máy chủ."
+            } finally {
+                if (!handedOffToFallback && isSessionValid(gen, targetActor.appUserId)) {
+                    _generalOverviewLoading.value = false
+                }
+            }
+        }
+    }
+
+    private fun dispatchLegacyDashboardOverview(
+        actor: AppActor,
+        fromDate: String?,
+        toDate: String?,
+        presetKey: String,
+        actionTag: String,
+        startedAtMs: Long,
+        priorHttpRequests: Int,
+        overviewFallback404: Boolean
+    ) {
+        if (actor.canViewDeepWorkforceReport()) {
+            refreshWorkforceDeepInternal(
+                actor = actor,
+                fromDate = fromDate,
+                toDate = toDate,
+                presetKey = presetKey,
+                actionTag = actionTag,
+                startedAtMs = startedAtMs,
+                priorHttpRequests = priorHttpRequests,
+                overviewFallback404 = overviewFallback404
+            )
         } else {
             _workforceDeep.value = null
             _workforceError.value = null
-            refreshScopedGeneralOverview(resolvedActor)
+            refreshScopedGeneralOverview(
+                actor = actor,
+                actionTag = actionTag,
+                startedAtMs = startedAtMs,
+                priorHttpRequests = priorHttpRequests,
+                overviewFallback404 = overviewFallback404
+            )
         }
     }
 
@@ -2238,7 +2833,29 @@ class MiniBiViewModel internal constructor(
         } else {
             WorkReportsContract.resolveDatePresetRange(_dashboardDatePreset.value)
         }
-        val dedupeKey = "workforce_deep:${effectiveFrom.orEmpty()}:${effectiveTo.orEmpty()}"
+        refreshWorkforceDeepInternal(
+            actor = actor,
+            fromDate = effectiveFrom,
+            toDate = effectiveTo,
+            presetKey = _dashboardDatePreset.value.key,
+            actionTag = "refresh",
+            startedAtMs = monotonicNowMs(),
+            priorHttpRequests = 0,
+            overviewFallback404 = false
+        )
+    }
+
+    private fun refreshWorkforceDeepInternal(
+        actor: AppActor,
+        fromDate: String?,
+        toDate: String?,
+        presetKey: String,
+        actionTag: String,
+        startedAtMs: Long,
+        priorHttpRequests: Int,
+        overviewFallback404: Boolean
+    ) {
+        val dedupeKey = "workforce_deep:${fromDate.orEmpty()}:${toDate.orEmpty()}"
         workforceDeepJob = launchDeduplicatedSessionJob(
             key = dedupeKey,
             actorOverride = actor
@@ -2248,29 +2865,23 @@ class MiniBiViewModel internal constructor(
             _generalOverviewLoading.value = true
             _generalOverviewError.value = null
             try {
-                if (cachedAdminTeamCodeMap == null) {
-                    val canProbeCatalog = targetActor.hasCapability("catalog_master_manage") ||
-                        targetActor.hasCapability("team_master_manage")
-                    cachedAdminTeamCodeMap = repository.workReportsAndReportingService
-                        .fetchAdminTeamCodeMap(probeAdminCatalog = canProbeCatalog)
-                }
-                val codeMap = cachedAdminTeamCodeMap.orEmpty()
+                // Do not block workforce-deep on /api/admin/catalog/teams; resolve catalog lazily on Theo nhóm tab.
+                val existingCodeMap = cachedAdminTeamCodeMap
                 val rawMetrics = repository.workReportsAndReportingService.fetchWorkforceDeep(
-                    fromDate = effectiveFrom,
-                    toDate = effectiveTo
+                    fromDate = fromDate,
+                    toDate = toDate
                 )
+                val primaryHttpCount = priorHttpRequests + 1
                 if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
-                val normalizedTeams = rawMetrics.byTeam.map { b ->
-                    val canonicalCode = codeMap[b.key.lowercase(Locale.ROOT)]
-                        ?: codeMap["display:${b.display.trim().lowercase(Locale.ROOT)}"]
-                        ?: b.key
-                    if (canonicalCode != b.key) b.copy(key = canonicalCode) else b
-                }
+                val normalizedTeams = existingCodeMap
+                    ?.let { normalizeTeamBucketsWithMap(rawMetrics.byTeam, it) }
+                    ?: rawMetrics.byTeam
+                val codeMap = existingCodeMap.orEmpty()
                 val metrics = rawMetrics.copy(byTeam = normalizedTeams)
                 _workforceDeep.value = metrics
                 _teamScopeOptions.value = normalizedTeams
 
-                val hasDateFilter = !effectiveFrom.isNullOrBlank() || !effectiveTo.isNullOrBlank()
+                val hasDateFilter = !fromDate.isNullOrBlank() || !toDate.isNullOrBlank()
                 val closingWorkingRatePct = if (metrics.eligibleEpisodeTotal > 0) {
                     ((metrics.onCount.toDouble() / metrics.eligibleEpisodeTotal.toDouble()) * 1000.0)
                         .roundToInt() / 10f
@@ -2312,13 +2923,77 @@ class MiniBiViewModel internal constructor(
                         periodOffInflow = metrics.periodOffInflow,
                         periodNetOnChange = metrics.periodNetOnChange
                     )
+                    _generalOverviewLoading.value = false
+                    recordDashboardTelemetry(
+                        DashboardOverviewTelemetry(
+                            action = actionTag,
+                            presetKey = presetKey,
+                            audienceKind = "all",
+                            dataSource = "workforce_deep",
+                            httpRequestCount = primaryHttpCount,
+                            pagesLoaded = 1,
+                            hitPageCap = false,
+                            primaryReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L),
+                            overviewFallback404 = overviewFallback404
+                        )
+                    )
                 } else {
+                    // Phase 1: immediately render period KPIs from workforce-deep without blocking on N_teams + 1 team-report requests
+                    val phase1Snapshot = GeneralOverviewSnapshot(
+                        asOfDate = metrics.asOfDate,
+                        scopeDescription = "Toàn hệ thống",
+                        totalProfiles = metrics.periodNewEpisodes ?: 0,
+                        workingCount = metrics.periodOnInflow ?: 0,
+                        waitingCount = metrics.periodWaitingInflow ?: 0,
+                        leftCount = metrics.periodOffInflow ?: 0,
+                        audienceKind = "all",
+                        isPeriodFiltered = true,
+                        workingRatePct = closingWorkingRatePct,
+                        placementRatePct = metrics.placementRatePct,
+                        retention7dPct = metrics.retention7dPct,
+                        retention30dPct = metrics.retention30dPct,
+                        closingTotalProfiles = metrics.eligibleEpisodeTotal,
+                        closingWorkingCount = metrics.onCount,
+                        closingWaitingCount = metrics.unconfirmedCount,
+                        closingLeftCount = metrics.offCount,
+                        projectCount = metrics.totalProjectCount.takeIf { it > 0 }
+                            ?: metrics.byProject.count { it.key != "unknown" },
+                        recruiterCount = metrics.byRecruiter.count { it.key != "unknown" },
+                        bySecondaryGroup = normalizedTeams.take(10),
+                        secondaryGroupTitle = "Cơ cấu theo nhóm tuyển dụng",
+                        periodFromDate = fromDate ?: metrics.periodFromDate,
+                        periodToDate = toDate ?: metrics.periodToDate,
+                        periodNewEpisodes = metrics.periodNewEpisodes,
+                        periodOnInflow = metrics.periodOnInflow,
+                        periodOffInflow = metrics.periodOffInflow,
+                        periodNetOnChange = metrics.periodNetOnChange
+                    )
+                    _generalOverview.value = phase1Snapshot
+                    _generalOverviewLoading.value = false
+                    val phase1ReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L)
+                    recordDashboardTelemetry(
+                        DashboardOverviewTelemetry(
+                            action = actionTag,
+                            presetKey = presetKey,
+                            audienceKind = "all",
+                            dataSource = "workforce_deep",
+                            httpRequestCount = primaryHttpCount,
+                            pagesLoaded = 1,
+                            hitPageCap = false,
+                            primaryReadyMs = phase1ReadyMs,
+                            overviewFallback404 = overviewFallback404
+                        )
+                    )
+
+                    // Phase 2: enrich period breakdowns and hiring pace from team-report buckets
+                    val secondaryRequests = java.util.concurrent.atomic.AtomicInteger(0)
                     val periodAgg = repository.workReportsAndReportingService
                         .fetchAggregatedPeriodRecruitmentForAllScope(
                             teamBuckets = normalizedTeams,
                             knownTeamCodeMap = codeMap,
-                            fromDate = effectiveFrom,
-                            toDate = effectiveTo
+                            fromDate = fromDate,
+                            toDate = toDate,
+                            onHttpRequest = { secondaryRequests.incrementAndGet() }
                         )
                     if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
                     val periodByProject = periodAgg?.byProject.orEmpty()
@@ -2340,23 +3015,8 @@ class MiniBiViewModel internal constructor(
                         )
                     }
 
-                    _generalOverview.value = GeneralOverviewSnapshot(
-                        asOfDate = metrics.asOfDate,
-                        scopeDescription = "Toàn hệ thống",
+                    _generalOverview.value = phase1Snapshot.copy(
                         totalProfiles = metrics.periodNewEpisodes ?: periodAgg?.totalRecruited ?: 0,
-                        workingCount = metrics.periodOnInflow ?: 0,
-                        waitingCount = metrics.periodWaitingInflow ?: 0,
-                        leftCount = metrics.periodOffInflow ?: 0,
-                        audienceKind = "all",
-                        isPeriodFiltered = true,
-                        workingRatePct = closingWorkingRatePct,
-                        placementRatePct = metrics.placementRatePct,
-                        retention7dPct = metrics.retention7dPct,
-                        retention30dPct = metrics.retention30dPct,
-                        closingTotalProfiles = metrics.eligibleEpisodeTotal,
-                        closingWorkingCount = metrics.onCount,
-                        closingWaitingCount = metrics.unconfirmedCount,
-                        closingLeftCount = metrics.offCount,
                         projectCount = periodByProject.count { it.key != "unknown" && it.count > 0 },
                         recruiterCount = periodByRecruiter.count { it.key != "unknown" && it.count > 0 },
                         activeHiringDays = periodAgg?.hiringSummary?.activeHiringDays ?: 0,
@@ -2367,42 +3027,41 @@ class MiniBiViewModel internal constructor(
                         byRecruiter = periodByRecruiter.take(10),
                         byProject = periodByProject.take(10),
                         bySecondaryGroup = periodByTeam.take(10),
-                        secondaryGroupTitle = "Cơ cấu theo nhóm tuyển dụng",
-                        byProvider = periodByProvider.take(6),
-                        periodFromDate = effectiveFrom ?: metrics.periodFromDate,
-                        periodToDate = effectiveTo ?: metrics.periodToDate,
-                        periodNewEpisodes = metrics.periodNewEpisodes,
-                        periodOnInflow = metrics.periodOnInflow,
-                        periodOffInflow = metrics.periodOffInflow,
-                        periodNetOnChange = metrics.periodNetOnChange
+                        byProvider = periodByProvider.take(6)
+                    )
+                    val secReqCount = secondaryRequests.get()
+                    recordDashboardTelemetry(
+                        DashboardOverviewTelemetry(
+                            action = actionTag,
+                            presetKey = presetKey,
+                            audienceKind = "all",
+                            dataSource = "workforce_deep",
+                            httpRequestCount = primaryHttpCount,
+                            pagesLoaded = 1,
+                            hitPageCap = false,
+                            primaryReadyMs = phase1ReadyMs,
+                            secondaryReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L),
+                            secondaryHttpRequestCount = secReqCount,
+                            overviewFallback404 = overviewFallback404
+                        )
                     )
                 }
-                _generalOverviewLoading.value = false
 
-                val prevReport = _teamReport.value
-                val targetPrevKey = prevReport?.bucketKey ?: lastSelectedTeamBucketKey
-                val matchedExistingBucket = if (!targetPrevKey.isNullOrBlank()) {
-                    normalizedTeams.firstOrNull { b ->
-                        b.key == targetPrevKey ||
-                            (prevReport != null && b.display == prevReport.bucketDisplay) ||
-                            runCatching { WorkReportsContract.encodeTeamBucketKey(b.key) == targetPrevKey }
-                                .getOrDefault(false)
-                    }
-                } else {
-                    null
-                }
-                val targetBucket = matchedExistingBucket
-                    ?: normalizedTeams.firstOrNull { it.key != "unknown" && it.key != "__system_vendor__" }
-                    ?: normalizedTeams.firstOrNull { it.key != "unknown" }
-                    ?: normalizedTeams.firstOrNull()
-                if (targetBucket != null) {
-                    loadTeamReport(targetBucket.key, effectiveFrom, effectiveTo)
+                // Lazy-load Theo nhóm only when user is actively on tab Theo nhóm
+                if (_dashboardSelectedTabKey.value == "team") {
+                    ensureActiveTeamReportLoaded(targetActor)
                 }
             } catch (e: BackendApiException) {
                 if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
                 if (e.kind == BackendFailureKind.FORBIDDEN) {
                     _workforceError.value = e.message
-                    refreshScopedGeneralOverview(targetActor)
+                    refreshScopedGeneralOverview(
+                        actor = targetActor,
+                        actionTag = actionTag,
+                        startedAtMs = startedAtMs,
+                        priorHttpRequests = priorHttpRequests + 1,
+                        overviewFallback404 = overviewFallback404
+                    )
                 } else {
                     _workforceError.value = e.message
                     _generalOverviewError.value = e.message
@@ -2423,42 +3082,57 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    private fun refreshScopedGeneralOverview(actor: AppActor) {
+    private fun refreshScopedGeneralOverview(
+        actor: AppActor,
+        actionTag: String = "open",
+        startedAtMs: Long = monotonicNowMs(),
+        priorHttpRequests: Int = 0,
+        overviewFallback404: Boolean = false
+    ) {
         val isTeamActor = actor.hasScopeKind("team")
-        val presetKey = _dashboardDatePreset.value.key
+        val preset = _dashboardDatePreset.value
+        val presetKey = preset.key
         scopedOverviewJob = launchDeduplicatedSessionJob(
             key = "scoped_overview:$presetKey",
             actorOverride = actor
         ) { targetActor, gen ->
             _generalOverviewLoading.value = true
             _generalOverviewError.value = null
-            if (isTeamActor) {
-                _teamReportLoading.value = true
-                _teamReportError.value = null
-            } else {
+            if (!isTeamActor) {
                 _teamReport.value = null
                 _teamScopeOptions.value = emptyList()
                 cachedTeamScopeWorkers = emptyList()
                 cachedTeamTotalSummary = 0
+            } else if (_dashboardSelectedTabKey.value == "team") {
+                _teamReportLoading.value = true
+                _teamReportError.value = null
             }
             try {
-                // Never load Direct Entry catalog on login/resume/dashboard; use only already-cached catalog if any.
-                val recruiterMap = _catalog.value?.recruiters.orEmpty().associateBy { it.recruiterId }
+                val (presetFrom, presetTo) = WorkReportsContract.resolveDatePresetRange(preset)
+                val hasPresetFilter = !presetFrom.isNullOrBlank() || !presetTo.isNullOrBlank()
                 val allowedWorkerScopes = targetActor.safeAllowedWorkerTabs
                     .filter { it in DirectEntryContract.ALLOWED_WORKER_SCOPES }
                     .toSet()
 
                 var firstError: Exception? = null
+                var httpRequestCount = priorHttpRequests
+                var totalPagesLoaded = 0
+                var anyHitPageCap = false
+                var allComplete = true
+
                 suspend fun fetchAllScopePagesOrNull(
                     scopeName: String,
                     maxPages: Int = 10
                 ): PaginatedScopeWorkers? {
                     if (scopeName !in allowedWorkerScopes) return null
                     return try {
+                        httpRequestCount += 1
                         val firstPage = repository.directEntryService.listWorkers(
                             scope = scopeName,
                             cursor = null,
-                            pageSize = 100
+                            pageSize = 100,
+                            firstWorkDateFrom = if (hasPresetFilter) presetFrom else null,
+                            firstWorkDateTo = if (hasPresetFilter) presetTo else null
                         )
                         val deduped = linkedMapOf<String, WorkerProfileEntity>()
                         firstPage.items.forEach { deduped.putIfAbsent(it.entryId, it) }
@@ -2466,15 +3140,20 @@ class MiniBiViewModel internal constructor(
                         var nextCursor = firstPage.nextCursor
                         val seenCursors = mutableSetOf<String>()
                         var pagesLoaded = 1
+                        var midPaginationError = false
                         while (hasMore && !nextCursor.isNullOrBlank() && pagesLoaded < maxPages && seenCursors.add(nextCursor)) {
+                            httpRequestCount += 1
                             val page = try {
                                 repository.directEntryService.listWorkers(
                                     scope = scopeName,
                                     cursor = nextCursor,
-                                    pageSize = 100
+                                    pageSize = 100,
+                                    firstWorkDateFrom = if (hasPresetFilter) presetFrom else null,
+                                    firstWorkDateTo = if (hasPresetFilter) presetTo else null
                                 )
                             } catch (err: Exception) {
                                 err.rethrowIfCancelled()
+                                midPaginationError = true
                                 break
                             }
                             page.items.forEach { deduped.putIfAbsent(it.entryId, it) }
@@ -2482,19 +3161,29 @@ class MiniBiViewModel internal constructor(
                             nextCursor = page.nextCursor
                             pagesLoaded += 1
                         }
+                        val hitCap = hasMore && !nextCursor.isNullOrBlank() && pagesLoaded >= maxPages
+                        val isComplete = !hasMore && !midPaginationError
+                        totalPagesLoaded += pagesLoaded
+                        if (hitCap) anyHitPageCap = true
+                        if (!isComplete) allComplete = false
                         PaginatedScopeWorkers(
                             items = deduped.values.toList(),
                             summary = firstPage.summary,
-                            authorizationDate = firstPage.authorizationDate
+                            authorizationDate = firstPage.authorizationDate,
+                            pagesLoaded = pagesLoaded,
+                            hitPageCap = hitCap,
+                            isComplete = isComplete
                         )
                     } catch (err: BackendApiException) {
                         if (err.kind != BackendFailureKind.FORBIDDEN) {
                             if (firstError == null) firstError = err
+                            allComplete = false
                         }
                         null
                     } catch (err: Exception) {
                         err.rethrowIfCancelled()
                         if (firstError == null) firstError = err
+                        allComplete = false
                         null
                     }
                 }
@@ -2508,268 +3197,55 @@ class MiniBiViewModel internal constructor(
                     throw firstError!!
                 }
 
-                val (presetFrom, presetTo) = WorkReportsContract.resolveDatePresetRange(_dashboardDatePreset.value)
-                val hasPresetFilter = !presetFrom.isNullOrBlank() || !presetTo.isNullOrBlank()
-
-                val mergedByEntry = linkedMapOf<String, WorkerProfileEntity>()
-                teamPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
-                managedPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
-                recruitedPage?.items?.forEach { mergedByEntry.putIfAbsent(it.entryId, it) }
-                val rows = filterWorkersByDateRange(mergedByEntry.values.toList(), presetFrom, presetTo)
-
-                val workingCount = rows.count { it.employmentStatus.equals("ON", ignoreCase = true) }
-                val waitingCount = rows.count { it.employmentStatus.equals("UNCONFIRMED", ignoreCase = true) }
-                val leftCount = rows.count { it.employmentStatus.equals("OFF", ignoreCase = true) }
-
-                val totalProfiles = if (hasPresetFilter) {
-                    rows.size
-                } else {
-                    maxOf(
-                        rows.size,
-                        teamPage?.summary?.totalWorkers ?: 0,
-                        managedPage?.summary?.totalWorkers ?: 0,
-                        recruitedPage?.summary?.totalWorkers ?: 0
-                    )
-                }
-
-                val workingRatePct = if (rows.isNotEmpty()) {
-                    (((workingCount.toDouble() / rows.size.toDouble()) * 1000.0).roundToInt()) / 10f
-                } else {
-                    null
-                }
-
-                val denominator = rows.size.coerceAtLeast(1)
-                val byProject = if (rows.isNotEmpty()) {
-                    WorkReportsContract.buildBucketsFromKeyLabels(
-                        pairs = rows.map {
-                            it.projectId.ifBlank { "unknown" } to it.projectDisplay.ifBlank { "Chưa rõ dự án" }
-                        },
-                        denominator = denominator
-                    ).take(10)
-                } else {
-                    emptyList()
-                }
-                val leadingProject = byProject.firstOrNull { it.key != "unknown" }
-                    ?: byProject.firstOrNull()
-
-                val byRecruiter = if (rows.isNotEmpty()) {
-                    WorkReportsContract.buildBucketsFromKeyLabels(
-                        pairs = rows.map {
-                            it.recruiterId.ifBlank { "unknown" } to it.recruiterDisplay.ifBlank { "Chưa rõ người tuyển" }
-                        },
-                        denominator = denominator
-                    ).take(10)
-                } else {
-                    emptyList()
-                }
-
-                val byLaborType = if (rows.isNotEmpty()) {
-                    WorkReportsContract.buildBucketsFromKeyLabels(
-                        pairs = rows.map {
-                            it.laborType.ifBlank { "unknown" } to it.laborTypeDisplay.ifBlank { "Loại hình khác" }
-                        },
-                        denominator = denominator
-                    ).take(10)
-                } else {
-                    emptyList()
-                }
-
-                val byProvider = if (rows.isNotEmpty() && recruiterMap.isNotEmpty()) {
-                    WorkReportsContract.buildBucketsFromKeyLabels(
-                        pairs = rows.map { row ->
-                            when (recruiterMap[row.recruiterId]?.providerType?.lowercase(Locale.ROOT)) {
-                                "hrp" -> "hrp" to "HRP"
-                                "vendor" -> "vendor" to "Vendor"
-                                else -> "unknown" to "Chưa phân loại"
-                            }
-                        },
-                        denominator = denominator
-                    )
-                } else {
-                    emptyList()
-                }
-
-                val byDateCounts = rows
-                    .filter { it.firstWorkDate.isNotBlank() }
-                    .groupingBy { it.firstWorkDate.trim() }
-                    .eachCount()
-                val hiringSummary = WorkReportsContract.computeHiringDaySummary(byDateCounts, rows.size)
-
-                val distinctProjectsInRows = rows.map { it.projectId }.filter { it.isNotBlank() }.distinct().size
-                val projectCount = if (hasPresetFilter) {
-                    distinctProjectsInRows
-                } else {
-                    maxOf(
-                        distinctProjectsInRows,
-                        teamPage?.summary?.projectCount ?: 0,
-                        managedPage?.summary?.projectCount ?: 0,
-                        recruitedPage?.summary?.projectCount ?: 0
-                    )
-                }
-                val distinctRecruitersInRows = rows.map { it.recruiterId }.filter { it.isNotBlank() }.distinct().size
-                val recruiterCount = if (hasPresetFilter) {
-                    distinctRecruitersInRows
-                } else {
-                    maxOf(
-                        distinctRecruitersInRows,
-                        teamPage?.summary?.recruiterCount ?: 0,
-                        managedPage?.summary?.recruiterCount ?: 0,
-                        recruitedPage?.summary?.recruiterCount ?: 0
-                    )
-                }
-                val asOfDate = teamPage?.authorizationDate?.ifBlank { null }
-                    ?: managedPage?.authorizationDate?.ifBlank { null }
-                    ?: recruitedPage?.authorizationDate?.ifBlank { null }
-                    ?: DirectEntryContract.todayIsoInHcm()
-
-                val teamGrants = actor.scopes
-                    .filter { it.kind == "team" && !it.reference.isNullOrBlank() }
-                    .mapNotNull { it.reference?.trim() }
-                    .distinct()
-                val grantedTeamNames = teamGrants.mapNotNull { ref ->
-                    recruiterMap.values
-                        .firstOrNull { it.teamId == ref && !it.teamDisplayName.isNullOrBlank() }
-                        ?.teamDisplayName
-                        ?.trim()
-                }.distinct()
-
-                val scopeDescription = if (isTeamActor) {
-                    when {
-                        grantedTeamNames.size == 1 && (managedPage?.summary?.totalWorkers ?: 0) == 0 ->
-                            grantedTeamNames.first()
-                        grantedTeamNames.isNotEmpty() ->
-                            "${grantedTeamNames.joinToString(", ")} & dự án phụ trách"
-                        else -> "Nhóm & dự án phụ trách"
-                    }
-                } else {
-                    "Cá nhân & dự án phụ trách"
-                }
-
-                val filteredManagedTotal = managedPage?.let {
-                    if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
-                }
-                val filteredRecruitedTotal = recruitedPage?.let {
-                    if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
-                }
-                val filteredTeamTotal = teamPage?.let {
-                    if (hasPresetFilter) filterWorkersByDateRange(it.items, presetFrom, presetTo).size else it.summary.totalWorkers
-                }
-
-                _generalOverview.value = GeneralOverviewSnapshot(
-                    asOfDate = asOfDate,
-                    scopeDescription = scopeDescription,
-                    totalProfiles = totalProfiles,
-                    workingCount = workingCount,
-                    waitingCount = waitingCount,
-                    leftCount = leftCount,
-                    audienceKind = if (isTeamActor) "team" else "own",
-                    isPeriodFiltered = hasPresetFilter,
-                    workingRatePct = workingRatePct,
-                    placementRatePct = null,
-                    projectCount = projectCount,
-                    recruiterCount = recruiterCount,
-                    managedTotal = filteredManagedTotal,
-                    recruitedTotal = filteredRecruitedTotal,
-                    teamTotal = filteredTeamTotal,
-                    activeHiringDays = hiringSummary.activeHiringDays,
-                    avgPerActiveDay = hiringSummary.avgPerActiveDay,
-                    peakDailyCount = hiringSummary.peakDailyCount,
-                    peakDateIso = hiringSummary.peakDateIso,
-                    leadingProject = leadingProject,
-                    byRecruiter = byRecruiter,
-                    byProject = byProject,
-                    bySecondaryGroup = byLaborType,
-                    secondaryGroupTitle = "Cơ cấu theo loại hình lao động",
-                    byProvider = byProvider,
-                    periodFromDate = if (hasPresetFilter) presetFrom else null,
-                    periodToDate = if (hasPresetFilter) presetTo else null,
-                    periodNewEpisodes = if (hasPresetFilter) rows.size else null,
-                    periodOnInflow = if (hasPresetFilter) workingCount else null,
-                    periodOffInflow = if (hasPresetFilter) leftCount else null
+                val snapshot = buildScopedOverviewSnapshot(
+                    actor = targetActor,
+                    teamPage = teamPage,
+                    managedPage = managedPage,
+                    recruitedPage = recruitedPage,
+                    presetFrom = presetFrom,
+                    presetTo = presetTo
                 )
+                _generalOverview.value = snapshot
+                _generalOverviewLoading.value = false
+
+                if (!hasPresetFilter && allComplete && firstError == null &&
+                    listOfNotNull(teamPage, managedPage, recruitedPage).isNotEmpty()
+                ) {
+                    val resolvedHost = repository.resolveEffectiveServerUrl()
+                    if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                    cachedScopedOverviewAllTime = ScopedOverviewFullCache(
+                        actorUserId = targetActor.appUserId,
+                        serverUrl = resolvedHost,
+                        allowedScopes = allowedWorkerScopes,
+                        teamPage = teamPage,
+                        managedPage = managedPage,
+                        recruitedPage = recruitedPage,
+                        isCompleteAllTime = true
+                    )
+                }
 
                 if (isTeamActor) {
                     cachedTeamScopeWorkers = teamPage?.items.orEmpty()
                     cachedTeamTotalSummary = teamPage?.summary?.totalWorkers ?: cachedTeamScopeWorkers.size
+                }
 
-                    when {
-                        teamGrants.isEmpty() -> {
-                            _teamScopeOptions.value = emptyList()
-                            val filteredTeamRows = filterWorkersByDateRange(cachedTeamScopeWorkers, presetFrom, presetTo)
-                            _teamReport.value = WorkReportsContract.buildTeamReportFromWorkerRows(
-                                bucketKey = "grant:team",
-                                bucketDisplay = "Nhóm của tôi",
-                                rows = filteredTeamRows,
-                                recruiterCatalogById = recruiterMap,
-                                totalWorkersOverride = if (hasPresetFilter) null else cachedTeamTotalSummary
-                            )
-                        }
+                recordDashboardTelemetry(
+                    DashboardOverviewTelemetry(
+                        action = actionTag,
+                        presetKey = presetKey,
+                        audienceKind = snapshot.audienceKind,
+                        dataSource = "scoped_workers",
+                        httpRequestCount = httpRequestCount,
+                        pagesLoaded = totalPagesLoaded,
+                        hitPageCap = anyHitPageCap,
+                        primaryReadyMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L),
+                        overviewFallback404 = overviewFallback404
+                    )
+                )
 
-                        teamGrants.all { teamGrantUuidRegex.matches(it) } -> {
-                            val grantSnapshots = teamGrants.map { ref ->
-                                buildGrantedTeamSnapshotFromCache(actor, ref, presetFrom, presetTo)
-                            }
-                            _teamScopeOptions.value = if (grantSnapshots.size > 1) {
-                                grantSnapshots.map { snap ->
-                                    BiBucketItem(
-                                        key = snap.bucketKey,
-                                        display = snap.bucketDisplay,
-                                        count = snap.totalRecruited,
-                                        sharePct = 100f
-                                    )
-                                }
-                            } else {
-                                emptyList()
-                            }
-                            val existingKey = _teamReport.value?.bucketKey ?: lastSelectedTeamBucketKey
-                            val chosenSnap = grantSnapshots.firstOrNull { it.bucketKey == existingKey }
-                                ?: grantSnapshots.first()
-                            lastSelectedTeamBucketKey = chosenSnap.bucketKey
-                            _teamReport.value = chosenSnap
-                        }
-
-                        else -> {
-                            val selectedGrant = teamGrants.first()
-                            _teamScopeOptions.value = if (teamGrants.size > 1) {
-                                teamGrants.map { ref ->
-                                    BiBucketItem(
-                                        key = ref,
-                                        display = ref,
-                                        count = 0,
-                                        sharePct = 0f
-                                    )
-                                }
-                            } else {
-                                emptyList()
-                            }
-                            try {
-                                val loadedTeam = repository.workReportsAndReportingService.fetchTeamReport(
-                                    bucketKeyOrTeamCode = selectedGrant,
-                                    fromDate = presetFrom,
-                                    toDate = presetTo
-                                )
-                                if (isSessionValid(gen, targetActor.appUserId)) {
-                                    _teamReport.value = loadedTeam
-                                }
-                            } catch (teamErr: Exception) {
-                                teamErr.rethrowIfCancelled()
-                                if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
-                                if (teamPage != null) {
-                                    _teamReport.value = buildGrantedTeamSnapshotFromCache(
-                                        actor = targetActor,
-                                        teamRef = selectedGrant,
-                                        fromDate = presetFrom,
-                                        toDate = presetTo
-                                    )
-                                } else {
-                                    _teamReport.value = null
-                                    _teamReportError.value = (teamErr as? BackendApiException)?.message
-                                        ?: teamErr.message
-                                        ?: "Không thể tải báo cáo theo nhóm."
-                                }
-                            }
-                        }
-                    }
+                // Lazy-load Theo nhóm only when user is actively on tab Theo nhóm
+                if (isTeamActor && _dashboardSelectedTabKey.value == "team") {
+                    ensureActiveTeamReportLoaded(targetActor)
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
@@ -2778,7 +3254,7 @@ class MiniBiViewModel internal constructor(
                     ?: e.message
                     ?: "Không thể tải báo cáo tổng quát từ máy chủ."
                 _generalOverviewError.value = msg
-                if (isTeamActor && _teamReport.value == null) {
+                if (isTeamActor && _dashboardSelectedTabKey.value == "team" && _teamReport.value == null) {
                     _teamReportError.value = msg
                 }
             } finally {
@@ -2827,9 +3303,11 @@ class MiniBiViewModel internal constructor(
     fun loadTeamReport(
         bucketKeyOrTeamCode: String,
         fromDate: String? = null,
-        toDate: String? = null
+        toDate: String? = null,
+        fallbackToTeamCacheOnError: Boolean = false,
+        actorOverride: AppActor? = null
     ) {
-        val actor = currentActor.value ?: return
+        val actor = resolveSessionActor(actorOverride) ?: return
         if (!actor.hasScopeKind("all") && !actor.hasScopeKind("team")) return
         val trimmedKey = bucketKeyOrTeamCode.trim()
         if (trimmedKey.isEmpty()) return
@@ -2909,20 +3387,30 @@ class MiniBiViewModel internal constructor(
         ) { targetActor, gen ->
             _teamReportLoading.value = true
             _teamReportError.value = null
+            val teamLoadStartMs = monotonicNowMs()
+            val teamHttpRequests = java.util.concurrent.atomic.AtomicInteger(0)
             try {
                 if (cachedAdminTeamCodeMap == null &&
                     targetActor.hasScopeKind("all") &&
                     (targetActor.hasCapability("catalog_master_manage") ||
                         targetActor.hasCapability("team_master_manage"))
                 ) {
-                    cachedAdminTeamCodeMap = repository.workReportsAndReportingService.fetchAdminTeamCodeMap()
+                    val loadedMap = repository.workReportsAndReportingService.fetchAdminTeamCodeMap(
+                        onHttpRequest = { teamHttpRequests.incrementAndGet() }
+                    )
+                    if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
+                    cachedAdminTeamCodeMap = loadedMap
+                    if (_teamScopeOptions.value.isNotEmpty()) {
+                        _teamScopeOptions.value = normalizeTeamBucketsWithMap(_teamScopeOptions.value, loadedMap)
+                    }
                 }
                 val snap = repository.workReportsAndReportingService.fetchTeamReport(
                     bucketKeyOrTeamCode = trimmedKey,
                     fromDate = effectiveFrom,
                     toDate = effectiveTo,
                     knownTeamCodeMap = cachedAdminTeamCodeMap.orEmpty(),
-                    knownBucketHint = matchedBucketHint
+                    knownBucketHint = matchedBucketHint,
+                    onHttpRequest = { teamHttpRequests.incrementAndGet() }
                 )
                 if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
                 val resolvedCanonicalCode = WorkReportsContract.decodeTeamBucketCode(snap.bucketKey)
@@ -2932,13 +3420,32 @@ class MiniBiViewModel internal constructor(
                     cachedAdminTeamCodeMap = updatedMap
                 }
                 _teamReport.value = snap
+                val existingTelemetry = _dashboardDebugTelemetry.value
+                val secReqCount = teamHttpRequests.get()
+                if (existingTelemetry != null && secReqCount > 0) {
+                    recordDashboardTelemetry(
+                        existingTelemetry.copy(
+                            secondaryReadyMs = (monotonicNowMs() - teamLoadStartMs).coerceAtLeast(0L),
+                            secondaryHttpRequestCount = secReqCount
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
                 if (!isSessionValid(gen, targetActor.appUserId)) return@launchDeduplicatedSessionJob
-                _teamReport.value = null
-                _teamReportError.value = (e as? BackendApiException)?.message
-                    ?: e.message
-                    ?: "Không thể tải báo cáo theo nhóm."
+                if (fallbackToTeamCacheOnError && cachedTeamScopeWorkers.isNotEmpty()) {
+                    _teamReport.value = buildGrantedTeamSnapshotFromCache(
+                        actor = targetActor,
+                        teamRef = trimmedKey,
+                        fromDate = effectiveFrom,
+                        toDate = effectiveTo
+                    )
+                } else {
+                    _teamReport.value = null
+                    _teamReportError.value = (e as? BackendApiException)?.message
+                        ?: e.message
+                        ?: "Không thể tải báo cáo theo nhóm."
+                }
             } finally {
                 if (isSessionValid(gen, targetActor.appUserId)) {
                     _teamReportLoading.value = false

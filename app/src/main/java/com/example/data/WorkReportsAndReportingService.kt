@@ -44,6 +44,10 @@ object WorkReportsContract {
         RegexOption.IGNORE_CASE
     )
     private val CANONICAL_TEAM_BUCKET_REGEX = Regex("^team\\.[A-Za-z0-9_-]+$")
+    val ALLOWED_REPORTING_OVERVIEW_AUDIENCES = setOf("all", "team", "own")
+    val ALLOWED_REPORTING_OVERVIEW_PROVIDERS = setOf("all", "hrp_direct", "hrp_ctv", "vendor")
+    val ALLOWED_REPORTING_OVERVIEW_SCOPES = setOf("all", "team", "managed", "recruited")
+    val ALLOWED_REPORTING_OVERVIEW_CHANNELS = setOf("hrp_direct", "hrp_ctv", "vendor")
     private val VALID_SUBMISSION_STATES = setOf(
         "NOT_STARTED",
         "DRAFT",
@@ -829,7 +833,7 @@ object WorkReportsContract {
         return "$raw%"
     }
 
-    private val ISO_DATE_ONLY_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
+    internal val ISO_DATE_ONLY_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
     private val ISO_MONTH_REGEX = Regex("^(\\d{4})-(\\d{2})$")
     private val ISO_WEEK_REGEX = Regex("^(\\d{4})-W(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
@@ -862,6 +866,418 @@ object WorkReportsContract {
             return "${m.groupValues[3]}/${m.groupValues[2]}/${m.groupValues[1]}"
         }
         return trimmed.take(16).replace('T', ' ')
+    }
+
+    fun canonicalOverviewProviderDisplay(key: String, rawDisplay: String): String {
+        val cleanDisplay = rawDisplay.trim()
+        if (cleanDisplay.isNotEmpty()) return cleanDisplay
+        return when (key.trim().lowercase(Locale.ROOT)) {
+            "hrp_direct" -> "HRP trực tiếp"
+            "hrp_ctv" -> "CTV"
+            "vendor" -> "Vendor"
+            "hrp" -> "HRP"
+            else -> "Chưa phân loại"
+        }
+    }
+
+    private fun reportingOverviewContractError(
+        message: String = "Phản hồi báo cáo tổng quát từ máy chủ không đúng hợp đồng."
+    ): BackendApiException = BackendApiException(
+        kind = BackendFailureKind.CONTRACT_INVALID,
+        statusCode = 200,
+        backendCode = "REPORTING_OVERVIEW_INVALID",
+        message = message
+    )
+
+    private data class OverviewStatusBalanceRow(
+        val openingCount: Int,
+        val newEpisodeInflowCount: Int,
+        val transitionInflowCount: Int,
+        val outflowCount: Int,
+        val netChange: Int,
+        val closingCount: Int
+    )
+
+    private fun requireOverviewInt(obj: JSONObject, key: String): Int {
+        if (!obj.has(key) || obj.isNull(key)) {
+            throw reportingOverviewContractError("Thiếu trường bắt buộc $key.")
+        }
+        return when (val raw = obj.opt(key)) {
+            is Number -> {
+                val d = raw.toDouble()
+                if (!d.isFinite() || d % 1.0 != 0.0) throw reportingOverviewContractError("Trường $key không hợp lệ.")
+                raw.toInt()
+            }
+            is String -> raw.trim().toIntOrNull()
+                ?: throw reportingOverviewContractError("Trường $key không hợp lệ.")
+            else -> throw reportingOverviewContractError("Trường $key không hợp lệ.")
+        }
+    }
+
+    private fun requireOverviewNonNegativeInt(obj: JSONObject, keys: List<String>): Int {
+        for (key in keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = requireOverviewInt(obj, key)
+                if (value < 0) throw reportingOverviewContractError("Trường $key không được âm.")
+                return value
+            }
+        }
+        throw reportingOverviewContractError("Thiếu trường bắt buộc ${keys.first()}.")
+    }
+
+    private fun optionalOverviewNonNegativeInt(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val value = requireOverviewInt(obj, key)
+        if (value < 0) throw reportingOverviewContractError("Trường $key không được âm.")
+        return value
+    }
+
+    private fun requireOverviewIsoDate(obj: JSONObject, key: String): String {
+        val value = obj.optNullableText(key)
+            ?: throw reportingOverviewContractError("Thiếu ngày bắt buộc $key.")
+        if (!ISO_DATE_ONLY_REGEX.matches(value)) {
+            throw reportingOverviewContractError("Ngày $key không hợp lệ.")
+        }
+        return value
+    }
+
+    private fun parseOverviewStatusBalanceRow(byStatusObj: JSONObject, statusKey: String): OverviewStatusBalanceRow {
+        val row = byStatusObj.optJSONObject(statusKey)
+            ?: throw reportingOverviewContractError("Thiếu period_balance.by_status.$statusKey.")
+        val opening = requireOverviewNonNegativeInt(row, listOf("opening_count"))
+        val newInflow = requireOverviewNonNegativeInt(row, listOf("new_episode_inflow_count"))
+        val transInflow = requireOverviewNonNegativeInt(row, listOf("transition_inflow_count"))
+        val outflow = requireOverviewNonNegativeInt(row, listOf("outflow_count"))
+        val netChange = requireOverviewInt(row, "net_change")
+        val closing = requireOverviewNonNegativeInt(row, listOf("closing_count"))
+        if (opening + newInflow + transInflow - outflow != closing) {
+            throw reportingOverviewContractError("Cân đối trạng thái $statusKey không khớp.")
+        }
+        return OverviewStatusBalanceRow(
+            openingCount = opening,
+            newEpisodeInflowCount = newInflow,
+            transitionInflowCount = transInflow,
+            outflowCount = outflow,
+            netChange = netChange,
+            closingCount = closing
+        )
+    }
+
+    private fun parseSingleOverviewBucket(
+        obj: JSONObject,
+        totalDenominator: Int,
+        isProvider: Boolean = false,
+        allowedKeys: Set<String>? = null
+    ): BiBucketItem? {
+        val key = obj.optString("key", "").trim().ifEmpty {
+            throw reportingOverviewContractError("Thiếu key trong breakdown.")
+        }
+        if (allowedKeys != null && key !in allowedKeys) {
+            throw reportingOverviewContractError("Khóa breakdown không hợp lệ: $key.")
+        }
+        val count = requireOverviewNonNegativeInt(obj, listOf("count"))
+        val rawDisplay = obj.optString("display", "").trim().ifEmpty { obj.optString("label", "").trim() }
+        if (rawDisplay.isEmpty()) {
+            throw reportingOverviewContractError("Thiếu display trong breakdown $key.")
+        }
+        if (obj.has("share_pct") && !obj.isNull("share_pct") && obj.opt("share_pct") !is Number) {
+            throw reportingOverviewContractError("Trường share_pct không hợp lệ trong $key.")
+        }
+        if (count <= 0) return null
+        val display = if (isProvider) {
+            canonicalOverviewProviderDisplay(key, rawDisplay)
+        } else {
+            rawDisplay
+        }
+        val explicitShare = obj.optNullableFloat1("share_pct") ?: obj.optNullableFloat1("sharePct")
+        val sharePct = explicitShare ?: if (totalDenominator > 0) {
+            ((count.toDouble() / totalDenominator.toDouble()) * 1000.0).roundToInt() / 10f
+        } else {
+            0f
+        }
+        return BiBucketItem(
+            key = key,
+            display = display,
+            count = count,
+            sharePct = sharePct
+        )
+    }
+
+    private fun parseOverviewBucketArray(
+        breakdownsObj: JSONObject,
+        arrayKey: String,
+        totalDenominator: Int,
+        isProvider: Boolean = false,
+        allowedKeys: Set<String>? = null
+    ): List<BiBucketItem> {
+        val arr = breakdownsObj.optJSONArray(arrayKey)
+            ?: throw reportingOverviewContractError("Thiếu mảng breakdowns.$arrayKey.")
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val itemObj = arr.optJSONObject(i)
+                    ?: throw reportingOverviewContractError("Phần tử breakdowns.$arrayKey[$i] không hợp lệ.")
+                parseSingleOverviewBucket(itemObj, totalDenominator, isProvider, allowedKeys)?.let { add(it) }
+            }
+        }
+    }
+
+    fun parseReportingOverviewResponse(json: JSONObject): ReportingOverviewResult {
+        val root = json.optJSONObject("data") ?: json.optJSONObject("overview") ?: json
+        val meta = root.optJSONObject("meta") ?: throw reportingOverviewContractError("Thiếu khối meta.")
+        val kpi = root.optJSONObject("kpi") ?: throw reportingOverviewContractError("Thiếu khối kpi.")
+        val periodBalanceObj = root.optJSONObject("period_balance")
+            ?: throw reportingOverviewContractError("Thiếu khối period_balance.")
+        val hiringPaceObj = root.optJSONObject("hiring_pace")
+            ?: throw reportingOverviewContractError("Thiếu khối hiring_pace.")
+        val breakdownsObj = root.optJSONObject("breakdowns")
+            ?: throw reportingOverviewContractError("Thiếu khối breakdowns.")
+
+        val asOfDate = requireOverviewIsoDate(meta, "as_of_date")
+        val metaFromDate = meta.optNullableText("from_date")?.also {
+            if (!ISO_DATE_ONLY_REGEX.matches(it)) throw reportingOverviewContractError("from_date không hợp lệ.")
+        }
+        val metaToDate = meta.optNullableText("to_date")?.also {
+            if (!ISO_DATE_ONLY_REGEX.matches(it)) throw reportingOverviewContractError("to_date không hợp lệ.")
+        }
+        val isPeriodFiltered = (meta.opt("is_period_filtered") as? Boolean)
+            ?: throw reportingOverviewContractError("Thiếu hoặc sai kiểu meta.is_period_filtered.")
+        val providerFilter = meta.optNullableText("provider")?.lowercase(Locale.ROOT)?.also {
+            if (it !in ALLOWED_REPORTING_OVERVIEW_PROVIDERS) {
+                throw reportingOverviewContractError("Nguồn tuyển meta.provider không hợp lệ.")
+            }
+        } ?: throw reportingOverviewContractError("Thiếu meta.provider.")
+        val audienceKind = meta.optNullableText("audience_kind")?.lowercase(Locale.ROOT)?.also {
+            if (it !in ALLOWED_REPORTING_OVERVIEW_AUDIENCES) {
+                throw reportingOverviewContractError("Phạm vi audience_kind không hợp lệ.")
+            }
+        } ?: throw reportingOverviewContractError("Thiếu meta.audience_kind.")
+
+        val grantedScopesArr = meta.optJSONArray("granted_scopes")
+            ?: throw reportingOverviewContractError("Thiếu mảng meta.granted_scopes.")
+        val grantedScopes = buildList {
+            for (i in 0 until grantedScopesArr.length()) {
+                val item = (grantedScopesArr.opt(i) as? String)?.trim()?.lowercase(Locale.ROOT)
+                    ?: throw reportingOverviewContractError("Phần tử meta.granted_scopes không hợp lệ.")
+                if (item !in ALLOWED_REPORTING_OVERVIEW_SCOPES) {
+                    throw reportingOverviewContractError("Phạm vi được cấp không hợp lệ: $item.")
+                }
+                if (item in this) {
+                    throw reportingOverviewContractError("Trùng lặp trong meta.granted_scopes: $item.")
+                }
+                add(item)
+            }
+        }
+        if (grantedScopes.isEmpty()) {
+            throw reportingOverviewContractError("meta.granted_scopes không được rỗng.")
+        }
+        val dedupeKey = if (meta.has("dedupe_key")) {
+            if (meta.isNull("dedupe_key")) throw reportingOverviewContractError("Khóa dedupe_key phải là entry_id.")
+            val rawDedupe = meta.optString("dedupe_key", "").trim()
+            if (rawDedupe != "entry_id") {
+                throw reportingOverviewContractError("Khóa dedupe_key phải là entry_id.")
+            }
+            rawDedupe
+        } else {
+            "entry_id"
+        }
+        val serverAuthoritative = meta.optBoolean("server_authoritative", true)
+        val scopeDescription = meta.optNullableText("scope_description") ?: when (audienceKind) {
+            "all" -> "Toàn hệ thống"
+            "team" -> "Nhóm & dự án phụ trách"
+            else -> "Cá nhân & dự án phụ trách"
+        }
+
+        val hiredInPeriodCount = requireOverviewNonNegativeInt(kpi, listOf("hired_in_period_count"))
+        val scopeCountsObj = kpi.optJSONObject("scope_counts")
+            ?: throw reportingOverviewContractError("Thiếu khối kpi.scope_counts.")
+        val scopeAll = optionalOverviewNonNegativeInt(scopeCountsObj, "all")
+        val scopeTeam = optionalOverviewNonNegativeInt(scopeCountsObj, "team")
+        val scopeManaged = optionalOverviewNonNegativeInt(scopeCountsObj, "managed")
+        val scopeRecruited = optionalOverviewNonNegativeInt(scopeCountsObj, "recruited")
+
+        val eligibleEpisodeTotal = requireOverviewNonNegativeInt(kpi, listOf("eligible_episode_total"))
+        val workingCount = requireOverviewNonNegativeInt(kpi, listOf("working_count"))
+        val waitingCount = requireOverviewNonNegativeInt(kpi, listOf("waiting_count"))
+        val leftCount = requireOverviewNonNegativeInt(kpi, listOf("left_count"))
+        val unknownCount = requireOverviewNonNegativeInt(kpi, listOf("unknown_count"))
+        val futureEpisodeCount = requireOverviewNonNegativeInt(kpi, listOf("future_episode_count"))
+        if (workingCount + waitingCount + leftCount + unknownCount != eligibleEpisodeTotal) {
+            throw reportingOverviewContractError("Tổng trạng thái KPI không khớp eligible_episode_total.")
+        }
+        val retention7dObj = kpi.optJSONObject("retention_7d")
+            ?: throw reportingOverviewContractError("Thiếu khối kpi.retention_7d.")
+        if (requireOverviewInt(retention7dObj, "checkpoint_days") != 7) {
+            throw reportingOverviewContractError("checkpoint_days của retention_7d phải bằng 7.")
+        }
+        val cohortEpisodeTotal = requireOverviewNonNegativeInt(retention7dObj, listOf("cohort_episode_total"))
+        val maturedCount = requireOverviewNonNegativeInt(retention7dObj, listOf("matured_count"))
+        val immatureCount = requireOverviewNonNegativeInt(retention7dObj, listOf("immature_count"))
+        val retainedCount = requireOverviewNonNegativeInt(retention7dObj, listOf("retained_count"))
+        val exitedCount = requireOverviewNonNegativeInt(retention7dObj, listOf("exited_count"))
+        if (maturedCount + immatureCount != cohortEpisodeTotal || retainedCount + exitedCount != maturedCount) {
+            throw reportingOverviewContractError("Số liệu retention_7d không khớp tổng cohort.")
+        }
+        val retention7dPct = retention7dObj.optNullablePercentAlreadyScaled("rate_pct")
+
+        val balanceApplicable = (periodBalanceObj.opt("applicable") as? Boolean)
+            ?: throw reportingOverviewContractError("Thiếu period_balance.applicable.")
+        if (balanceApplicable != isPeriodFiltered) {
+            throw reportingOverviewContractError("period_balance.applicable không khớp meta.is_period_filtered.")
+        }
+
+        val pbFromDate: String?
+        val pbToDate: String?
+        val periodNewEpisodes: Int?
+        val periodOnInflow: Int?
+        val periodOffInflow: Int?
+        val periodNetOnChange: Int?
+        val closingTotalProfiles: Int?
+        val closingWorkingCount: Int?
+        val closingWaitingCount: Int?
+        val closingLeftCount: Int?
+
+        if (!balanceApplicable) {
+            if (periodBalanceObj.optNullableText("reason") != "all_time" ||
+                periodBalanceObj.optNullableText("from_date") != null ||
+                periodBalanceObj.optNullableText("to_date") != null
+            ) {
+                throw reportingOverviewContractError("period_balance khi all_time không đúng hợp đồng.")
+            }
+            pbFromDate = null
+            pbToDate = null
+            periodNewEpisodes = null
+            periodOnInflow = null
+            periodOffInflow = null
+            periodNetOnChange = null
+            closingTotalProfiles = null
+            closingWorkingCount = null
+            closingWaitingCount = null
+            closingLeftCount = null
+        } else {
+            if (!periodBalanceObj.isNull("reason") && periodBalanceObj.optNullableText("reason") != null) {
+                throw reportingOverviewContractError("period_balance.reason phải là null khi có kỳ lọc.")
+            }
+            pbFromDate = requireOverviewIsoDate(periodBalanceObj, "from_date")
+            pbToDate = requireOverviewIsoDate(periodBalanceObj, "to_date")
+            requireOverviewIsoDate(periodBalanceObj, "opening_as_of_date")
+            requireOverviewIsoDate(periodBalanceObj, "closing_as_of_date")
+            requireOverviewNonNegativeInt(periodBalanceObj, listOf("opening_eligible_total"))
+            val newEpisodeTotal = requireOverviewNonNegativeInt(periodBalanceObj, listOf("new_episode_total"))
+            requireOverviewNonNegativeInt(periodBalanceObj, listOf("transition_inflow_total"))
+            requireOverviewNonNegativeInt(periodBalanceObj, listOf("transition_outflow_total"))
+            requireOverviewInt(periodBalanceObj, "net_eligible_change")
+            val closingEligibleTotal = requireOverviewNonNegativeInt(periodBalanceObj, listOf("closing_eligible_total"))
+            val byStatusObj = periodBalanceObj.optJSONObject("by_status")
+                ?: throw reportingOverviewContractError("Thiếu period_balance.by_status.")
+            val onRow = parseOverviewStatusBalanceRow(byStatusObj, "on")
+            val unconfirmedRow = parseOverviewStatusBalanceRow(byStatusObj, "unconfirmed")
+            val offRow = parseOverviewStatusBalanceRow(byStatusObj, "off")
+            parseOverviewStatusBalanceRow(byStatusObj, "unknown")
+
+            periodNewEpisodes = newEpisodeTotal
+            periodOnInflow = onRow.newEpisodeInflowCount + onRow.transitionInflowCount
+            periodOffInflow = offRow.newEpisodeInflowCount + offRow.transitionInflowCount
+            periodNetOnChange = onRow.netChange
+            closingTotalProfiles = closingEligibleTotal
+            closingWorkingCount = onRow.closingCount
+            closingWaitingCount = unconfirmedRow.closingCount
+            closingLeftCount = offRow.closingCount
+        }
+
+        val totalHired = requireOverviewNonNegativeInt(hiringPaceObj, listOf("total_hired"))
+        if (totalHired != hiredInPeriodCount) {
+            throw reportingOverviewContractError("hiring_pace.total_hired không khớp kpi.hired_in_period_count.")
+        }
+        optionalOverviewNonNegativeInt(hiringPaceObj, "period_days")
+        val activeDaysCount = requireOverviewNonNegativeInt(hiringPaceObj, listOf("active_days_count"))
+        val avgDailyCount = hiringPaceObj.optNullableFloat1("avg_daily_count")
+        val peakDailyCount = requireOverviewNonNegativeInt(hiringPaceObj, listOf("peak_daily_count"))
+        val peakDate = hiringPaceObj.optNullableText("peak_date")?.also {
+            if (!ISO_DATE_ONLY_REGEX.matches(it)) throw reportingOverviewContractError("hiring_pace.peak_date không hợp lệ.")
+        }
+        val dailySeriesArr = hiringPaceObj.optJSONArray("daily_series")
+            ?: throw reportingOverviewContractError("Thiếu mảng hiring_pace.daily_series.")
+        for (i in 0 until dailySeriesArr.length()) {
+            val point = dailySeriesArr.optJSONObject(i)
+                ?: throw reportingOverviewContractError("Phần tử daily_series[$i] không hợp lệ.")
+            requireOverviewIsoDate(point, "date")
+            requireOverviewNonNegativeInt(point, listOf("count"))
+        }
+
+        val breakdownDenominator = hiredInPeriodCount.takeIf { it > 0 } ?: eligibleEpisodeTotal
+        val byChannel = parseOverviewBucketArray(
+            breakdownsObj = breakdownsObj,
+            arrayKey = "by_channel",
+            totalDenominator = breakdownDenominator,
+            isProvider = true,
+            allowedKeys = ALLOWED_REPORTING_OVERVIEW_CHANNELS
+        )
+        val byProject = parseOverviewBucketArray(breakdownsObj, "by_project", breakdownDenominator)
+        val byTeam = parseOverviewBucketArray(breakdownsObj, "by_team", breakdownDenominator)
+        val byRecruiter = parseOverviewBucketArray(breakdownsObj, "by_recruiter", breakdownDenominator)
+        val byEmployment = parseOverviewBucketArray(breakdownsObj, "by_employment", breakdownDenominator)
+        val leadingProject = byProject.firstOrNull { it.key != "unknown" } ?: byProject.firstOrNull()
+
+        val (secondaryBuckets, secondaryTitle) = if (audienceKind == "all") {
+            byTeam to "Cơ cấu theo nhóm tuyển dụng"
+        } else {
+            byEmployment to "Cơ cấu theo loại hình lao động"
+        }
+
+        val snapshot = GeneralOverviewSnapshot(
+            asOfDate = asOfDate,
+            scopeDescription = scopeDescription,
+            totalProfiles = eligibleEpisodeTotal,
+            workingCount = workingCount,
+            waitingCount = waitingCount,
+            leftCount = leftCount,
+            audienceKind = audienceKind,
+            isPeriodFiltered = isPeriodFiltered,
+            workingRatePct = kpi.optNullablePercentAlreadyScaled("working_rate_pct"),
+            placementRatePct = null,
+            retention7dPct = retention7dPct,
+            retention30dPct = null,
+            closingTotalProfiles = closingTotalProfiles,
+            closingWorkingCount = closingWorkingCount,
+            closingWaitingCount = closingWaitingCount,
+            closingLeftCount = closingLeftCount,
+            projectCount = byProject.count { it.key != "unknown" },
+            recruiterCount = byRecruiter.count { it.key != "unknown" },
+            managedTotal = scopeManaged,
+            recruitedTotal = scopeRecruited,
+            teamTotal = scopeTeam,
+            activeHiringDays = activeDaysCount,
+            avgPerActiveDay = avgDailyCount,
+            peakDailyCount = peakDailyCount,
+            peakDateIso = peakDate,
+            leadingProject = leadingProject,
+            byRecruiter = byRecruiter.take(10),
+            byProject = byProject.take(10),
+            bySecondaryGroup = secondaryBuckets.take(10),
+            secondaryGroupTitle = secondaryTitle,
+            byProvider = byChannel.take(6),
+            periodFromDate = pbFromDate ?: metaFromDate,
+            periodToDate = pbToDate ?: metaToDate,
+            periodNewEpisodes = periodNewEpisodes,
+            periodOnInflow = periodOnInflow,
+            periodOffInflow = periodOffInflow,
+            periodNetOnChange = periodNetOnChange
+        )
+        return ReportingOverviewResult(
+            snapshot = snapshot,
+            teamBuckets = byTeam,
+            grantedScopes = grantedScopes,
+            allowedScopes = grantedScopes,
+            providerFilter = providerFilter,
+            eligibleEpisodeTotal = eligibleEpisodeTotal,
+            hiredInPeriodCount = hiredInPeriodCount,
+            unknownCount = unknownCount,
+            futureEpisodeCount = futureEpisodeCount,
+            scopeCountAll = scopeAll,
+            totalHired = totalHired,
+            dedupeKey = dedupeKey,
+            serverAuthoritative = serverAuthoritative
+        )
     }
 }
 
@@ -1457,33 +1873,39 @@ class WorkReportsAndReportingService(
     // F1. Reporting Reads: Workforce Deep + Team Report + Team Drill-Down
     // =========================================================================
 
-    suspend fun fetchAdminTeamCodeMap(probeAdminCatalog: Boolean = true): Map<String, String> = withContext(Dispatchers.IO) {
-        val result = linkedMapOf(
-            "__system_vendor__" to "__system_vendor__",
-            "display:vendor" to "__system_vendor__",
-            "hungyen" to "hungyen",
-            "display:chi nh?nh h?ng y?n" to "hungyen",
-            "marketing" to "marketing",
-            "display:marketing hrp" to "marketing",
-            "team1" to "TEAM1",
-            "display:team 1" to "TEAM1",
-            "team2" to "TEAM2",
-            "display:team 2" to "TEAM2",
-            "team3" to "TEAM3",
-            "display:team 3" to "TEAM3",
-            "team4" to "TEAM4",
-            "display:team 4" to "TEAM4",
-            "team5" to "TEAM5",
-            "display:team 5" to "TEAM5",
-            "team6" to "TEAM6",
-            "display:team 6" to "TEAM6",
-            "team7" to "TEAM7",
-            "display:team 7" to "TEAM7"
-        )
+    fun defaultAdminTeamCodeMap(): Map<String, String> = linkedMapOf(
+        "__system_vendor__" to "__system_vendor__",
+        "display:vendor" to "__system_vendor__",
+        "hungyen" to "hungyen",
+        "display:chi nh?nh h?ng y?n" to "hungyen",
+        "marketing" to "marketing",
+        "display:marketing hrp" to "marketing",
+        "team1" to "TEAM1",
+        "display:team 1" to "TEAM1",
+        "team2" to "TEAM2",
+        "display:team 2" to "TEAM2",
+        "team3" to "TEAM3",
+        "display:team 3" to "TEAM3",
+        "team4" to "TEAM4",
+        "display:team 4" to "TEAM4",
+        "team5" to "TEAM5",
+        "display:team 5" to "TEAM5",
+        "team6" to "TEAM6",
+        "display:team 6" to "TEAM6",
+        "team7" to "TEAM7",
+        "display:team 7" to "TEAM7"
+    )
+
+    suspend fun fetchAdminTeamCodeMap(
+        probeAdminCatalog: Boolean = true,
+        onHttpRequest: (() -> Unit)? = null
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val result = LinkedHashMap(defaultAdminTeamCodeMap())
         if (!probeAdminCatalog) return@withContext result
         try {
             var page = 1
             while (page <= 5) {
+                onHttpRequest?.invoke()
                 val json = httpClient.getJson(
                     pathWithQuery = "/api/admin/catalog/teams?include_inactive=true&page=$page&page_size=100",
                     requireOkTrue = true
@@ -1515,6 +1937,64 @@ class WorkReportsAndReportingService(
             // Actors without catalog_master_manage fall back to deterministic casing candidates
         }
         result
+    }
+
+    suspend fun fetchReportingOverview(
+        fromDate: String? = null,
+        toDate: String? = null,
+        provider: String? = null
+    ): ReportingOverviewFetchOutcome = withContext(Dispatchers.IO) {
+        val cleanFrom = fromDate?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTo = toDate?.trim()?.takeIf { it.isNotEmpty() }
+        if ((cleanFrom == null) != (cleanTo == null)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "INVALID_FILTER",
+                message = "Bộ lọc ngày phải truyền đủ cả từ ngày và đến ngày."
+            )
+        }
+        if (cleanFrom != null && cleanTo != null) {
+            if (!WorkReportsContract.ISO_DATE_ONLY_REGEX.matches(cleanFrom) ||
+                !WorkReportsContract.ISO_DATE_ONLY_REGEX.matches(cleanTo) ||
+                cleanFrom > cleanTo
+            ) {
+                throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "INVALID_FILTER",
+                    message = "Khoảng ngày lọc báo cáo tổng quát không hợp lệ."
+                )
+            }
+        }
+        val params = mutableListOf<String>()
+        cleanFrom?.let { params.add("from=${encodeParam(it)}") }
+        cleanTo?.let { params.add("to=${encodeParam(it)}") }
+        provider?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let { cleanProvider ->
+            if (cleanProvider !in WorkReportsContract.ALLOWED_REPORTING_OVERVIEW_PROVIDERS) {
+                throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "INVALID_FILTER",
+                    message = "Bộ lọc nguồn tuyển dụng không hợp lệ: $cleanProvider"
+                )
+            }
+            params.add("provider=${encodeParam(cleanProvider)}")
+        }
+        val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        try {
+            val json = httpClient.getJson(
+                pathWithQuery = "/api/reporting/overview$query",
+                requireOkTrue = true
+            )
+            ReportingOverviewFetchOutcome.Ready(WorkReportsContract.parseReportingOverviewResponse(json))
+        } catch (e: BackendApiException) {
+            if (e.kind == BackendFailureKind.NOT_FOUND) {
+                ReportingOverviewFetchOutcome.NotAvailable
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun fetchWorkforceDeep(
@@ -1704,7 +2184,8 @@ class WorkReportsAndReportingService(
         toDate: String? = null,
         limit: Int = 25,
         knownTeamCodeMap: Map<String, String> = emptyMap(),
-        knownBucketHint: BiBucketItem? = null
+        knownBucketHint: BiBucketItem? = null,
+        onHttpRequest: (() -> Unit)? = null
     ): TeamReportSnapshot = withContext(Dispatchers.IO) {
         val trimmedRaw = bucketKeyOrTeamCode.trim()
         if (trimmedRaw.isEmpty()) {
@@ -1744,7 +2225,8 @@ class WorkReportsAndReportingService(
                         bucketKeyOrTeamCode = candidate,
                         fromDate = fromDate,
                         toDate = toDate,
-                        limit = limit
+                        limit = limit,
+                        onHttpRequest = onHttpRequest
                     )
                 )
             } catch (e: BackendApiException) {
@@ -1759,7 +2241,7 @@ class WorkReportsAndReportingService(
         // Fallback 1: if catalog map was not preloaded, probe admin team catalog once
         var effectiveMap = knownTeamCodeMap
         if (effectiveMap.isEmpty()) {
-            effectiveMap = fetchAdminTeamCodeMap()
+            effectiveMap = fetchAdminTeamCodeMap(onHttpRequest = onHttpRequest)
             val catalogCode = resolveFromCatalog(effectiveMap)
             if (!catalogCode.isNullOrBlank() && triedCodes.add(catalogCode)) {
                 try {
@@ -1768,7 +2250,8 @@ class WorkReportsAndReportingService(
                             bucketKeyOrTeamCode = catalogCode,
                             fromDate = fromDate,
                             toDate = toDate,
-                            limit = limit
+                            limit = limit,
+                            onHttpRequest = onHttpRequest
                         )
                     )
                 } catch (e: BackendApiException) {
@@ -1803,7 +2286,8 @@ class WorkReportsAndReportingService(
                         bucketKeyOrTeamCode = probeCandidate,
                         fromDate = null,
                         toDate = null,
-                        limit = 1
+                        limit = 1,
+                        onHttpRequest = onHttpRequest
                     )
                 } catch (_: BackendApiException) {
                     null
@@ -1837,7 +2321,8 @@ class WorkReportsAndReportingService(
         bucketKeyOrTeamCode: String,
         fromDate: String?,
         toDate: String?,
-        limit: Int
+        limit: Int,
+        onHttpRequest: (() -> Unit)? = null
     ): TeamReportSnapshot {
         val bucketKey = WorkReportsContract.encodeTeamBucketKey(bucketKeyOrTeamCode)
         val params = mutableListOf(
@@ -1848,6 +2333,7 @@ class WorkReportsAndReportingService(
         if (!toDate.isNullOrBlank()) params.add("to=${encodeParam(toDate.trim())}")
 
         // Note: GET /api/reporting/team-report returns { report, workforce, bucket, detail } without `ok: true`
+        onHttpRequest?.invoke()
         val json = httpClient.getJson(
             pathWithQuery = "/api/reporting/team-report?${params.joinToString("&")}",
             requireOkTrue = false
@@ -1959,7 +2445,8 @@ class WorkReportsAndReportingService(
         teamBuckets: List<BiBucketItem>,
         knownTeamCodeMap: Map<String, String> = emptyMap(),
         fromDate: String?,
-        toDate: String?
+        toDate: String?,
+        onHttpRequest: (() -> Unit)? = null
     ): PeriodAllScopeRecruitmentSummary? = withContext(Dispatchers.IO) {
         if (fromDate.isNullOrBlank() && toDate.isNullOrBlank()) return@withContext null
 
@@ -1984,7 +2471,8 @@ class WorkReportsAndReportingService(
                             hint = hint,
                             knownTeamCodeMap = knownTeamCodeMap,
                             fromDate = fromDate,
-                            toDate = toDate
+                            toDate = toDate,
+                            onHttpRequest = onHttpRequest
                         )
                     }
                 }
@@ -2066,7 +2554,8 @@ class WorkReportsAndReportingService(
         hint: BiBucketItem,
         knownTeamCodeMap: Map<String, String>,
         fromDate: String?,
-        toDate: String?
+        toDate: String?,
+        onHttpRequest: (() -> Unit)? = null
     ): RawBucketPeriodReport? {
         val decodedCode = WorkReportsContract.decodeTeamBucketCode(hint.key).trim()
         if (decodedCode.isEmpty()) return null
@@ -2089,6 +2578,7 @@ class WorkReportsAndReportingService(
                 if (!fromDate.isNullOrBlank()) params.add("from=${encodeParam(fromDate.trim())}")
                 if (!toDate.isNullOrBlank()) params.add("to=${encodeParam(toDate.trim())}")
 
+                onHttpRequest?.invoke()
                 val json = httpClient.getJson(
                     pathWithQuery = "/api/reporting/team-report?${params.joinToString("&")}",
                     requireOkTrue = false,
@@ -2407,3 +2897,15 @@ private fun JSONObject.optNullablePercentAlreadyScaled(key: String): Float? {
     if (d.isNaN() || d.isInfinite()) return null
     return ((d * 100.0).roundToInt()) / 100f
 }
+
+private fun JSONObject.optNullableInt(key: String): Int? {
+    if (!has(key) || isNull(key)) return null
+    return when (val raw = opt(key)) {
+        is Number -> raw.toInt()
+        is String -> raw.trim().toIntOrNull()
+        else -> null
+    }
+}
+
+private fun JSONObject.optNullableNonNegativeInt(key: String): Int? =
+    optNullableInt(key)?.takeIf { it >= 0 }
