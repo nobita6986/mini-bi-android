@@ -50,6 +50,13 @@ import com.example.data.LeaveRequestProjection
 import com.example.data.MiniBiRepository
 import com.example.data.NewWorkerEntryDraft
 import com.example.data.OwnSubmissionItem
+import com.example.data.PartnerFinanceAvailableProject
+import com.example.data.PartnerFinanceContract
+import com.example.data.PartnerFinanceError
+import com.example.data.PartnerFinanceErrorKind
+import com.example.data.PartnerFinanceMonthlyReport
+import com.example.data.PartnerFinanceOverview
+import com.example.data.PartnerFinanceTransactionsPage
 import com.example.data.PartnerPortalContract
 import com.example.data.PartnerProfile
 import com.example.data.PartnerRecruitmentSummary
@@ -92,6 +99,7 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -653,12 +661,49 @@ class MiniBiViewModel internal constructor(
     private val _partnerWorkersError = MutableStateFlow<String?>(null)
     val partnerWorkersError: StateFlow<String?> = _partnerWorkersError.asStateFlow()
 
+    // Partner Vendor Finance States (in-memory only; never persisted to Room/DataStore/file or logged)
+    private val _partnerFinanceOverview = MutableStateFlow<PartnerFinanceOverview?>(null)
+    val partnerFinanceOverview: StateFlow<PartnerFinanceOverview?> = _partnerFinanceOverview.asStateFlow()
+
+    private val _partnerFinanceOverviewLoading = MutableStateFlow(false)
+    val partnerFinanceOverviewLoading: StateFlow<Boolean> = _partnerFinanceOverviewLoading.asStateFlow()
+
+    private val _partnerFinanceOverviewError = MutableStateFlow<PartnerFinanceError?>(null)
+    val partnerFinanceOverviewError: StateFlow<PartnerFinanceError?> = _partnerFinanceOverviewError.asStateFlow()
+
+    private val _partnerFinanceAvailableProjects = MutableStateFlow<List<PartnerFinanceAvailableProject>>(emptyList())
+    val partnerFinanceAvailableProjects: StateFlow<List<PartnerFinanceAvailableProject>> = _partnerFinanceAvailableProjects.asStateFlow()
+
+    private val _partnerFinanceTransactions = MutableStateFlow<PartnerFinanceTransactionsPage?>(null)
+    val partnerFinanceTransactions: StateFlow<PartnerFinanceTransactionsPage?> = _partnerFinanceTransactions.asStateFlow()
+
+    private val _partnerFinanceTransactionsLoading = MutableStateFlow(false)
+    val partnerFinanceTransactionsLoading: StateFlow<Boolean> = _partnerFinanceTransactionsLoading.asStateFlow()
+
+    private val _partnerFinanceTransactionsError = MutableStateFlow<PartnerFinanceError?>(null)
+    val partnerFinanceTransactionsError: StateFlow<PartnerFinanceError?> = _partnerFinanceTransactionsError.asStateFlow()
+
+    private val _partnerFinanceMonthly = MutableStateFlow<PartnerFinanceMonthlyReport?>(null)
+    val partnerFinanceMonthly: StateFlow<PartnerFinanceMonthlyReport?> = _partnerFinanceMonthly.asStateFlow()
+
+    private val _partnerFinanceMonthlyLoading = MutableStateFlow(false)
+    val partnerFinanceMonthlyLoading: StateFlow<Boolean> = _partnerFinanceMonthlyLoading.asStateFlow()
+
+    private val _partnerFinanceMonthlyError = MutableStateFlow<PartnerFinanceError?>(null)
+    val partnerFinanceMonthlyError: StateFlow<PartnerFinanceError?> = _partnerFinanceMonthlyError.asStateFlow()
+
     private var partnerProfileJob: Job? = null
     private var partnerProfileToken: Long = 0L
     private var partnerRecruitmentJob: Job? = null
     private var partnerRecruitmentToken: Long = 0L
     private var partnerWorkersJob: Job? = null
     private var partnerWorkersToken: Long = 0L
+    private var partnerFinanceOverviewJob: Job? = null
+    private var partnerFinanceOverviewToken: Long = 0L
+    private var partnerFinanceTransactionsJob: Job? = null
+    private var partnerFinanceTransactionsToken: Long = 0L
+    private var partnerFinanceMonthlyJob: Job? = null
+    private var partnerFinanceMonthlyToken: Long = 0L
 
     private fun AppActor.isVendorPartner(): Boolean =
         isVendor || partnerAccount?.partnerKind?.trim().equals("VENDOR", ignoreCase = true)
@@ -924,6 +969,7 @@ class MiniBiViewModel internal constructor(
             ++sessionGeneration
             cancelAllInFlightSessionJobs()
             clearDashboardInMemoryCaches()
+            resetPartnerPortalState()
         }
         lastBoundActorId = cleanId
         if (currentActor.value?.appUserId?.equals(cleanId, ignoreCase = true) == true) {
@@ -962,6 +1008,18 @@ class MiniBiViewModel internal constructor(
         inFlightSessionJobs.clear()
         jobs.forEach { it.cancel() }
         lastWorkerFetchSignature = null
+        ++partnerFinanceOverviewToken
+        partnerFinanceOverviewJob?.cancel()
+        partnerFinanceOverviewJob = null
+        _partnerFinanceOverviewLoading.value = false
+        ++partnerFinanceTransactionsToken
+        partnerFinanceTransactionsJob?.cancel()
+        partnerFinanceTransactionsJob = null
+        _partnerFinanceTransactionsLoading.value = false
+        ++partnerFinanceMonthlyToken
+        partnerFinanceMonthlyJob?.cancel()
+        partnerFinanceMonthlyJob = null
+        _partnerFinanceMonthlyLoading.value = false
     }
 
     private fun launchDeduplicatedSessionJob(
@@ -1157,6 +1215,9 @@ class MiniBiViewModel internal constructor(
                         )
                     }
                 } else {
+                    if (currentActor.value == null) {
+                        resetPartnerPortalState()
+                    }
                     _sessionBootstrapping.value = false
                 }
             } catch (e: Exception) {
@@ -1253,6 +1314,7 @@ class MiniBiViewModel internal constructor(
             repository.setServerUrl(url)
                 .onSuccess {
                     clearDashboardInMemoryCaches()
+                    resetPartnerPortalState()
                     _generalOverview.value = null
                     _generalOverviewError.value = null
                     _workforceDeep.value = null
@@ -1698,6 +1760,15 @@ class MiniBiViewModel internal constructor(
         ++partnerWorkersToken
         partnerWorkersJob?.cancel()
         partnerWorkersJob = null
+        ++partnerFinanceOverviewToken
+        partnerFinanceOverviewJob?.cancel()
+        partnerFinanceOverviewJob = null
+        ++partnerFinanceTransactionsToken
+        partnerFinanceTransactionsJob?.cancel()
+        partnerFinanceTransactionsJob = null
+        ++partnerFinanceMonthlyToken
+        partnerFinanceMonthlyJob?.cancel()
+        partnerFinanceMonthlyJob = null
         _partnerProfile.value = null
         _partnerProfileLoading.value = false
         _partnerProfileSaving.value = false
@@ -1712,6 +1783,16 @@ class MiniBiViewModel internal constructor(
         _partnerWorkersPage.value = null
         _partnerWorkersLoading.value = false
         _partnerWorkersError.value = null
+        _partnerFinanceOverview.value = null
+        _partnerFinanceOverviewLoading.value = false
+        _partnerFinanceOverviewError.value = null
+        _partnerFinanceAvailableProjects.value = emptyList()
+        _partnerFinanceTransactions.value = null
+        _partnerFinanceTransactionsLoading.value = false
+        _partnerFinanceTransactionsError.value = null
+        _partnerFinanceMonthly.value = null
+        _partnerFinanceMonthlyLoading.value = false
+        _partnerFinanceMonthlyError.value = null
     }
 
     fun clearPartnerProfileMessages() {
@@ -1904,6 +1985,164 @@ class MiniBiViewModel internal constructor(
             } finally {
                 if (token == partnerWorkersToken) {
                     _partnerWorkersLoading.value = false
+                }
+            }
+        }
+    }
+
+    private suspend fun handlePartnerFinanceUnauthorized(guard: MutationSessionGuard) {
+        if (sessionGeneration != guard.generation) return
+        val needsRepoSessionClear = currentActor.value != null && !_loginBusy.value
+        resetSessionScopedViewModelState()
+        if (needsRepoSessionClear) {
+            withContext(NonCancellable) {
+                runCatching { repository.clearLocalSessionAndCache() }
+            }
+        }
+    }
+
+    fun loadPartnerFinanceOverview(
+        projectId: String? = null,
+        contractType: String = "all"
+    ) {
+        val actor = currentActor.value?.takeIf { it.isVendorPartner() } ?: return
+        val guard = captureMutationSessionGuard()
+        val reqToken = ++partnerFinanceOverviewToken
+        partnerFinanceOverviewJob?.cancel()
+        _partnerFinanceOverviewLoading.value = true
+        _partnerFinanceOverviewError.value = null
+        partnerFinanceOverviewJob = viewModelScope.launch {
+            try {
+                if (!actor.isVendorPartner()) return@launch
+                val overview = repository.partnerPortalService.fetchFinanceOverview(
+                    projectId = projectId,
+                    contractType = contractType
+                )
+                if (!isMutationSessionStillValid(guard) || partnerFinanceOverviewToken != reqToken) return@launch
+                _partnerFinanceOverview.value = overview
+                _partnerFinanceAvailableProjects.value = overview.availableProjects
+                _partnerFinanceOverviewError.value = null
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                val mapped = PartnerFinanceContract.mapError(e)
+                if (mapped.kind == PartnerFinanceErrorKind.UNAUTHENTICATED) {
+                    if (partnerFinanceOverviewToken == reqToken && sessionGeneration == guard.generation) {
+                        handlePartnerFinanceUnauthorized(guard)
+                    }
+                    return@launch
+                }
+                if (!isMutationSessionStillValid(guard) || partnerFinanceOverviewToken != reqToken) return@launch
+                if (
+                    mapped.kind == PartnerFinanceErrorKind.FORBIDDEN ||
+                    mapped.kind == PartnerFinanceErrorKind.NOT_FOUND
+                ) {
+                    _partnerFinanceOverview.value = null
+                    _partnerFinanceAvailableProjects.value = emptyList()
+                }
+                _partnerFinanceOverviewError.value = mapped
+            } finally {
+                if (isMutationSessionStillValid(guard) && partnerFinanceOverviewToken == reqToken) {
+                    _partnerFinanceOverviewLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadPartnerFinanceTransactions(
+        projectId: String? = null,
+        contractType: String = "all",
+        month: String? = null,
+        category: String = "all",
+        page: Int = 1,
+        pageSize: Int = PartnerFinanceContract.DEFAULT_PAGE_SIZE
+    ) {
+        val actor = currentActor.value?.takeIf { it.isVendorPartner() } ?: return
+        val guard = captureMutationSessionGuard()
+        val reqToken = ++partnerFinanceTransactionsToken
+        partnerFinanceTransactionsJob?.cancel()
+        _partnerFinanceTransactionsLoading.value = true
+        _partnerFinanceTransactionsError.value = null
+        partnerFinanceTransactionsJob = viewModelScope.launch {
+            try {
+                if (!actor.isVendorPartner()) return@launch
+                val pageResult = repository.partnerPortalService.fetchFinanceTransactions(
+                    projectId = projectId,
+                    contractType = contractType,
+                    month = month,
+                    category = category,
+                    page = page,
+                    pageSize = pageSize
+                )
+                if (!isMutationSessionStillValid(guard) || partnerFinanceTransactionsToken != reqToken) return@launch
+                _partnerFinanceTransactions.value = pageResult
+                _partnerFinanceTransactionsError.value = null
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                val mapped = PartnerFinanceContract.mapError(e)
+                if (mapped.kind == PartnerFinanceErrorKind.UNAUTHENTICATED) {
+                    if (partnerFinanceTransactionsToken == reqToken && sessionGeneration == guard.generation) {
+                        handlePartnerFinanceUnauthorized(guard)
+                    }
+                    return@launch
+                }
+                if (!isMutationSessionStillValid(guard) || partnerFinanceTransactionsToken != reqToken) return@launch
+                if (
+                    mapped.kind == PartnerFinanceErrorKind.FORBIDDEN ||
+                    mapped.kind == PartnerFinanceErrorKind.NOT_FOUND
+                ) {
+                    _partnerFinanceTransactions.value = null
+                }
+                _partnerFinanceTransactionsError.value = mapped
+            } finally {
+                if (isMutationSessionStillValid(guard) && partnerFinanceTransactionsToken == reqToken) {
+                    _partnerFinanceTransactionsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadPartnerFinanceMonthly(
+        month: String? = null,
+        projectId: String? = null,
+        contractType: String = "all"
+    ) {
+        val actor = currentActor.value?.takeIf { it.isVendorPartner() } ?: return
+        val guard = captureMutationSessionGuard()
+        val reqToken = ++partnerFinanceMonthlyToken
+        partnerFinanceMonthlyJob?.cancel()
+        _partnerFinanceMonthlyLoading.value = true
+        _partnerFinanceMonthlyError.value = null
+        partnerFinanceMonthlyJob = viewModelScope.launch {
+            try {
+                if (!actor.isVendorPartner()) return@launch
+                val report = repository.partnerPortalService.fetchFinanceMonthlyReport(
+                    month = month,
+                    projectId = projectId,
+                    contractType = contractType
+                )
+                if (!isMutationSessionStillValid(guard) || partnerFinanceMonthlyToken != reqToken) return@launch
+                _partnerFinanceMonthly.value = report
+                _partnerFinanceMonthlyError.value = null
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                val mapped = PartnerFinanceContract.mapError(e)
+                if (mapped.kind == PartnerFinanceErrorKind.UNAUTHENTICATED) {
+                    if (partnerFinanceMonthlyToken == reqToken && sessionGeneration == guard.generation) {
+                        handlePartnerFinanceUnauthorized(guard)
+                    }
+                    return@launch
+                }
+                if (!isMutationSessionStillValid(guard) || partnerFinanceMonthlyToken != reqToken) return@launch
+                if (
+                    mapped.kind == PartnerFinanceErrorKind.FORBIDDEN ||
+                    mapped.kind == PartnerFinanceErrorKind.NOT_FOUND
+                ) {
+                    _partnerFinanceMonthly.value = null
+                }
+                _partnerFinanceMonthlyError.value = mapped
+            } finally {
+                if (isMutationSessionStillValid(guard) && partnerFinanceMonthlyToken == reqToken) {
+                    _partnerFinanceMonthlyLoading.value = false
                 }
             }
         }

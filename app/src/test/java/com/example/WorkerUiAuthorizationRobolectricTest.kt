@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -47,6 +48,8 @@ import com.example.data.DirectEntryContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.PartnerAccount
+import com.example.data.PartnerFinanceContract
+import com.example.data.PartnerFinanceErrorKind
 import com.example.data.PartnerFooterTab
 import com.example.data.PublicJobsPortalService
 import com.example.data.SavedLoginAccount
@@ -63,6 +66,7 @@ import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.DynamicWorkReportFormCard
 import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.PartnerFinanceScreen
 import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.ProfileAndPhotoSyncStatusCards
 import com.example.ui.screens.PublicJobsPortalContent
@@ -10447,6 +10451,32 @@ class WorkerUiAuthorizationRobolectricTest {
                               }
                             }
                         """.trimIndent()
+                        path.startsWith("/api/partner/finance") -> """
+                            {
+                              "ok": true,
+                              "overview": {
+                                "authorization_date": "2026-11-30",
+                                "vendor": {
+                                  "vendor_id": "$vendorId",
+                                  "display_name": "VD DHR"
+                                },
+                                "filters": {
+                                  "project_id": null,
+                                  "contract_type": "all"
+                                },
+                                "summary": {
+                                  "payable_minor": "1500000",
+                                  "sub_ledger_advance_minor": "0",
+                                  "shared_advance_balance_minor": "0",
+                                  "shared_advance_movement_count": 0,
+                                  "sub_ledger_count": 0,
+                                  "has_any_ledger": false
+                                },
+                                "sub_ledgers": [],
+                                "available_projects": []
+                              }
+                            }
+                        """.trimIndent()
                         path.startsWith("/api/partner/profile") -> """
                             {
                               "ok": true,
@@ -10522,11 +10552,17 @@ class WorkerUiAuthorizationRobolectricTest {
 
         // Switch to Tài chính (FINANCE)
         composeTestRule.onNodeWithTag("partner_bottom_nav_finance").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceOverview.value != null && !vm.partnerFinanceOverviewLoading.value
+        }
         composeTestRule.waitForIdle()
         assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
-        composeTestRule.onNodeWithTag("partner_finance_placeholder").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tài chính & Công nợ").assertIsDisplayed()
-        composeTestRule.onNode(hasText("Tính năng theo dõi công nợ", substring = true)).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sổ công nợ").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_label_finance", useUnmergedTree = true)
+            .assertTextEquals("Tài chính")
+            .assertIsDisplayed()
 
         // Switch to Tin tuyển dụng (PUBLIC_JOBS)
         composeTestRule.onNodeWithTag("partner_bottom_nav_public_jobs").performClick()
@@ -10586,6 +10622,7 @@ class WorkerUiAuthorizationRobolectricTest {
         assertTrue(recordedPaths.any { it.startsWith("/api/auth/login") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/recruitment/summary") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/workers") })
+        assertTrue(recordedPaths.any { it.startsWith("/api/partner/finance") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/profile") })
         val forbiddenInternalPrefixes = listOf(
             "/api/bulletins",
@@ -10677,7 +10714,8 @@ class WorkerUiAuthorizationRobolectricTest {
             "/api/attendance",
             "/api/work-reports",
             "/api/partner/recruitment",
-            "/api/partner/workers"
+            "/api/partner/workers",
+            "/api/partner/finance"
         )
         assertTrue(
             "CTV flow must never call internal or vendor-only endpoints, got=$recordedPaths",
@@ -10752,7 +10790,8 @@ class WorkerUiAuthorizationRobolectricTest {
         // Selecting a drawer destination switches tab and closes drawer
         composeTestRule.onNodeWithTag("partner_drawer_item_finance").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("partner_finance_placeholder").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sổ công nợ").assertIsDisplayed()
 
         // Re-open drawer and invoke logout
         composeTestRule.onNodeWithTag("partner_open_drawer_menu_button").performClick()
@@ -11143,7 +11182,8 @@ class WorkerUiAuthorizationRobolectricTest {
             "/api/attendance",
             "/api/work-reports",
             "/api/partner/recruitment",
-            "/api/partner/workers"
+            "/api/partner/workers",
+            "/api/partner/finance"
         )
         assertTrue(
             "CTV flow must never call internal or vendor-only endpoints, got=$partnerRecordedPaths",
@@ -11928,5 +11968,589 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
         composeTestRule.onNodeWithTag("login_identifier_input")
             .assertTextContains("nv.hrp@hrpartner.vn")
+    }
+
+    @Test
+    fun partnerFinanceScreen_lazyLoadsThreeSubTabsSeparateKpisInactiveProjectReversalFilterResetAndLegacyMonthly() {
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        val vendorId = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        val expectedMonth = PartnerFinanceContract.currentVietnamYearMonth()
+
+        val vm = createPartnerTestHarness(
+            prefix = "partner_finance_flow",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    recordedPaths.add(path)
+                    val body = when {
+                        path.startsWith("/api/auth/login") -> """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$vendorId",
+                                "display_name": "VD DHR",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "VENDOR",
+                                  "partner_code": "dhr.vd",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                        path.startsWith("/api/partner/finance/transactions") -> {
+                            val reqUrl = request.requestUrl!!
+                            val pageParam = reqUrl.queryParameter("page")?.toIntOrNull() ?: 1
+                            val contractParam = reqUrl.queryParameter("contract_type") ?: "all"
+                            """
+                                {
+                                  "ok": true,
+                                  "transactions": {
+                                    "filters": {
+                                      "project_id": null,
+                                      "contract_type": "$contractParam",
+                                      "month": null,
+                                      "category": "all"
+                                    },
+                                    "pagination": {
+                                      "page": $pageParam,
+                                      "page_size": 25,
+                                      "total_count": 30,
+                                      "total_pages": 2
+                                    },
+                                    "items": [
+                                      {
+                                        "transaction_id": "tx-rev-1",
+                                        "source_kind": "SUB_LEDGER",
+                                        "ledger_scope": "PROJECT_ACCOUNTANT",
+                                        "effective_date": "2026-11-18",
+                                        "document_no": "PD-2026-0002",
+                                        "project_id": "PRJ_ACTIVE",
+                                        "project_display_name": "Dự án Đang chạy",
+                                        "contract_type": "OFFICIAL",
+                                        "transaction_type": "REVERSAL",
+                                        "transaction_category": "REVERSAL",
+                                        "amount_minor": "3000000",
+                                        "balance_delta_minor": "-3000000",
+                                        "balance_after_minor": "99999999999999999999",
+                                        "is_reversed": true,
+                                        "reversed_document_no": "PC-2026-0001",
+                                        "created_at": "2026-11-18T08:00:00Z"
+                                      }
+                                    ]
+                                  }
+                                }
+                            """.trimIndent()
+                        }
+                        path.startsWith("/api/partner/finance/monthly") -> {
+                            val reqMonth = request.requestUrl?.queryParameter("month") ?: expectedMonth
+                            """
+                                {
+                                  "ok": true,
+                                  "report": {
+                                    "authorization_date": "2026-11-30",
+                                    "vendor": {
+                                      "vendor_id": "$vendorId",
+                                      "display_name": "VD DHR"
+                                    },
+                                    "filters": {
+                                      "month": "$reqMonth",
+                                      "project_id": null,
+                                      "contract_type": "all"
+                                    },
+                                    "totals": {
+                                      "sub_ledger_count": 1,
+                                      "balance_before_month_payable_minor": "5000000",
+                                      "balance_before_month_advance_minor": "0",
+                                      "opening_payable_in_month_minor": "0",
+                                      "opening_advance_in_month_minor": "0",
+                                      "opening_payable_minor": "5000000",
+                                      "opening_advance_minor": "0",
+                                      "obligations_in_month_minor": "2000000",
+                                      "paid_in_month_minor": "1000000",
+                                      "advanced_in_month_minor": "500000",
+                                      "advance_offset_in_month_minor": "250000",
+                                      "paid_and_advanced_in_month_minor": "1500000",
+                                      "closing_payable_minor": "5500000",
+                                      "closing_advance_minor": "0"
+                                    },
+                                    "rows": [
+                                      {
+                                        "book_key": "proj:PRJ_OLD:OFFICIAL",
+                                        "project_id": "PRJ_OLD",
+                                        "project_display_name": "Dự án Cũ",
+                                        "project_active": false,
+                                        "contract_type": "OFFICIAL",
+                                        "balance_before_month_minor": "5000000",
+                                        "opening_payable_in_month_minor": "0",
+                                        "opening_advance_in_month_minor": "0",
+                                        "opening_payable_minor": "5000000",
+                                        "opening_advance_minor": "0",
+                                        "obligations_in_month_minor": "2000000",
+                                        "paid_in_month_minor": "1000000",
+                                        "advanced_in_month_minor": "500000",
+                                        "advance_offset_in_month_minor": "250000",
+                                        "paid_and_advanced_in_month_minor": "1500000",
+                                        "net_change_in_month_minor": "500000",
+                                        "closing_balance_minor": "5500000",
+                                        "closing_direction": "PAYABLE",
+                                        "closing_payable_minor": "5500000",
+                                        "closing_advance_minor": "0",
+                                        "current_balance_minor": "5500000",
+                                        "in_month_entry_count": 3,
+                                        "total_entry_count": 9
+                                      }
+                                    ],
+                                    "legacy_rows": [
+                                      {
+                                        "balance_before_month_minor": "-1200000",
+                                        "obligations_in_month_minor": "200000",
+                                        "paid_and_advanced_in_month_minor": "0",
+                                        "closing_balance_minor": "-1000000",
+                                        "closing_direction": "ADVANCE",
+                                        "in_month_entry_count": 1
+                                      }
+                                    ]
+                                  }
+                                }
+                            """.trimIndent()
+                        }
+                        path.startsWith("/api/partner/finance") -> """
+                            {
+                              "ok": true,
+                              "overview": {
+                                "authorization_date": "2026-11-30",
+                                "vendor": {
+                                  "vendor_id": "$vendorId",
+                                  "display_name": "VD DHR"
+                                },
+                                "filters": {
+                                  "project_id": null,
+                                  "contract_type": "all"
+                                },
+                                "summary": {
+                                  "payable_minor": "99999999999999999999",
+                                  "sub_ledger_advance_minor": "2500000",
+                                  "shared_advance_balance_minor": "1250000",
+                                  "shared_advance_movement_count": 3,
+                                  "sub_ledger_count": 1,
+                                  "has_any_ledger": true
+                                },
+                                "sub_ledgers": [
+                                  {
+                                    "book_key": "proj:PRJ_OLD:OFFICIAL",
+                                    "ledger_scope": "PROJECT_ACCOUNTANT",
+                                    "project_id": "PRJ_OLD",
+                                    "project_display_name": "Dự án Cũ",
+                                    "project_active": false,
+                                    "contract_type": "OFFICIAL",
+                                    "current_balance_minor": "99999999999999999999",
+                                    "balance_direction": "PAYABLE",
+                                    "payable_minor": "99999999999999999999",
+                                    "advance_minor": "0",
+                                    "entry_count": 10,
+                                    "has_opening_entry": true,
+                                    "latest_effective_date": "2026-11-29"
+                                  }
+                                ],
+                                "available_projects": [
+                                  {
+                                    "project_id": "PRJ_ACTIVE",
+                                    "display_name": "Dự án Đang chạy",
+                                    "active": true
+                                  },
+                                  {
+                                    "project_id": "PRJ_OLD",
+                                    "display_name": "Dự án Cũ",
+                                    "active": false
+                                  }
+                                ]
+                              }
+                            }
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+            }
+        )
+
+        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+        }
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerFinanceScreen(viewModel = vm)
+            }
+        }
+
+        // 1. Overview sub-tab lazy-loads ONLY /api/partner/finance (0 calls to /transactions or /monthly)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceOverview.value != null && !vm.partnerFinanceOverviewLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "Expected initial /api/partner/finance overview request, got=$recordedPaths",
+            recordedPaths.any {
+                it.startsWith("/api/partner/finance") &&
+                    !it.startsWith("/api/partner/finance/transactions") &&
+                    !it.startsWith("/api/partner/finance/monthly")
+            }
+        )
+        assertEquals(0, recordedPaths.count { it.startsWith("/api/partner/finance/transactions") })
+        assertEquals(0, recordedPaths.count { it.startsWith("/api/partner/finance/monthly") })
+
+        // Verify 3 strictly separate KPI cards including >Int64 payable_minor
+        composeTestRule.onNodeWithTag("partner_finance_kpi_payable").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("99.999.999.999.999.999.999 ₫") and hasAnyAncestor(hasTestTag("partner_finance_kpi_payable")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_finance_kpi_sub_advance").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("2.500.000 ₫") and hasAnyAncestor(hasTestTag("partner_finance_kpi_sub_advance")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("partner_finance_kpi_shared_advance").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("1.250.000 ₫") and hasAnyAncestor(hasTestTag("partner_finance_kpi_shared_advance")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("3 giao dịch") and hasAnyAncestor(hasTestTag("partner_finance_kpi_shared_advance")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+
+        // Verify inactive project badge renders "(Ngừng hoạt động)"
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasText("(Ngừng hoạt động)"))
+        composeTestRule.onNodeWithText("(Ngừng hoạt động)").assertIsDisplayed()
+
+        // 2. Switch to Transactions sub-tab -> lazy-loads /api/partner/finance/transactions (still 0 /monthly calls)
+        composeTestRule.onNodeWithTag("partner_finance_tab_transactions").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceTransactions.value != null && !vm.partnerFinanceTransactionsLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(recordedPaths.any { it.startsWith("/api/partner/finance/transactions") })
+        assertEquals(0, recordedPaths.count { it.startsWith("/api/partner/finance/monthly") })
+
+        // Verify reversal badges + reversed_document_no render prominently
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_tx_card_tx-rev-1"))
+        composeTestRule.onNodeWithTag("partner_finance_tx_card_tx-rev-1").assertIsDisplayed()
+        composeTestRule.onAllNodes(
+            hasText("Phiếu đảo") and hasAnyAncestor(hasTestTag("partner_finance_tx_card_tx-rev-1")),
+            useUnmergedTree = true
+        ).onFirst().assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Đã đảo") and hasAnyAncestor(hasTestTag("partner_finance_tx_card_tx-rev-1")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Liên quan phiếu: PC-2026-0001") and hasAnyAncestor(hasTestTag("partner_finance_tx_card_tx-rev-1")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+
+        // Paging to page 2 -> then changing filter resets page=1
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_tx_next_page"))
+        composeTestRule.onNodeWithTag("partner_finance_tx_next_page").assertIsEnabled().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceTransactions.value?.pagination?.page == 2 && !vm.partnerFinanceTransactionsLoading.value
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Expected page=2 transactions request, got=$recordedPaths",
+            recordedPaths.any { it.startsWith("/api/partner/finance/transactions") && it.contains("page=2") }
+        )
+
+        val txRequestsBeforeFilter = recordedPaths.count { it.startsWith("/api/partner/finance/transactions") }
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_tx_contract_filter"))
+        composeTestRule.onNodeWithTag("partner_finance_tx_contract_filter").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Thời vụ").performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            recordedPaths.count { it.startsWith("/api/partner/finance/transactions") } > txRequestsBeforeFilter &&
+                !vm.partnerFinanceTransactionsLoading.value &&
+                vm.partnerFinanceTransactions.value?.pagination?.page == 1
+        }
+        composeTestRule.waitForIdle()
+        val lastTxRequest = recordedPaths.last { it.startsWith("/api/partner/finance/transactions") }
+        assertTrue("Expected filter change to include contract_type=SEASONAL, got=$lastTxRequest", lastTxRequest.contains("contract_type=SEASONAL"))
+        assertTrue("Expected filter change to reset page=1, got=$lastTxRequest", lastTxRequest.contains("page=1"))
+
+        // 3. Switch to Monthly sub-tab -> loads default HCM YYYY-MM, totals, and legacy_rows section
+        composeTestRule.onNodeWithTag("partner_finance_tab_monthly").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceMonthly.value != null && !vm.partnerFinanceMonthlyLoading.value
+        }
+        composeTestRule.waitForIdle()
+
+        val monthlyReq = recordedPaths.last { it.startsWith("/api/partner/finance/monthly") }
+        assertTrue(
+            "Expected monthly request with default Vietnam month=$expectedMonth, got=$monthlyReq",
+            monthlyReq.contains("month=$expectedMonth")
+        )
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_monthly_totals"))
+        composeTestRule.onNodeWithTag("partner_finance_monthly_totals").assertIsDisplayed()
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_monthly_legacy_section"))
+        composeTestRule.onNodeWithTag("partner_finance_monthly_legacy_section").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sổ tổng chưa phân bổ (Dữ liệu cũ)").assertIsDisplayed()
+    }
+
+    @Test
+    fun partnerFinanceScreen_distinguishes403_404_503RetryFromEmptyState() {
+        val vendorId = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        val serverMode = java.util.concurrent.atomic.AtomicReference("403")
+
+        val vm = createPartnerTestHarness(
+            prefix = "partner_finance_errors",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    if (path.startsWith("/api/auth/login")) {
+                        return MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """
+                                    {
+                                      "ok": true,
+                                      "actor": {
+                                        "app_user_id": "$vendorId",
+                                        "display_name": "VD DHR",
+                                        "capabilities": [],
+                                        "scopes": [],
+                                        "self_recruiter_suggestion": null,
+                                        "partner_account": {
+                                          "partner_kind": "VENDOR",
+                                          "partner_code": "dhr.vd",
+                                          "account_state": "ACTIVE",
+                                          "must_change_password": false
+                                        }
+                                      }
+                                    }
+                                """.trimIndent()
+                            )
+                    }
+                    if (path.startsWith("/api/partner/finance")) {
+                        return when (serverMode.get()) {
+                            "403" -> MockResponse()
+                                .setResponseCode(403)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"ok":false,"code":"PARTNER_FORBIDDEN","message":"Forbidden"}""")
+                            "404" -> MockResponse()
+                                .setResponseCode(404)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"ok":false,"code":"NOT_FOUND","message":"Not found"}""")
+                            "503" -> MockResponse()
+                                .setResponseCode(503)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"ok":false,"code":"SERVICE_UNAVAILABLE","message":"Unavailable"}""")
+                            else -> MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody(
+                                    """
+                                        {
+                                          "ok": true,
+                                          "overview": {
+                                            "authorization_date": "2026-11-30",
+                                            "vendor": {
+                                              "vendor_id": "$vendorId",
+                                              "display_name": "VD DHR"
+                                            },
+                                            "filters": {
+                                              "project_id": null,
+                                              "contract_type": "all"
+                                            },
+                                            "summary": {
+                                              "payable_minor": "0",
+                                              "sub_ledger_advance_minor": "0",
+                                              "shared_advance_balance_minor": "0",
+                                              "shared_advance_movement_count": 0,
+                                              "sub_ledger_count": 0,
+                                              "has_any_ledger": false
+                                            },
+                                            "sub_ledgers": [],
+                                            "available_projects": []
+                                          }
+                                        }
+                                    """.trimIndent()
+                                )
+                        }
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
+            }
+        )
+
+        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+        }
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerFinanceScreen(viewModel = vm)
+            }
+        }
+
+        // Phase 1: 403 FORBIDDEN -> shows error card without retry and never shows empty state
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceOverviewError.value?.kind == PartnerFinanceErrorKind.FORBIDDEN &&
+                !vm.partnerFinanceOverviewLoading.value
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_finance_error_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Không có quyền truy cập").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_retry_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_finance_overview_empty").assertDoesNotExist()
+
+        // Phase 2: 404 NOT_FOUND on Transactions tab -> distinct error card, no retry, no empty state
+        serverMode.set("404")
+        composeTestRule.onNodeWithTag("partner_finance_tab_transactions").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceTransactionsError.value?.kind == PartnerFinanceErrorKind.NOT_FOUND &&
+                !vm.partnerFinanceTransactionsLoading.value
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_finance_error_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tính năng chưa sẵn sàng").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_retry_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_finance_tx_empty").assertDoesNotExist()
+
+        // Phase 3: 503 UNAVAILABLE on Overview tab -> shows error card WITH retry button
+        serverMode.set("503")
+        composeTestRule.onNodeWithTag("partner_finance_tab_overview").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceOverviewError.value?.kind == PartnerFinanceErrorKind.UNAVAILABLE &&
+                !vm.partnerFinanceOverviewLoading.value
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_finance_error_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Không thể tải dữ liệu").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_retry_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_finance_overview_empty").assertDoesNotExist()
+
+        // Phase 4: Switch to 200 Empty response and click Retry -> recovers cleanly to distinct empty state
+        serverMode.set("200_EMPTY")
+        composeTestRule.onNodeWithTag("partner_finance_retry_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.partnerFinanceOverview.value != null &&
+                vm.partnerFinanceOverviewError.value == null &&
+                !vm.partnerFinanceOverviewLoading.value
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("partner_finance_error_card").assertDoesNotExist()
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("partner_finance_overview_empty"))
+        composeTestRule.onNodeWithTag("partner_finance_overview_empty").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Chưa có dữ liệu sổ công nợ").assertIsDisplayed()
+    }
+
+    @Test
+    fun partnerPortalRootScreen_collaboratorLoggedIn_hidesFinanceTabAndNeverCallsFinanceApi() {
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        val ctvId = "88888888-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val vm = createPartnerTestHarness(
+            prefix = "partner_ctv_no_finance",
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    recordedPaths.add(path)
+                    val body = when {
+                        path.startsWith("/api/auth/login") -> """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$ctvId",
+                                "display_name": "CTV Minh Anh",
+                                "capabilities": [],
+                                "scopes": [],
+                                "self_recruiter_suggestion": null,
+                                "partner_account": {
+                                  "partner_kind": "COLLABORATOR",
+                                  "partner_code": "CTV_009",
+                                  "account_state": "ACTIVE",
+                                  "must_change_password": false
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+            }
+        )
+
+        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+        }
+        val ctvActor = vm.currentActor.value!!
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PartnerPortalRootScreen(
+                    actor = ctvActor,
+                    viewModel = vm,
+                    brandBadgeLabel = "BI",
+                    onLogout = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("partner_bottom_nav_finance").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("partner_finance_screen").assertDoesNotExist()
+
+        // Defensive direct ViewModel calls must also emit 0 requests to /api/partner/finance*
+        vm.loadPartnerFinanceOverview()
+        vm.loadPartnerFinanceTransactions()
+        vm.loadPartnerFinanceMonthly("2026-11")
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "Collaborator (CTV) must make 0 calls to /api/partner/finance*, got=$recordedPaths",
+            recordedPaths.none { it.startsWith("/api/partner/finance") }
+        )
     }
 }
