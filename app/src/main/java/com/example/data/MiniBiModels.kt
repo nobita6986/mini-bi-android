@@ -182,6 +182,7 @@ data class GeneralOverviewSnapshot(
 data class ReportingOverviewResult(
     val snapshot: GeneralOverviewSnapshot,
     val teamBuckets: List<BiBucketItem> = emptyList(),
+    val allowedScopes: List<String> = emptyList(),
     val dedupeKey: String = "entry_id",
     val serverAuthoritative: Boolean = true
 )

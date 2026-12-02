@@ -967,12 +967,26 @@ object WorkReportsContract {
             throw reportingOverviewContractError("Phạm vi audience_kind không hợp lệ.")
         }
         val dedupeKey = if (meta.has("dedupe_key")) {
-            if (meta.isNull("dedupe_key")) throw reportingOverviewContractError("Khóa dedupe_key không hợp lệ.")
-            meta.optString("dedupe_key", "").trim().ifEmpty {
-                throw reportingOverviewContractError("Khóa dedupe_key không hợp lệ.")
+            if (meta.isNull("dedupe_key")) throw reportingOverviewContractError("Khóa dedupe_key phải là entry_id.")
+            val rawDedupe = meta.optString("dedupe_key", "").trim()
+            if (rawDedupe != "entry_id") {
+                throw reportingOverviewContractError("Khóa dedupe_key phải là entry_id.")
             }
+            rawDedupe
         } else {
             "entry_id"
+        }
+        val allowedScopes = if (meta.has("allowed_scopes") && !meta.isNull("allowed_scopes")) {
+            val arr = meta.optJSONArray("allowed_scopes")
+                ?: throw reportingOverviewContractError("Trường meta.allowed_scopes không hợp lệ.")
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i, "").trim().lowercase(Locale.ROOT)
+                    if (item.isNotEmpty()) add(item)
+                }
+            }.distinct()
+        } else {
+            emptyList()
         }
         val serverAuthoritative = meta.optBoolean("server_authoritative", true)
 
@@ -998,7 +1012,12 @@ object WorkReportsContract {
         val waitingCount = requireOverviewNonNegativeInt(kpi, listOf("waiting_count", "unconfirmed_count"))
         val leftCount = requireOverviewNonNegativeInt(kpi, listOf("left_count", "off_count"))
 
-        val scopeCountsObj = kpi.optJSONObject("scope_counts") ?: meta.optJSONObject("scope_counts")
+        val scopeCountsObj = if (kpi.has("scope_counts") && !kpi.isNull("scope_counts")) {
+            kpi.optJSONObject("scope_counts")
+                ?: throw reportingOverviewContractError("Trường kpi.scope_counts không hợp lệ.")
+        } else {
+            null
+        }
         val periodBalanceObj = if (root.has("period_balance") && !root.isNull("period_balance")) {
             root.optJSONObject("period_balance") ?: throw reportingOverviewContractError("period_balance không hợp lệ.")
         } else {
@@ -1082,6 +1101,7 @@ object WorkReportsContract {
         return ReportingOverviewResult(
             snapshot = snapshot,
             teamBuckets = byTeam,
+            allowedScopes = allowedScopes,
             dedupeKey = dedupeKey,
             serverAuthoritative = serverAuthoritative
         )

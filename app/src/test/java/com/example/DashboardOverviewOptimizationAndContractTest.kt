@@ -116,7 +116,7 @@ class DashboardOverviewOptimizationAndContractTest {
     }
 
     @Test
-    fun `parseReportingOverviewResponse parses full fixture with hrp_direct hrp_ctv vendor and entry_id dedupe`() {
+    fun `parseReportingOverviewResponse parses overlapping multi-scope fixture with kpi scope_counts only hrp_direct hrp_ctv vendor and entry_id dedupe`() {
         val payload = JSONObject(
             """
             {
@@ -126,6 +126,8 @@ class DashboardOverviewOptimizationAndContractTest {
                   "as_of_date": "2026-12-01",
                   "audience_kind": "team",
                   "scope_description": "Team 1 & dự án phụ trách",
+                  "allowed_scopes": ["team", "managed", "recruited"],
+                  "scope_counts": { "team": 999, "managed": 999, "recruited": 999 },
                   "from_date": "2026-12-01",
                   "to_date": "2026-12-01",
                   "is_period_filtered": true,
@@ -133,44 +135,45 @@ class DashboardOverviewOptimizationAndContractTest {
                   "server_authoritative": true
                 },
                 "kpi": {
-                  "total_profiles": 25,
-                  "working_count": 18,
-                  "waiting_count": 4,
-                  "left_count": 3,
-                  "working_rate_pct": 72.0,
+                  "total_profiles": 120,
+                  "working_count": 95,
+                  "waiting_count": 10,
+                  "left_count": 15,
+                  "closing_working_count": 95,
+                  "working_rate_pct": 79.2,
                   "retention_7d_pct": 88.5,
                   "project_count": 3,
                   "recruiter_count": 4,
-                  "scope_counts": { "team": 20, "managed": 8, "recruited": 5 }
+                  "scope_counts": { "team": 100, "managed": 42, "recruited": 30 }
                 },
                 "period_balance": {
                   "from_date": "2026-12-01",
                   "to_date": "2026-12-01",
-                  "new_episodes": 25,
-                  "on_inflow": 18,
-                  "off_inflow": 3,
-                  "net_on_change": 15
+                  "new_episodes": 120,
+                  "on_inflow": 95,
+                  "off_inflow": 15,
+                  "net_on_change": 80
                 },
                 "hiring_pace": {
                   "active_hiring_days": 5,
-                  "avg_per_active_day": 5.0,
-                  "peak_daily_count": 9,
+                  "avg_per_active_day": 24.0,
+                  "peak_daily_count": 35,
                   "peak_date_iso": "2026-12-01"
                 },
                 "breakdowns": {
                   "by_recruiter": [
-                    { "key": "rec_1", "display": "Nguyễn A", "count": 15, "share_pct": 60.0 }
+                    { "key": "rec_1", "display": "Nguyễn A", "count": 70, "share_pct": 58.3 }
                   ],
                   "by_project": [
-                    { "key": "prj_1", "display": "Luxshare", "count": 20, "share_pct": 80.0 }
+                    { "key": "prj_1", "display": "Luxshare", "count": 80, "share_pct": 66.7 }
                   ],
                   "by_labor_type": [
-                    { "key": "SEASONAL", "display": "Thời vụ", "count": 25, "share_pct": 100.0 }
+                    { "key": "SEASONAL", "display": "Thời vụ", "count": 120, "share_pct": 100.0 }
                   ],
                   "by_provider": [
-                    { "key": "hrp_direct", "display": "", "count": 12, "share_pct": 48.0 },
-                    { "key": "hrp_ctv", "display": "CTV", "count": 5, "share_pct": 20.0 },
-                    { "key": "vendor", "display": "Vendor", "count": 8, "share_pct": 32.0 }
+                    { "key": "hrp_direct", "display": "", "count": 60, "share_pct": 50.0 },
+                    { "key": "hrp_ctv", "display": "CTV", "count": 24, "share_pct": 20.0 },
+                    { "key": "vendor", "display": "Vendor", "count": 36, "share_pct": 30.0 }
                   ]
                 }
               }
@@ -181,26 +184,37 @@ class DashboardOverviewOptimizationAndContractTest {
         val parsed = WorkReportsContract.parseReportingOverviewResponse(payload)
         assertEquals("entry_id", parsed.dedupeKey)
         assertTrue(parsed.serverAuthoritative)
+        assertEquals(listOf("team", "managed", "recruited"), parsed.allowedScopes)
         val snap = parsed.snapshot
         assertEquals("team", snap.audienceKind)
-        assertEquals(25, snap.totalProfiles)
-        assertEquals(18, snap.workingCount)
-        assertEquals(4, snap.waitingCount)
-        assertEquals(3, snap.leftCount)
-        assertEquals(72.0f, snap.workingRatePct)
-        assertEquals(20, snap.teamTotal)
-        assertEquals(8, snap.managedTotal)
-        assertEquals(5, snap.recruitedTotal)
-        assertEquals(15, snap.periodNetOnChange)
-        assertEquals(9, snap.peakDailyCount)
+        assertEquals(120, snap.totalProfiles)
+        assertEquals(95, snap.workingCount)
+        assertEquals(10, snap.waitingCount)
+        assertEquals(15, snap.leftCount)
+        assertEquals(95, snap.closingWorkingCount)
+        assertEquals(79.2f, snap.workingRatePct)
+        // Overlapping counts from kpi.scope_counts (100 + 42 + 30 > 120), never meta.scope_counts (999)
+        assertEquals(100, snap.teamTotal)
+        assertEquals(42, snap.managedTotal)
+        assertEquals(30, snap.recruitedTotal)
+        assertEquals(80, snap.periodNetOnChange)
+        assertEquals(35, snap.peakDailyCount)
         assertEquals(listOf("hrp_direct", "hrp_ctv", "vendor"), snap.byProvider.map { it.key })
         assertEquals("HRP trực tiếp", snap.byProvider.first().display)
         assertEquals("CTV", snap.byProvider[1].display)
         assertEquals("Vendor", snap.byProvider[2].display)
+
+        // When kpi.scope_counts is absent, meta.scope_counts must NOT be used as fallback
+        val noKpiScopeCounts = JSONObject(payload.toString())
+        noKpiScopeCounts.getJSONObject("overview").getJSONObject("kpi").remove("scope_counts")
+        val withoutKpiCounts = WorkReportsContract.parseReportingOverviewResponse(noKpiScopeCounts).snapshot
+        assertNull(withoutKpiCounts.teamTotal)
+        assertNull(withoutKpiCounts.managedTotal)
+        assertNull(withoutKpiCounts.recruitedTotal)
     }
 
     @Test
-    fun `parseReportingOverviewResponse handles empty data cleanly and rejects invalid contract`() {
+    fun `parseReportingOverviewResponse handles unassigned null scopes empty 200 data and rejects invalid contract`() {
         val emptyJson = JSONObject(
             """
             {
@@ -209,6 +223,7 @@ class DashboardOverviewOptimizationAndContractTest {
                 "meta": {
                   "as_of_date": "2026-12-01",
                   "audience_kind": "own",
+                  "allowed_scopes": ["recruited"],
                   "dedupe_key": "entry_id"
                 },
                 "kpi": {
@@ -217,7 +232,8 @@ class DashboardOverviewOptimizationAndContractTest {
                   "waiting_count": 0,
                   "left_count": 0,
                   "project_count": 0,
-                  "recruiter_count": 0
+                  "recruiter_count": 0,
+                  "scope_counts": { "team": null, "managed": null, "recruited": 0 }
                 },
                 "period_balance": null,
                 "hiring_pace": null,
@@ -233,7 +249,11 @@ class DashboardOverviewOptimizationAndContractTest {
         )
 
         val emptyRes = WorkReportsContract.parseReportingOverviewResponse(emptyJson)
+        assertEquals(listOf("recruited"), emptyRes.allowedScopes)
         assertEquals(0, emptyRes.snapshot.totalProfiles)
+        assertNull(emptyRes.snapshot.teamTotal)
+        assertNull(emptyRes.snapshot.managedTotal)
+        assertEquals(0, emptyRes.snapshot.recruitedTotal)
         assertTrue(emptyRes.snapshot.byProject.isEmpty())
         assertTrue(emptyRes.snapshot.byProvider.isEmpty())
         assertNull(emptyRes.snapshot.periodNewEpisodes)
@@ -242,6 +262,13 @@ class DashboardOverviewOptimizationAndContractTest {
         val thrown = runCatching { WorkReportsContract.parseReportingOverviewResponse(badJson) }.exceptionOrNull()
         assertTrue(thrown is BackendApiException)
         assertEquals(BackendFailureKind.CONTRACT_INVALID, (thrown as BackendApiException).kind)
+
+        val wrongDedupeJson = JSONObject(emptyJson.toString()).apply {
+            getJSONObject("overview").getJSONObject("meta").put("dedupe_key", "worker_id")
+        }
+        val dedupeThrown = runCatching { WorkReportsContract.parseReportingOverviewResponse(wrongDedupeJson) }.exceptionOrNull()
+        assertTrue(dedupeThrown is BackendApiException)
+        assertEquals(BackendFailureKind.CONTRACT_INVALID, (dedupeThrown as BackendApiException).kind)
     }
 
     @Test
