@@ -11,6 +11,7 @@
 1:com.example.AttendanceServerTimeAlignmentTest
 1:com.example.AuthSessionAndSecurityContractTest
 1:com.example.DirectEntryAndWorkerContractTest
+1:com.example.PartnerFinanceContractTest
 1:com.example.PartnerPortalContractTest
 1:com.example.PublicJobsPortalContractTest
 1:com.example.WorkReportsReportingAndAttendanceContractTest

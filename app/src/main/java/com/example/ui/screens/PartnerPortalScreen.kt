@@ -371,12 +371,11 @@ fun PartnerPortalRootScreen(
                     when (activeTab) {
                         PartnerFooterTab.OVERVIEW -> PartnerRecruitmentScreen(viewModel = viewModel)
                         PartnerFooterTab.WORKERS -> PartnerWorkersScreen(viewModel = viewModel)
-                        PartnerFooterTab.FINANCE -> PartnerFeaturePlaceholderScreen(
-                            testTag = "partner_finance_placeholder",
-                            icon = Icons.Outlined.AccountBalanceWallet,
-                            title = "Tài chính & Công nợ",
-                            description = "Tài chính & Công nợ — Tính năng theo dõi công nợ dành cho Vendor đang được phát triển và sẽ mở khi backend sẵn sàng."
-                        )
+                        PartnerFooterTab.FINANCE -> {
+                            if (actor.isVendor) {
+                                PartnerFinanceScreen(viewModel = viewModel)
+                            }
+                        }
                         PartnerFooterTab.PUBLIC_JOBS -> {
                             if (publicJobsContent != null) {
                                 publicJobsContent()
