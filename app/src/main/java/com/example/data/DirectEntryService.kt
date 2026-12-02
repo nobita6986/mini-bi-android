@@ -131,6 +131,8 @@ object DirectEntryContract {
 
     fun isUuid(raw: String): Boolean = UUID_REGEX.matches(raw.trim())
 
+    fun isIsoDate(raw: String): Boolean = ISO_DATE_REGEX.matches(raw.trim())
+
     fun isValidSafeCatalogId(raw: String): Boolean {
         val cleaned = raw.trim()
         return cleaned.isNotEmpty() &&
@@ -3743,7 +3745,9 @@ class DirectEntryService(
         projectId: String? = null,
         recruiterId: String? = null,
         employmentStatus: String? = null,
-        providerType: String? = null
+        providerType: String? = null,
+        firstWorkDateFrom: String? = null,
+        firstWorkDateTo: String? = null
     ): WorkerDirectoryPageResult = withContext(Dispatchers.IO) {
         if (scope !in DirectEntryContract.ALLOWED_WORKER_SCOPES) {
             throw BackendApiException(
@@ -3752,6 +3756,26 @@ class DirectEntryService(
                 backendCode = "WORKER_SCOPE_INVALID",
                 message = "Phạm vi danh sách người lao động không hợp lệ: $scope"
             )
+        }
+        val normalizedDateFrom = firstWorkDateFrom?.trim()?.takeIf { it.isNotEmpty() }?.also { raw ->
+            if (!DirectEntryContract.isIsoDate(raw)) {
+                throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "WORKER_QUERY_INVALID",
+                    message = "Ngày bắt đầu lọc nhân sự không hợp lệ: $raw"
+                )
+            }
+        }
+        val normalizedDateTo = firstWorkDateTo?.trim()?.takeIf { it.isNotEmpty() }?.also { raw ->
+            if (!DirectEntryContract.isIsoDate(raw)) {
+                throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "WORKER_QUERY_INVALID",
+                    message = "Ngày kết thúc lọc nhân sự không hợp lệ: $raw"
+                )
+            }
         }
         val urlBuilder = "https://placeholder.local/api/direct-entry/workers".toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("scope", scope)
@@ -3766,6 +3790,8 @@ class DirectEntryService(
             it in DirectEntryContract.ALLOWED_WORKER_PROVIDER_FILTERS
         }
         normalizedProviderType?.let { urlBuilder.addQueryParameter("provider_type", it) }
+        normalizedDateFrom?.let { urlBuilder.addQueryParameter("first_work_date_from", it) }
+        normalizedDateTo?.let { urlBuilder.addQueryParameter("first_work_date_to", it) }
 
         val built = urlBuilder.build()
         val pathWithQuery = built.encodedPath + (built.encodedQuery?.let { "?$it" } ?: "")
@@ -3779,7 +3805,9 @@ class DirectEntryService(
             projectId.isNullOrBlank() &&
             recruiterId.isNullOrBlank() &&
             employmentStatus.isNullOrBlank() &&
-            normalizedProviderType == null
+            normalizedProviderType == null &&
+            normalizedDateFrom == null &&
+            normalizedDateTo == null
         ) {
             dao.clearCachedWorkersByScope(scope)
             if (page.items.isNotEmpty()) {

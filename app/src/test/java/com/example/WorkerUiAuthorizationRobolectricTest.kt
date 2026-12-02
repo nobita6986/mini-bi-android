@@ -1113,6 +1113,10 @@ class WorkerUiAuthorizationRobolectricTest {
                                 """.trimIndent()
                             )
                     }
+                    path.startsWith("/api/reporting/overview") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -1629,6 +1633,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path.startsWith("/api/reporting/overview") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -1680,10 +1688,11 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value &&
-                vm.generalOverview.value != null &&
-                vm.teamReport.value != null
+                vm.generalOverview.value != null
         }
         composeTestRule.waitForIdle()
+        // Team tab is lazy-loaded only when user selects "Theo nhóm"
+        assertNull(vm.teamReport.value)
 
         // 1. Both Dashboard tabs ("Tổng quát" and "Theo nhóm") fit on 360dp screen simultaneously without horizontal scroll
         val dashWidth = composeTestRule.onNodeWithTag("dashboard_lazy_column")
@@ -1706,8 +1715,12 @@ class WorkerUiAuthorizationRobolectricTest {
         assertEquals("Nhóm & dự án phụ trách", overview.scopeDescription)
         composeTestRule.onNodeWithTag("general_overview_section").assertIsDisplayed()
 
-        // 3. Switch to "Theo nhóm" -> auto-displays Team Leader's own team report with ZERO manual code input!
+        // 3. Switch to "Theo nhóm" -> lazily populates Team Leader's own team report with ZERO manual code input!
         composeTestRule.onNodeWithTag("dashboard_tab_1").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.teamReport.value != null
+        }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Mã nhóm tuyển dụng").assertDoesNotExist()
@@ -2053,6 +2066,10 @@ class WorkerUiAuthorizationRobolectricTest {
                                 .setBody("""{"ok":false,"code":"INVALID_FILTER"}""")
                         }
                     }
+                    path.startsWith("/api/reporting/overview") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -2105,10 +2122,13 @@ class WorkerUiAuthorizationRobolectricTest {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value &&
                 vm.generalOverview.value != null &&
-                vm.teamReport.value != null &&
-                !vm.teamReportLoading.value
+                !vm.generalOverviewLoading.value
         }
         composeTestRule.waitForIdle()
+        // While standing on Tổng quát tab, catalog/teams and team-report must not be eagerly called
+        assertNull(vm.teamReport.value)
+        assertFalse(recordedPaths.any { it.startsWith("/api/admin/catalog/teams") })
+        assertFalse(recordedPaths.any { it.startsWith("/api/reporting/team-report") })
 
         // 1. Dashboard shows exactly 2 tabs ("Tổng quát" and "Theo nhóm") and banner timeout is 5s
         assertEquals(5_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
@@ -2145,8 +2165,12 @@ class WorkerUiAuthorizationRobolectricTest {
         // 3. Project count uses pagination.totalCount (12), not pageSize (1)
         assertEquals(12, vm.generalOverview.value?.projectCount)
 
-        // 4. Switch to "Theo nhóm" (dashboard_tab_1) -> auto-loads Team 1 via canonical TEAM_1 code with zero INVALID_FILTER error
+        // 4. Switch to "Theo nhóm" (dashboard_tab_1) -> lazily resolves catalog and loads Team 1 via canonical TEAM_1 code without INVALID_FILTER
         composeTestRule.onNodeWithTag("dashboard_tab_1").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.teamReportLoading.value && vm.teamReport.value != null
+        }
         composeTestRule.waitForIdle()
         assertNull(vm.teamReportError.value)
         assertEquals("Team 1", vm.teamReport.value?.bucketDisplay)
@@ -2588,6 +2612,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path.startsWith("/api/reporting/overview") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -9745,6 +9773,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path.startsWith("/api/reporting/overview") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")

@@ -179,6 +179,35 @@ data class GeneralOverviewSnapshot(
     val periodNetOnChange: Int? = null
 )
 
+data class ReportingOverviewResult(
+    val snapshot: GeneralOverviewSnapshot,
+    val teamBuckets: List<BiBucketItem> = emptyList(),
+    val dedupeKey: String = "entry_id",
+    val serverAuthoritative: Boolean = true
+)
+
+sealed class ReportingOverviewFetchOutcome {
+    data class Ready(val result: ReportingOverviewResult) : ReportingOverviewFetchOutcome()
+    data object NotAvailable : ReportingOverviewFetchOutcome()
+}
+
+/**
+ * Sanitized debug/UAT performance telemetry for Dashboard overview (zero PII, tokens, cookies, or host URLs).
+ */
+data class DashboardOverviewTelemetry(
+    val action: String, // "open" | "preset" | "refresh" | "team_tab"
+    val presetKey: String,
+    val audienceKind: String, // "all" | "team" | "own"
+    val dataSource: String, // "overview_api" | "workforce_deep" | "scoped_workers" | "scoped_ram_cache"
+    val httpRequestCount: Int,
+    val pagesLoaded: Int,
+    val hitPageCap: Boolean = false,
+    val primaryReadyMs: Long,
+    val secondaryReadyMs: Long? = null,
+    val secondaryHttpRequestCount: Int = 0,
+    val overviewFallback404: Boolean = false
+)
+
 data class TeamDrillDownItem(
     val businessDate: String,
     val projectDisplay: String,

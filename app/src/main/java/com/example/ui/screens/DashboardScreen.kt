@@ -47,7 +47,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.AppActor
 import com.example.data.BiBucketItem
 import com.example.data.DashboardDatePreset
@@ -109,6 +109,8 @@ fun DashboardScreen(
     val teamScopeOptions by viewModel.teamScopeOptions.collectAsStateWithLifecycle()
 
     val selectedDatePreset by viewModel.dashboardDatePreset.collectAsStateWithLifecycle()
+    val selectedTabKey by viewModel.dashboardSelectedTabKey.collectAsStateWithLifecycle()
+    val debugTelemetry by viewModel.dashboardDebugTelemetry.collectAsStateWithLifecycle()
 
     LaunchedEffect(actor.appUserId) {
         if (generalOverview == null && !generalOverviewLoading && generalOverviewError == null) {
@@ -116,7 +118,6 @@ fun DashboardScreen(
         }
     }
 
-    var selectedTabKey by remember { mutableStateOf("overview") }
     val canViewTeamReport = actor.hasScopeKind("all") || actor.hasScopeKind("team")
     val segmentedTabs = remember {
         listOf(
@@ -143,7 +144,7 @@ fun DashboardScreen(
         isRefreshing = isDashboardRefreshing,
         onRefresh = {
             focusManager.clearFocus()
-            viewModel.refreshDashboardData(actor)
+            viewModel.refreshDashboardData(actor, forceRefresh = true)
         },
         modifier = Modifier.fillMaxSize()
     ) {
@@ -170,7 +171,7 @@ fun DashboardScreen(
                         selectedKey = selectedTabKey,
                         onSelect = { key ->
                             focusManager.clearFocus()
-                            selectedTabKey = key
+                            viewModel.selectDashboardTab(key, actor)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -185,9 +186,43 @@ fun DashboardScreen(
                         },
                         onRefreshClick = {
                             focusManager.clearFocus()
-                            viewModel.refreshDashboardData(actor)
+                            viewModel.refreshDashboardData(actor, forceRefresh = true)
                         }
                     )
+
+                    val telemetrySnapshot = debugTelemetry
+                    if (BuildConfig.DEBUG && telemetrySnapshot != null) {
+                        val perfSummary = buildString {
+                            append("PERF · ${telemetrySnapshot.dataSource}")
+                            append(" · ${telemetrySnapshot.httpRequestCount} req")
+                            append(" · ${telemetrySnapshot.pagesLoaded} trang")
+                            append(" · ${telemetrySnapshot.primaryReadyMs}ms")
+                            telemetrySnapshot.secondaryReadyMs?.let { secMs ->
+                                append(" · phụ ${secMs}ms (+${telemetrySnapshot.secondaryHttpRequestCount} req)")
+                            }
+                            if (telemetrySnapshot.hitPageCap) {
+                                append(" · CAP")
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SemanticColors.SurfaceSubtle,
+                            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dashboard_debug_telemetry_badge")
+                        ) {
+                            Text(
+                                text = perfSummary,
+                                style = MaterialTheme.typography.labelSmall.tabularNums().copy(fontSize = 10.sp),
+                                fontFamily = JetBrainsMono,
+                                color = SemanticColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -230,7 +265,7 @@ fun DashboardScreen(
                                     teamBuckets = teamScopeOptions,
                                     selectedBucketKey = teamReport?.bucketKey.orEmpty(),
                                     selectedBucketDisplay = teamReport?.bucketDisplay.orEmpty(),
-                                    onSelectBucket = { key -> viewModel.loadTeamReport(key) }
+                                    onSelectBucket = { key -> viewModel.loadTeamReport(key, actorOverride = actor) }
                                 )
                             }
                         }

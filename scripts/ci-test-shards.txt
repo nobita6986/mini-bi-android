@@ -10,6 +10,7 @@
 # Shard 1: Contract, Security, Encrypted Session, Direct Entry, Public Jobs, Work Reports & Server-Time Suites
 1:com.example.AttendanceServerTimeAlignmentTest
 1:com.example.AuthSessionAndSecurityContractTest
+1:com.example.DashboardOverviewOptimizationAndContractTest
 1:com.example.DirectEntryAndWorkerContractTest
 1:com.example.PartnerPortalContractTest
 1:com.example.PublicJobsPortalContractTest
