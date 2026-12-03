@@ -95,6 +95,7 @@ import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
+import com.example.ui.screens.HrpChangePasswordDialog
 import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
@@ -337,6 +338,7 @@ fun MiniBiAppRoot(
     }
     var bulletinDialogOpen by remember { mutableStateOf(false) }
     var bulletinDialogInitialId by remember { mutableStateOf<String?>(null) }
+    var changePasswordDialogOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(authenticatedActor.appUserId, bulletinManager) {
         if (!BULLETIN_REMOTE_API_ENABLED) {
@@ -418,6 +420,10 @@ fun MiniBiAppRoot(
                     scope.launch { drawerState.close() }
                 },
                 onSelectTheme = { viewModel.setTheme(it) },
+                onChangePassword = {
+                    scope.launch { drawerState.close() }
+                    changePasswordDialogOpen = true
+                },
                 onLogout = {
                     scope.launch { drawerState.close() }
                     viewModel.logout()
@@ -590,6 +596,13 @@ fun MiniBiAppRoot(
                     bulletinDialogOpen = false
                     bulletinDialogInitialId = null
                 }
+            )
+        }
+
+        if (changePasswordDialogOpen) {
+            HrpChangePasswordDialog(
+                viewModel = viewModel,
+                onDismiss = { changePasswordDialogOpen = false }
             )
         }
     }

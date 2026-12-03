@@ -1002,6 +1002,14 @@ object PartnerPortalContract {
                 message = "Mật khẩu mới phải có ít nhất 8 ký tự."
             )
         }
+        if (newPassword == currentPassword) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "PASSWORD_UNCHANGED",
+                message = "Mật khẩu mới phải khác mật khẩu hiện tại."
+            )
+        }
         if (newPassword != confirmPassword) {
             throw BackendApiException(
                 kind = BackendFailureKind.INVALID_REQUEST,
@@ -1255,7 +1263,8 @@ class PartnerPortalService(
         httpClient.postJson(
             path = "/api/auth/change-password",
             bodyJson = body,
-            requireOkTrue = true
+            requireOkTrue = true,
+            clearSessionOn401 = false
         )
     }
 

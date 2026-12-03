@@ -63,11 +63,14 @@ import com.example.data.PartnerRecruitmentSummary
 import com.example.data.PartnerWorkersPage
 import com.example.data.PendingDuplicateCccdSubmission
 import com.example.data.PendingEntryAttachmentTask
+import com.example.data.RecruitmentPostContentInput
+import com.example.data.RecruitmentPostContext
 import com.example.data.RecruitmentPostContract
 import com.example.data.RecruitmentPostIndustrialParkSummary
 import com.example.data.RecruitmentPostItem
 import com.example.data.RecruitmentPostLaborTypeSummary
 import com.example.data.RecruitmentPostListResult
+import com.example.data.RecruitmentPostMutationResult
 import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.DashboardOverviewTelemetry
 import com.example.data.ReportingOverviewFetchOutcome
@@ -871,10 +874,55 @@ class MiniBiViewModel internal constructor(
     private val _selectedRecruitmentLaborTypeKey = MutableStateFlow<String?>(null)
     val selectedRecruitmentLaborTypeKey: StateFlow<String?> = _selectedRecruitmentLaborTypeKey.asStateFlow()
 
+    private val _recruitmentPostsActiveTab = MutableStateFlow("published")
+    val recruitmentPostsActiveTab: StateFlow<String> = _recruitmentPostsActiveTab.asStateFlow()
+
+    private val _recruitmentPostContext = MutableStateFlow<RecruitmentPostContext?>(null)
+    val recruitmentPostContext: StateFlow<RecruitmentPostContext?> = _recruitmentPostContext.asStateFlow()
+
+    private val _recruitmentPostContextLoading = MutableStateFlow(false)
+    val recruitmentPostContextLoading: StateFlow<Boolean> = _recruitmentPostContextLoading.asStateFlow()
+
+    private val _recruitmentPostContextError = MutableStateFlow<String?>(null)
+    val recruitmentPostContextError: StateFlow<String?> = _recruitmentPostContextError.asStateFlow()
+
+    private val _myRecruitmentPosts = MutableStateFlow<List<RecruitmentPostItem>>(emptyList())
+    val myRecruitmentPosts: StateFlow<List<RecruitmentPostItem>> = _myRecruitmentPosts.asStateFlow()
+
+    private val _myRecruitmentPostsLoading = MutableStateFlow(false)
+    val myRecruitmentPostsLoading: StateFlow<Boolean> = _myRecruitmentPostsLoading.asStateFlow()
+
+    private val _myRecruitmentPostsLoadingMore = MutableStateFlow(false)
+    val myRecruitmentPostsLoadingMore: StateFlow<Boolean> = _myRecruitmentPostsLoadingMore.asStateFlow()
+
+    private val _myRecruitmentPostsError = MutableStateFlow<String?>(null)
+    val myRecruitmentPostsError: StateFlow<String?> = _myRecruitmentPostsError.asStateFlow()
+
+    private val _myRecruitmentPostsHasMore = MutableStateFlow(false)
+    val myRecruitmentPostsHasMore: StateFlow<Boolean> = _myRecruitmentPostsHasMore.asStateFlow()
+
+    private val _myRecruitmentPostsNextCursor = MutableStateFlow<String?>(null)
+    private val _myRecruitmentPostsSnapshotToken = MutableStateFlow<String?>(null)
+
+    private val _recruitmentPostMutationBusy = MutableStateFlow(false)
+    val recruitmentPostMutationBusy: StateFlow<Boolean> = _recruitmentPostMutationBusy.asStateFlow()
+
+    private val _recruitmentPostMutationError = MutableStateFlow<String?>(null)
+    val recruitmentPostMutationError: StateFlow<String?> = _recruitmentPostMutationError.asStateFlow()
+
+    private val _recruitmentPostStaleReloadedItem = MutableStateFlow<RecruitmentPostItem?>(null)
+    val recruitmentPostStaleReloadedItem: StateFlow<RecruitmentPostItem?> = _recruitmentPostStaleReloadedItem.asStateFlow()
+
     private var recruitmentPostsFetchJob: Job? = null
     private var recruitmentPostsFetchToken: Long = 0L
+    private var myRecruitmentPostsFetchJob: Job? = null
+    private var myRecruitmentPostsFetchToken: Long = 0L
+    private var recruitmentPostContextFetchJob: Job? = null
+    private var recruitmentPostContextFetchToken: Long = 0L
     private var recruitmentPostDetailFetchJob: Job? = null
     private var recruitmentPostDetailFetchToken: Long = 0L
+    private var pendingRecruitmentWriteKey: Pair<String, String>? = null
+    private var pendingRecruitmentWithdrawKey: Pair<String, String>? = null
 
     // HRPartner Bulletins (Remote API when BULLETIN_REMOTE_API_ENABLED == true)
     private val _bulletins = MutableStateFlow<List<HrpBulletinItem>>(emptyList())
@@ -1099,6 +1147,12 @@ class MiniBiViewModel internal constructor(
         ++recruitmentPostsFetchToken
         recruitmentPostsFetchJob?.cancel()
         recruitmentPostsFetchJob = null
+        ++myRecruitmentPostsFetchToken
+        myRecruitmentPostsFetchJob?.cancel()
+        myRecruitmentPostsFetchJob = null
+        ++recruitmentPostContextFetchToken
+        recruitmentPostContextFetchJob?.cancel()
+        recruitmentPostContextFetchJob = null
         ++recruitmentPostDetailFetchToken
         recruitmentPostDetailFetchJob?.cancel()
         recruitmentPostDetailFetchJob = null
@@ -1886,6 +1940,16 @@ class MiniBiViewModel internal constructor(
         currentPassword: String,
         newPassword: String,
         confirmPassword: String
+    ) = changeAccountPassword(
+        currentPassword = currentPassword,
+        newPassword = newPassword,
+        confirmPassword = confirmPassword
+    )
+
+    fun changeAccountPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
     ) {
         if (_partnerChangePasswordBusy.value) return
         val guard = captureMutationSessionGuard()
@@ -1900,18 +1964,46 @@ class MiniBiViewModel internal constructor(
                     confirmPassword = confirmPassword
                 )
                 if (!isMutationSessionStillValid(guard)) return@launch
-                _partnerChangePasswordSuccess.value = "Đổi mật khẩu thành công. Đang làm mới phiên đăng nhập..."
-                bootstrapSession()
+                _partnerChangePasswordSuccess.value = "Đổi mật khẩu thành công. Phiên đăng nhập đã được làm mới."
+                val refreshRes = repository.bootstrapSession(scheduleOutboxWork = false)
+                if (refreshRes.isSuccess) {
+                    val baseActor = refreshRes.getOrThrow()
+                    val resolvedActor = if (baseActor.isPartner) {
+                        baseActor
+                    } else {
+                        repository.syncDirectEntrySession(baseActor)
+                            ?: baseActor.copy(allowedWorkerTabs = emptyList())
+                    }
+                    bindActorGeneration(resolvedActor)
+                } else {
+                    val refreshErr = refreshRes.exceptionOrNull() as? BackendApiException
+                    if (refreshErr?.kind == BackendFailureKind.UNAUTHENTICATED ||
+                        refreshErr?.kind == BackendFailureKind.FORBIDDEN
+                    ) {
+                        resetSessionScopedViewModelState()
+                    }
+                }
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(guard)) return@launch
+                val normalizedCode = e.backendCode?.trim()?.uppercase(Locale.ROOT)
+                if (e.statusCode == 401 || e.kind == BackendFailureKind.UNAUTHENTICATED) {
+                    if (normalizedCode == "AUTH_INVALID_CURRENT_PASSWORD") {
+                        _partnerChangePasswordError.value = e.message
+                    } else {
+                        // Session is genuinely invalid/expired -> clear local session and return to Login
+                        resetSessionScopedViewModelState()
+                        repository.clearLocalSessionAndCache()
+                        _loginError.value = e.message
+                    }
+                } else {
+                    _partnerChangePasswordError.value = e.message
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
                 if (!isMutationSessionStillValid(guard)) return@launch
-                _partnerChangePasswordError.value = (e as? BackendApiException)?.message
-                    ?: e.message
-                    ?: "Không thể đổi mật khẩu."
+                _partnerChangePasswordError.value = e.message ?: "Không thể đổi mật khẩu."
             } finally {
-                if (isMutationSessionStillValid(guard)) {
-                    _partnerChangePasswordBusy.value = false
-                }
+                _partnerChangePasswordBusy.value = false
             }
         }
     }
@@ -8195,6 +8287,15 @@ class MiniBiViewModel internal constructor(
         recruitmentPostsFetchJob = null
         _recruitmentPostsLoading.value = false
         _recruitmentPostsLoadingMore.value = false
+        ++myRecruitmentPostsFetchToken
+        myRecruitmentPostsFetchJob?.cancel()
+        myRecruitmentPostsFetchJob = null
+        _myRecruitmentPostsLoading.value = false
+        _myRecruitmentPostsLoadingMore.value = false
+        ++recruitmentPostContextFetchToken
+        recruitmentPostContextFetchJob?.cancel()
+        recruitmentPostContextFetchJob = null
+        _recruitmentPostContextLoading.value = false
         ++recruitmentPostDetailFetchToken
         recruitmentPostDetailFetchJob?.cancel()
         recruitmentPostDetailFetchJob = null
@@ -8203,6 +8304,7 @@ class MiniBiViewModel internal constructor(
 
     fun resetRecruitmentPostsState() {
         cancelInFlightRecruitmentPostRequests()
+        _recruitmentPostsActiveTab.value = "published"
         _recruitmentPosts.value = emptyList()
         _recruitmentTotalCount.value = null
         _recruitmentIndustrialParks.value = emptyList()
@@ -8214,11 +8316,453 @@ class MiniBiViewModel internal constructor(
         _recruitmentPostsSnapshotToken.value = null
         _recruitmentPostsAccessDenied.value = false
         _recruitmentPostsFeatureUnavailable.value = false
+        _recruitmentPostContext.value = null
+        _recruitmentPostContextError.value = null
+        _myRecruitmentPosts.value = emptyList()
+        _myRecruitmentPostsError.value = null
+        _myRecruitmentPostsHasMore.value = false
+        _myRecruitmentPostsNextCursor.value = null
+        _myRecruitmentPostsSnapshotToken.value = null
+        _recruitmentPostMutationBusy.value = false
+        _recruitmentPostMutationError.value = null
+        _recruitmentPostStaleReloadedItem.value = null
+        pendingRecruitmentWriteKey = null
+        pendingRecruitmentWithdrawKey = null
         _selectedRecruitmentPostDetail.value = null
         _recruitmentPostDetailError.value = null
         _recruitmentPostDetailBriefId.value = null
         _selectedRecruitmentIndustrialParkId.value = null
         _selectedRecruitmentLaborTypeKey.value = null
+    }
+
+    fun selectRecruitmentPostsTab(tabKey: String) {
+        val target = if (tabKey == "mine") "mine" else "published"
+        if (_recruitmentPostsActiveTab.value == target) return
+        _recruitmentPostsActiveTab.value = target
+        if (target == "mine") {
+            if (_recruitmentPostContext.value == null && !_recruitmentPostContextLoading.value) {
+                loadRecruitmentPostContext(force = true)
+            }
+            if (_myRecruitmentPosts.value.isEmpty() && !_myRecruitmentPostsLoading.value && !_recruitmentPostsAccessDenied.value) {
+                loadMyRecruitmentPosts(reset = true)
+            }
+        }
+    }
+
+    fun clearRecruitmentPostMutationState() {
+        _recruitmentPostMutationError.value = null
+        _recruitmentPostStaleReloadedItem.value = null
+        pendingRecruitmentWriteKey = null
+        pendingRecruitmentWithdrawKey = null
+    }
+
+    private fun resolveRecruitmentWriteIdempotencyKey(fingerprint: String): String {
+        val current = pendingRecruitmentWriteKey
+        if (current != null && current.first == fingerprint) {
+            return current.second
+        }
+        val fresh = UUID.randomUUID().toString()
+        pendingRecruitmentWriteKey = fingerprint to fresh
+        return fresh
+    }
+
+    private fun resolveRecruitmentWithdrawIdempotencyKey(briefId: String, expectedVersion: Int): String {
+        val fingerprint = "$briefId:$expectedVersion"
+        val current = pendingRecruitmentWithdrawKey
+        if (current != null && current.first == fingerprint) {
+            return current.second
+        }
+        val fresh = UUID.randomUUID().toString()
+        pendingRecruitmentWithdrawKey = fingerprint to fresh
+        return fresh
+    }
+
+    fun loadRecruitmentPostContext(
+        force: Boolean = false,
+        actorOverride: AppActor? = null
+    ) {
+        if (!force && (_recruitmentPostContext.value != null || _recruitmentPostContextLoading.value)) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedUserId = actor.appUserId
+        val token = ++recruitmentPostContextFetchToken
+        recruitmentPostContextFetchJob?.cancel()
+        _recruitmentPostContextLoading.value = true
+        _recruitmentPostContextError.value = null
+
+        recruitmentPostContextFetchJob = viewModelScope.launch {
+            try {
+                val context = repository.recruitmentPostService.getRecruitmentPostContext()
+                if (token != recruitmentPostContextFetchToken || !isSessionValid(expectedGen, expectedUserId)) {
+                    return@launch
+                }
+                _recruitmentPostContext.value = context
+                _recruitmentPostContextError.value = null
+            } catch (e: BackendApiException) {
+                if (token != recruitmentPostContextFetchToken) return@launch
+                val code = e.backendCode?.trim()?.uppercase(Locale.ROOT)
+                if (e.kind == BackendFailureKind.UNAUTHENTICATED || e.statusCode == 401 || code == "UNAUTHENTICATED") {
+                    resetRecruitmentPostsState()
+                    return@launch
+                }
+                if (!isSessionValid(expectedGen, expectedUserId)) return@launch
+                if (e.kind == BackendFailureKind.FORBIDDEN ||
+                    e.statusCode == 403 ||
+                    code == "ACTOR_NOT_AVAILABLE" ||
+                    code == "RECRUITMENT_POST_ACCESS_DENIED"
+                ) {
+                    _recruitmentPostContext.value = null
+                    _recruitmentPostContextError.value = RecruitmentPostContract.errorMessageForCode(
+                        code ?: "RECRUITMENT_POST_ACCESS_DENIED"
+                    )
+                } else {
+                    _recruitmentPostContextError.value = e.message.ifBlank {
+                        RecruitmentPostContract.errorMessageForCode(code)
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (token != recruitmentPostContextFetchToken || !isSessionValid(expectedGen, expectedUserId)) {
+                    return@launch
+                }
+                _recruitmentPostContextError.value = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+            } finally {
+                if (token == recruitmentPostContextFetchToken && isSessionValid(expectedGen, expectedUserId)) {
+                    _recruitmentPostContextLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadMyRecruitmentPosts(
+        reset: Boolean = true,
+        actorOverride: AppActor? = null
+    ) {
+        loadMyRecruitmentPostsInternal(reset = reset, actorOverride = actorOverride, isSnapshotInvalidRetry = false)
+    }
+
+    fun loadMoreMyRecruitmentPosts(actorOverride: AppActor? = null) {
+        if (!_myRecruitmentPostsHasMore.value || _myRecruitmentPostsLoading.value || _myRecruitmentPostsLoadingMore.value) {
+            return
+        }
+        loadMyRecruitmentPostsInternal(reset = false, actorOverride = actorOverride, isSnapshotInvalidRetry = false)
+    }
+
+    private fun loadMyRecruitmentPostsInternal(
+        reset: Boolean,
+        actorOverride: AppActor?,
+        isSnapshotInvalidRetry: Boolean
+    ) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedUserId = actor.appUserId
+        val token = ++myRecruitmentPostsFetchToken
+        myRecruitmentPostsFetchJob?.cancel()
+
+        val cursorToSend = if (reset) null else _myRecruitmentPostsNextCursor.value?.trim()?.takeIf { it.isNotEmpty() }
+        val snapshotToSend = if (reset) null else _myRecruitmentPostsSnapshotToken.value?.trim()?.takeIf { it.isNotEmpty() }
+        if (!reset && (cursorToSend == null || snapshotToSend == null)) return
+
+        if (reset) {
+            _myRecruitmentPostsLoading.value = true
+            _myRecruitmentPostsLoadingMore.value = false
+        } else {
+            _myRecruitmentPostsLoadingMore.value = true
+        }
+        _myRecruitmentPostsError.value = null
+
+        myRecruitmentPostsFetchJob = viewModelScope.launch {
+            var retryingSnapshot = false
+            try {
+                val res = repository.recruitmentPostService.listMyRecruitmentPosts(
+                    pageSize = RecruitmentPostContract.DEFAULT_PAGE_SIZE,
+                    cursor = cursorToSend,
+                    snapshotToken = snapshotToSend
+                )
+                if (token != myRecruitmentPostsFetchToken || !isSessionValid(expectedGen, expectedUserId)) {
+                    return@launch
+                }
+                _myRecruitmentPosts.value = if (reset) {
+                    res.items
+                } else {
+                    RecruitmentPostContract.mergeUniqueItems(_myRecruitmentPosts.value, res.items)
+                }
+                _myRecruitmentPostsHasMore.value = res.hasMore
+                _myRecruitmentPostsNextCursor.value = res.nextCursor
+                _myRecruitmentPostsSnapshotToken.value = res.snapshotToken
+                _myRecruitmentPostsError.value = null
+            } catch (e: BackendApiException) {
+                if (token != myRecruitmentPostsFetchToken) return@launch
+                val code = e.backendCode?.trim()?.uppercase(Locale.ROOT)
+                if (e.kind == BackendFailureKind.UNAUTHENTICATED || e.statusCode == 401 || code == "UNAUTHENTICATED") {
+                    resetRecruitmentPostsState()
+                    return@launch
+                }
+                if (!isSessionValid(expectedGen, expectedUserId)) return@launch
+                if (code == "RECRUITMENT_POST_SNAPSHOT_INVALID" && !isSnapshotInvalidRetry) {
+                    retryingSnapshot = true
+                    _myRecruitmentPostsLoading.value = false
+                    _myRecruitmentPostsLoadingMore.value = false
+                    loadMyRecruitmentPostsInternal(reset = true, actorOverride = actorOverride, isSnapshotInvalidRetry = true)
+                    return@launch
+                }
+                if (e.kind == BackendFailureKind.FORBIDDEN ||
+                    e.statusCode == 403 ||
+                    code == "ACTOR_NOT_AVAILABLE" ||
+                    code == "RECRUITMENT_POST_ACCESS_DENIED"
+                ) {
+                    _myRecruitmentPosts.value = emptyList()
+                    _myRecruitmentPostsHasMore.value = false
+                    _myRecruitmentPostsError.value = RecruitmentPostContract.errorMessageForCode(
+                        code ?: "RECRUITMENT_POST_ACCESS_DENIED"
+                    )
+                } else {
+                    _myRecruitmentPostsError.value = e.message.ifBlank {
+                        RecruitmentPostContract.errorMessageForCode(code)
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (token != myRecruitmentPostsFetchToken || !isSessionValid(expectedGen, expectedUserId)) {
+                    return@launch
+                }
+                _myRecruitmentPostsError.value = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+            } finally {
+                if (!retryingSnapshot && token == myRecruitmentPostsFetchToken && isSessionValid(expectedGen, expectedUserId)) {
+                    _myRecruitmentPostsLoading.value = false
+                    _myRecruitmentPostsLoadingMore.value = false
+                }
+            }
+        }
+    }
+
+    private fun applyUpdatedPostItemAcrossLists(updated: RecruitmentPostItem) {
+        if (_selectedRecruitmentPostDetail.value?.briefId == updated.briefId) {
+            _selectedRecruitmentPostDetail.value = updated
+        }
+        val currentMine = _myRecruitmentPosts.value
+        _myRecruitmentPosts.value = if (currentMine.any { it.briefId == updated.briefId }) {
+            currentMine.map { if (it.briefId == updated.briefId) updated else it }
+        } else {
+            listOf(updated) + currentMine
+        }
+        val currentPublished = _recruitmentPosts.value
+        if (updated.status == "WITHDRAWN") {
+            _recruitmentPosts.value = currentPublished.filterNot { it.briefId == updated.briefId }
+        } else if (currentPublished.any { it.briefId == updated.briefId }) {
+            _recruitmentPosts.value = currentPublished.map { if (it.briefId == updated.briefId) updated else it }
+        }
+    }
+
+    fun submitCreateRecruitmentPost(
+        projectId: String,
+        industrialParkId: String,
+        content: RecruitmentPostContentInput,
+        actorOverride: AppActor? = null,
+        onSuccess: (RecruitmentPostMutationResult) -> Unit = {}
+    ) {
+        if (_recruitmentPostMutationBusy.value) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        val guard = captureMutationSessionGuard()
+        val fingerprint = try {
+            val body = RecruitmentPostContract.buildCreateBody(projectId, industrialParkId, content)
+            "create|${body.toString()}"
+        } catch (e: BackendApiException) {
+            _recruitmentPostMutationError.value = e.message
+            return
+        }
+        val idempotencyKey = resolveRecruitmentWriteIdempotencyKey(fingerprint)
+        _recruitmentPostMutationBusy.value = true
+        _recruitmentPostMutationError.value = null
+        _recruitmentPostStaleReloadedItem.value = null
+
+        viewModelScope.launch {
+            try {
+                val res = repository.recruitmentPostService.createRecruitmentPost(
+                    projectId = projectId,
+                    industrialParkId = industrialParkId,
+                    content = content,
+                    idempotencyKey = idempotencyKey
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                pendingRecruitmentWriteKey = null
+                _recruitmentPostsActiveTab.value = "mine"
+                applyUpdatedPostItemAcrossLists(res.post)
+                loadMyRecruitmentPosts(reset = true, actorOverride = actor)
+                loadRecruitmentPosts(reset = true, actorOverride = actor)
+                showBanner("Đã đăng tin tuyển dụng mới.")
+                onSuccess(res)
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(guard)) return@launch
+                handleRecruitmentMutationError(e, briefId = null, actor = actor, isWithdraw = false)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _recruitmentPostMutationError.value = e.message
+                    ?: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+            } finally {
+                _recruitmentPostMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitUpdateRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        content: RecruitmentPostContentInput,
+        actorOverride: AppActor? = null,
+        onSuccess: (RecruitmentPostMutationResult) -> Unit = {}
+    ) {
+        if (_recruitmentPostMutationBusy.value) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        val guard = captureMutationSessionGuard()
+        val cleanBriefId = briefId.trim()
+        val fingerprint = try {
+            val body = RecruitmentPostContract.buildUpdateBody(expectedVersion, content)
+            "update|$cleanBriefId|${body.toString()}"
+        } catch (e: BackendApiException) {
+            _recruitmentPostMutationError.value = e.message
+            return
+        }
+        val idempotencyKey = resolveRecruitmentWriteIdempotencyKey(fingerprint)
+        _recruitmentPostMutationBusy.value = true
+        _recruitmentPostMutationError.value = null
+        _recruitmentPostStaleReloadedItem.value = null
+
+        viewModelScope.launch {
+            try {
+                val res = repository.recruitmentPostService.updateRecruitmentPost(
+                    briefId = cleanBriefId,
+                    expectedVersion = expectedVersion,
+                    content = content,
+                    idempotencyKey = idempotencyKey
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                pendingRecruitmentWriteKey = null
+                applyUpdatedPostItemAcrossLists(res.post)
+                loadMyRecruitmentPosts(reset = true, actorOverride = actor)
+                loadRecruitmentPosts(reset = true, actorOverride = actor)
+                showBanner("Đã cập nhật tin tuyển dụng.")
+                onSuccess(res)
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(guard)) return@launch
+                handleRecruitmentMutationError(e, briefId = cleanBriefId, actor = actor, isWithdraw = false)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _recruitmentPostMutationError.value = e.message
+                    ?: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+            } finally {
+                _recruitmentPostMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitWithdrawRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        actorOverride: AppActor? = null,
+        onSuccess: (RecruitmentPostMutationResult) -> Unit = {}
+    ) {
+        if (_recruitmentPostMutationBusy.value) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        val guard = captureMutationSessionGuard()
+        val cleanBriefId = briefId.trim()
+        val idempotencyKey = resolveRecruitmentWithdrawIdempotencyKey(cleanBriefId, expectedVersion)
+        _recruitmentPostMutationBusy.value = true
+        _recruitmentPostMutationError.value = null
+        _recruitmentPostStaleReloadedItem.value = null
+
+        viewModelScope.launch {
+            try {
+                val res = repository.recruitmentPostService.withdrawRecruitmentPost(
+                    briefId = cleanBriefId,
+                    expectedVersion = expectedVersion,
+                    idempotencyKey = idempotencyKey
+                )
+                if (!isMutationSessionStillValid(guard)) return@launch
+                pendingRecruitmentWithdrawKey = null
+                applyUpdatedPostItemAcrossLists(res.post)
+                loadMyRecruitmentPosts(reset = true, actorOverride = actor)
+                loadRecruitmentPosts(reset = true, actorOverride = actor)
+                showBanner("Đã rút tin tuyển dụng.")
+                onSuccess(res)
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(guard)) return@launch
+                handleRecruitmentMutationError(e, briefId = cleanBriefId, actor = actor, isWithdraw = true)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(guard)) return@launch
+                _recruitmentPostMutationError.value = e.message
+                    ?: RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_UNAVAILABLE")
+            } finally {
+                _recruitmentPostMutationBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun handleRecruitmentMutationError(
+        e: BackendApiException,
+        briefId: String?,
+        actor: AppActor,
+        isWithdraw: Boolean
+    ) {
+        val code = e.backendCode?.trim()?.uppercase(Locale.ROOT)
+        if (e.kind == BackendFailureKind.UNAUTHENTICATED || e.statusCode == 401 || code == "UNAUTHENTICATED") {
+            resetRecruitmentPostsState()
+            return
+        }
+        // Keep Idempotency-Key ONLY on transient network/timeout/5xx retries
+        if (e.kind != BackendFailureKind.NETWORK && e.kind != BackendFailureKind.SERVER_UNAVAILABLE) {
+            if (isWithdraw) pendingRecruitmentWithdrawKey = null else pendingRecruitmentWriteKey = null
+        }
+        when {
+            e.kind == BackendFailureKind.FORBIDDEN ||
+                e.statusCode == 403 ||
+                code == "RECRUITMENT_POST_ACCESS_DENIED" ||
+                code == "ACTOR_NOT_AVAILABLE" -> {
+                _recruitmentPostMutationError.value = RecruitmentPostContract.errorMessageForCode(
+                    code ?: "RECRUITMENT_POST_ACCESS_DENIED"
+                )
+                loadRecruitmentPostContext(force = true, actorOverride = actor)
+            }
+            code == "RECRUITMENT_POST_STALE" && !briefId.isNullOrBlank() -> {
+                _recruitmentPostMutationError.value = RecruitmentPostContract.errorMessageForCode(code)
+                val latest = runCatching {
+                    repository.recruitmentPostService.getRecruitmentPostDetail(briefId)
+                }.onFailure { it.rethrowIfCancelled() }.getOrNull()
+                if (latest != null) {
+                    applyUpdatedPostItemAcrossLists(latest)
+                    _recruitmentPostStaleReloadedItem.value = latest
+                }
+            }
+            code == "RECRUITMENT_POST_ALREADY_WITHDRAWN" && !briefId.isNullOrBlank() -> {
+                _recruitmentPostMutationError.value = RecruitmentPostContract.errorMessageForCode(code)
+                _recruitmentPosts.value = _recruitmentPosts.value.filterNot { it.briefId == briefId }
+                val latest = runCatching {
+                    repository.recruitmentPostService.getRecruitmentPostDetail(briefId)
+                }.onFailure { it.rethrowIfCancelled() }.getOrNull()
+                if (latest != null) {
+                    applyUpdatedPostItemAcrossLists(latest)
+                } else {
+                    _myRecruitmentPosts.value = _myRecruitmentPosts.value.map { existing ->
+                        if (existing.briefId == briefId) {
+                            existing.copy(
+                                status = "WITHDRAWN",
+                                allowedActions = existing.allowedActions.copy(canEdit = false, canWithdraw = false)
+                            )
+                        } else existing
+                    }
+                }
+            }
+            else -> {
+                _recruitmentPostMutationError.value = if (code != null && RecruitmentPostContract.ERROR_MESSAGES.containsKey(code)) {
+                    RecruitmentPostContract.errorMessageForCode(code)
+                } else {
+                    e.message.ifBlank { RecruitmentPostContract.errorMessageForCode(code) }
+                }
+            }
+        }
     }
 
     fun setRecruitmentIndustrialParkFilter(parkId: String?) {
@@ -8604,8 +9148,16 @@ class MiniBiViewModel internal constructor(
                 }
                 _selectedRecruitmentPostDetail.value = item
                 _recruitmentPostDetailError.value = null
+                val currentMine = _myRecruitmentPosts.value
+                if (currentMine.any { it.briefId == item.briefId }) {
+                    _myRecruitmentPosts.value = currentMine.map { existing ->
+                        if (existing.briefId == item.briefId) item else existing
+                    }
+                }
                 val currentList = _recruitmentPosts.value
-                if (currentList.any { it.briefId == item.briefId }) {
+                if (item.status == "WITHDRAWN") {
+                    _recruitmentPosts.value = currentList.filterNot { it.briefId == item.briefId }
+                } else if (currentList.any { it.briefId == item.briefId }) {
                     _recruitmentPosts.value = currentList.map { existing ->
                         if (existing.briefId == item.briefId) item else existing
                     }

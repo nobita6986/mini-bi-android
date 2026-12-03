@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
@@ -34,7 +35,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +80,8 @@ import com.example.data.RecruitmentPostItem
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
+import com.example.ui.components.HrpSegmentedTabItem
+import com.example.ui.components.HrpSegmentedTabRow
 import com.example.ui.components.HrpSkeletonCard
 import com.example.ui.components.HrpStatusBadge
 import com.example.ui.components.hrpCardSurface
@@ -105,11 +111,44 @@ fun RecruitmentPostsScreen(
     val detailBriefId by viewModel.recruitmentPostDetailBriefId.collectAsState()
     val selectedParkId by viewModel.selectedRecruitmentIndustrialParkId.collectAsState()
     val selectedLaborTypeKey by viewModel.selectedRecruitmentLaborTypeKey.collectAsState()
+    val activeTab by viewModel.recruitmentPostsActiveTab.collectAsState()
+    val postContext by viewModel.recruitmentPostContext.collectAsState()
+    val postContextLoading by viewModel.recruitmentPostContextLoading.collectAsState()
+    val postContextError by viewModel.recruitmentPostContextError.collectAsState()
+    val myItems by viewModel.myRecruitmentPosts.collectAsState()
+    val myLoading by viewModel.myRecruitmentPostsLoading.collectAsState()
+    val myLoadingMore by viewModel.myRecruitmentPostsLoadingMore.collectAsState()
+    val myError by viewModel.myRecruitmentPostsError.collectAsState()
+    val myHasMore by viewModel.myRecruitmentPostsHasMore.collectAsState()
+    val mutationBusy by viewModel.recruitmentPostMutationBusy.collectAsState()
+    val mutationError by viewModel.recruitmentPostMutationError.collectAsState()
+    val currentActor by viewModel.currentActor.collectAsState()
     val haptic = LocalHapticFeedback.current
 
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    var editorDialogSpec by remember { mutableStateOf<Pair<RecruitmentPostEditorMode, RecruitmentPostItem?>?>(null) }
+    var pendingEditorRequest by remember { mutableStateOf<Pair<RecruitmentPostEditorMode, String>?>(null) }
+    var withdrawTarget by remember { mutableStateOf<RecruitmentPostItem?>(null) }
+
+    LaunchedEffect(Unit) {
         if (!accessDenied && !featureUnavailable && error == null && items.isEmpty() && !loading) {
             viewModel.loadRecruitmentPosts(reset = true)
+        }
+    }
+
+    LaunchedEffect(selectedDetail, detailError, detailBriefId, detailLoading, pendingEditorRequest) {
+        val pending = pendingEditorRequest ?: return@LaunchedEffect
+        val loaded = selectedDetail
+        if (loaded != null && loaded.briefId == pending.second) {
+            pendingEditorRequest = null
+            viewModel.closeRecruitmentPostDetail()
+            editorDialogSpec = pending.first to loaded
+        } else if (!detailError.isNullOrBlank()) {
+            val errMsg = detailError.orEmpty()
+            pendingEditorRequest = null
+            viewModel.closeRecruitmentPostDetail()
+            viewModel.showBanner(errMsg, isError = true)
+        } else if (!detailLoading && detailBriefId == null) {
+            pendingEditorRequest = null
         }
     }
 
@@ -248,9 +287,30 @@ fun RecruitmentPostsScreen(
         }
     }
 
+    val canCreatePost = postContext?.canCreate == true && postContext?.managedProjects?.isNotEmpty() == true
+    val sectionTabs = remember {
+        listOf(
+            HrpSegmentedTabItem(
+                key = "published",
+                label = "Tin đang tuyển",
+                testTag = "recruitment_tab_published"
+            ),
+            HrpSegmentedTabItem(
+                key = "mine",
+                label = "Tin của tôi",
+                testTag = "recruitment_tab_mine"
+            )
+        )
+    }
+
     val onRefresh: () -> Unit = {
         HrpHaptics.tick(haptic)
-        viewModel.loadRecruitmentPosts(reset = true)
+        if (activeTab == "mine") {
+            viewModel.loadRecruitmentPostContext(force = true)
+            viewModel.loadMyRecruitmentPosts(reset = true)
+        } else {
+            viewModel.loadRecruitmentPosts(reset = true)
+        }
     }
 
     Column(
@@ -290,7 +350,7 @@ fun RecruitmentPostsScreen(
                         fontWeight = FontWeight.Bold,
                         color = SemanticColors.TextPrimary
                     )
-                    if (cardModels.isNotEmpty() || totalPublishedJobs > 0) {
+                    if (activeTab == "published" && (cardModels.isNotEmpty() || totalPublishedJobs > 0)) {
                         val badgeText = if (hasActiveFilter) {
                             "$activeFilterJobCount/$totalPublishedJobs"
                         } else {
@@ -301,10 +361,56 @@ fun RecruitmentPostsScreen(
                             containerColor = SemanticColors.InfoBg,
                             contentColor = SemanticColors.InfoText
                         )
+                    } else if (activeTab == "mine" && myItems.isNotEmpty()) {
+                        HrpStatusBadge(
+                            text = "${myItems.size}",
+                            containerColor = SemanticColors.InfoBg,
+                            contentColor = SemanticColors.InfoText
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (canCreatePost) {
+                        Button(
+                            onClick = {
+                                HrpHaptics.tick(haptic)
+                                viewModel.clearRecruitmentPostMutationState()
+                                editorDialogSpec = RecruitmentPostEditorMode.CREATE to null
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("recruitment_create_post_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Đăng tin",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
-                if (cardModels.isNotEmpty() || hasActiveFilter || totalPublishedJobs > 0) {
+                HrpSegmentedTabRow(
+                    items = sectionTabs,
+                    selectedKey = activeTab,
+                    onSelect = { key ->
+                        HrpHaptics.tick(haptic)
+                        viewModel.selectRecruitmentPostsTab(key)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                        .testTag("recruitment_tab_row")
+                )
+
+                if (activeTab == "published" && (cardModels.isNotEmpty() || hasActiveFilter || totalPublishedJobs > 0)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -507,6 +613,214 @@ fun RecruitmentPostsScreen(
         HorizontalDivider(color = SemanticColors.SurfaceBorder)
 
         when {
+            activeTab == "mine" -> {
+                val managedProjectIds = remember(postContext) {
+                    postContext?.managedProjects?.map { it.projectId }?.toSet().orEmpty()
+                }
+                val effectiveMineError = myError ?: if (myItems.isEmpty()) postContextError else null
+                when {
+                    (myLoading || postContextLoading) && myItems.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                                .testTag("recruitment_my_posts_loading"),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            repeat(3) { HrpSkeletonCard(lineCount = 4, showAvatar = false) }
+                        }
+                    }
+                    effectiveMineError != null && myItems.isEmpty() -> {
+                        RecruitmentPostStatusBox(
+                            title = "Không thể tải Tin của tôi",
+                            message = effectiveMineError,
+                            actionLabel = "Thử lại",
+                            onAction = onRefresh,
+                            testTag = "recruitment_my_posts_error_box"
+                        )
+                    }
+                    myItems.isEmpty() -> {
+                        PullToRefreshBox(
+                            isRefreshing = myLoading,
+                            onRefresh = onRefresh,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                RecruitmentPostStatusBox(
+                                    title = "Chưa có tin tuyển dụng nào",
+                                    message = if (canCreatePost) {
+                                        "Bấm Đăng tin ở góc trên để tạo tin tuyển dụng mới."
+                                    } else {
+                                        "Bạn chưa có tin tuyển dụng nào trong phạm vi phụ trách."
+                                    },
+                                    actionLabel = if (canCreatePost) "Đăng tin" else "Làm mới",
+                                    onAction = {
+                                        if (canCreatePost) {
+                                            viewModel.clearRecruitmentPostMutationState()
+                                            editorDialogSpec = RecruitmentPostEditorMode.CREATE to null
+                                        } else {
+                                            onRefresh()
+                                        }
+                                    },
+                                    testTag = "recruitment_my_posts_empty_box"
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        PullToRefreshBox(
+                            isRefreshing = myLoading && myItems.isNotEmpty(),
+                            onRefresh = onRefresh,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("recruitment_my_posts_list"),
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (!effectiveMineError.isNullOrBlank()) {
+                                    item(key = "mine_inline_error") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .hrpCardSurface(
+                                                    containerColor = SemanticColors.ErrorBg,
+                                                    borderColor = SemanticColors.ErrorBorder
+                                                )
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = effectiveMineError,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.ErrorText,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = onRefresh) {
+                                                Text("Thử lại", color = SemanticColors.ErrorText, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                itemsIndexed(myItems, key = { _, it -> it.briefId }) { idx, item ->
+                                    val card = RecruitmentPostContract.toCardViewModel(item)
+                                    val canEdit = item.status == "PUBLISHED" && item.allowedActions.canEdit
+                                    val canWithdraw = item.status == "PUBLISHED" && item.allowedActions.canWithdraw
+                                    val canRepost = item.status == "WITHDRAWN" &&
+                                        canCreatePost &&
+                                        item.project.projectId in managedProjectIds
+
+                                    RecruitmentPostSummaryCard(
+                                        index = idx + 1,
+                                        card = card,
+                                        onOpenDetail = { viewModel.openRecruitmentPostDetail(item.briefId) },
+                                        showStatusBadge = true,
+                                        actionFooter = if (canEdit || canWithdraw || canRepost) {
+                                            {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    if (canEdit) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                HrpHaptics.tick(haptic)
+                                                                viewModel.clearRecruitmentPostMutationState()
+                                                                pendingEditorRequest = RecruitmentPostEditorMode.EDIT to item.briefId
+                                                                viewModel.openRecruitmentPostDetail(item.briefId)
+                                                            },
+                                                            shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(36.dp)
+                                                                .testTag("recruitment_post_edit_btn_${item.briefId}")
+                                                        ) {
+                                                            Text("Sửa", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                    if (canWithdraw) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                HrpHaptics.tick(haptic)
+                                                                viewModel.clearRecruitmentPostMutationState()
+                                                                withdrawTarget = item
+                                                            },
+                                                            shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SemanticColors.ErrorText),
+                                                            border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(36.dp)
+                                                                .testTag("recruitment_post_withdraw_btn_${item.briefId}")
+                                                        ) {
+                                                            Text("Rút tin", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                    if (canRepost) {
+                                                        Button(
+                                                            onClick = {
+                                                                HrpHaptics.tick(haptic)
+                                                                viewModel.clearRecruitmentPostMutationState()
+                                                                editorDialogSpec = RecruitmentPostEditorMode.REPOST to item
+                                                            },
+                                                            shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(36.dp)
+                                                                .testTag("recruitment_post_repost_btn_${item.briefId}")
+                                                        ) {
+                                                            Text("Đăng lại", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else null
+                                    )
+                                }
+
+                                if (myHasMore) {
+                                    item(key = "mine_load_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.loadMoreMyRecruitmentPosts() },
+                                                enabled = !myLoading && !myLoadingMore,
+                                                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(44.dp)
+                                                    .testTag("recruitment_my_posts_load_more_button")
+                                            ) {
+                                                if (myLoadingMore) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Đang tải thêm…")
+                                                } else {
+                                                    Text("Tải thêm", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             accessDenied -> {
                 RecruitmentPostStatusBox(
                     title = "Từ chối truy cập",
@@ -697,14 +1011,119 @@ fun RecruitmentPostsScreen(
         }
     }
 
-    if (!detailBriefId.isNullOrBlank()) {
+    if (!detailBriefId.isNullOrBlank() && pendingEditorRequest == null) {
+        val currentDetail = selectedDetail
+        val managedProjectIds = remember(postContext) {
+            postContext?.managedProjects?.map { it.projectId }?.toSet().orEmpty()
+        }
+        val canEditDetail = currentDetail != null &&
+            currentDetail.status == "PUBLISHED" &&
+            currentDetail.allowedActions.canEdit &&
+            postContext != null
+        val canWithdrawDetail = currentDetail != null &&
+            currentDetail.status == "PUBLISHED" &&
+            currentDetail.allowedActions.canWithdraw
+        val canRepostDetail = currentDetail != null &&
+            currentDetail.status == "WITHDRAWN" &&
+            canCreatePost &&
+            currentDetail.project.projectId in managedProjectIds
+
         RecruitmentPostDetailDialog(
             briefId = detailBriefId.orEmpty(),
-            item = selectedDetail,
+            item = currentDetail,
             loading = detailLoading,
             error = detailError,
             onRetry = { viewModel.openRecruitmentPostDetail(detailBriefId.orEmpty()) },
-            onDismiss = { viewModel.closeRecruitmentPostDetail() }
+            onDismiss = { viewModel.closeRecruitmentPostDetail() },
+            onEdit = if (canEditDetail) {
+                {
+                    viewModel.clearRecruitmentPostMutationState()
+                    val postForEdit = currentDetail
+                    viewModel.closeRecruitmentPostDetail()
+                    editorDialogSpec = RecruitmentPostEditorMode.EDIT to postForEdit
+                }
+            } else null,
+            onWithdraw = if (canWithdrawDetail) {
+                {
+                    viewModel.clearRecruitmentPostMutationState()
+                    withdrawTarget = currentDetail
+                }
+            } else null,
+            onRepost = if (canRepostDetail) {
+                {
+                    viewModel.clearRecruitmentPostMutationState()
+                    val postForRepost = currentDetail
+                    viewModel.closeRecruitmentPostDetail()
+                    editorDialogSpec = RecruitmentPostEditorMode.REPOST to postForRepost
+                }
+            } else null
+        )
+    }
+
+    val activeEditorSpec = editorDialogSpec
+    val activeContext = postContext
+    if (activeEditorSpec != null && activeContext != null) {
+        RecruitmentPostEditorDialog(
+            mode = activeEditorSpec.first,
+            context = activeContext,
+            initialPost = activeEditorSpec.second,
+            defaultManagerName = currentActor?.displayName.orEmpty(),
+            viewModel = viewModel,
+            onDismiss = { editorDialogSpec = null }
+        )
+    }
+
+    val pendingWithdraw = withdrawTarget
+    if (pendingWithdraw != null) {
+        AlertDialog(
+            onDismissRequest = { if (!mutationBusy) withdrawTarget = null },
+            title = { Text("Xác nhận rút tin tuyển dụng", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Tin \"${pendingWithdraw.project.displayName}\" sẽ bị rút khỏi Tin đang tuyển và giữ lại trạng thái Đã rút trong Tin của tôi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextSecondary
+                    )
+                    if (!mutationError.isNullOrBlank()) {
+                        Text(
+                            text = mutationError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SemanticColors.ErrorText
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.submitWithdrawRecruitmentPost(
+                            briefId = pendingWithdraw.briefId,
+                            expectedVersion = pendingWithdraw.version,
+                            onSuccess = {
+                                withdrawTarget = null
+                                if (detailBriefId == pendingWithdraw.briefId) {
+                                    viewModel.closeRecruitmentPostDetail()
+                                }
+                            }
+                        )
+                    },
+                    enabled = !mutationBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = SemanticColors.ErrorLight),
+                    modifier = Modifier.testTag("recruitment_withdraw_confirm_button")
+                ) {
+                    Text(if (mutationBusy) "Đang rút…" else "Xác nhận rút tin")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { if (!mutationBusy) withdrawTarget = null },
+                    enabled = !mutationBusy
+                ) {
+                    Text("Đóng")
+                }
+            },
+            modifier = Modifier.testTag("recruitment_withdraw_confirm_dialog")
         )
     }
 }
@@ -825,7 +1244,9 @@ private fun RecruitmentFilterDropdownChip(
 private fun RecruitmentPostSummaryCard(
     index: Int,
     card: RecruitmentPostCardViewModel,
-    onOpenDetail: () -> Unit
+    onOpenDetail: () -> Unit,
+    showStatusBadge: Boolean = false,
+    actionFooter: (@Composable () -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
@@ -878,6 +1299,15 @@ private fun RecruitmentPostSummaryCard(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f)
             )
+            if (showStatusBadge) {
+                val isWithdrawn = card.status == "WITHDRAWN"
+                HrpStatusBadge(
+                    text = if (isWithdrawn) "Đã rút" else "Đang tuyển",
+                    containerColor = if (isWithdrawn) SemanticColors.SurfaceSubtle else SemanticColors.SuccessBg,
+                    contentColor = if (isWithdrawn) SemanticColors.TextSecondary else SemanticColors.SuccessText,
+                    modifier = Modifier.testTag("recruitment_post_status_${card.briefId}")
+                )
+            }
         }
 
         // Tier 2: Highlighted Salary & Income Range Banner
@@ -1024,6 +1454,10 @@ private fun RecruitmentPostSummaryCard(
                 )
             }
         }
+
+        if (actionFooter != null) {
+            actionFooter()
+        }
     }
 }
 
@@ -1047,7 +1481,10 @@ private fun RecruitmentPostDetailDialog(
     loading: Boolean,
     error: String?,
     onRetry: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+    onWithdraw: (() -> Unit)? = null,
+    onRepost: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val detail: RecruitmentPostDetailViewModel? = remember(item) {
@@ -1084,6 +1521,14 @@ private fun RecruitmentPostDetailDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (item?.status == "WITHDRAWN") {
+                        HrpStatusBadge(
+                            text = "Đã rút",
+                            containerColor = SemanticColors.SurfaceSubtle,
+                            contentColor = SemanticColors.TextSecondary,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
@@ -1453,6 +1898,56 @@ private fun RecruitmentPostDetailDialog(
                                     style = MaterialTheme.typography.bodySmall.tabularNums(),
                                     color = SemanticColors.TextSecondary
                                 )
+                                if (detail.status == "WITHDRAWN" && item?.withdrawnAt != null) {
+                                    Text(
+                                        text = "Đã rút lúc: ${RecruitmentPostContract.formatTimestampVi(item.withdrawnAt)} (${item.withdrawnByDisplayName ?: "—"})",
+                                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                        color = SemanticColors.ErrorText
+                                    )
+                                }
+                            }
+                        }
+
+                        if (onEdit != null || onWithdraw != null || onRepost != null) {
+                            HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (onEdit != null) {
+                                    OutlinedButton(
+                                        onClick = onEdit,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("recruitment_detail_edit_btn")
+                                    ) {
+                                        Text("Sửa")
+                                    }
+                                }
+                                if (onWithdraw != null) {
+                                    OutlinedButton(
+                                        onClick = onWithdraw,
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SemanticColors.ErrorText),
+                                        border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("recruitment_detail_withdraw_btn")
+                                    ) {
+                                        Text("Rút tin")
+                                    }
+                                }
+                                if (onRepost != null) {
+                                    Button(
+                                        onClick = onRepost,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("recruitment_detail_repost_btn")
+                                    ) {
+                                        Text("Đăng lại")
+                                    }
+                                }
                             }
                         }
                     }

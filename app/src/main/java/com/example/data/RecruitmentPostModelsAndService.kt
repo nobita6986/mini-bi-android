@@ -32,6 +32,89 @@ data class RecruitmentPostLaborTypeSummary(
     val jobCount: Int? = null
 )
 
+data class RecruitmentPostContextProvinceOption(
+    val provinceId: String,
+    val provinceCode: String,
+    val displayName: String,
+    val active: Boolean
+)
+
+data class RecruitmentPostContextIndustrialParkOption(
+    val industrialParkId: String,
+    val industrialParkCode: String,
+    val provinceId: String,
+    val displayName: String,
+    val active: Boolean
+)
+
+data class RecruitmentPostContextLaborTypeOption(
+    val laborTypeKey: String,
+    val displayName: String,
+    val active: Boolean
+)
+
+data class RecruitmentPostContext(
+    val canCreate: Boolean,
+    val managedProjects: List<RecruitmentPostProjectSummary>,
+    val filterProjects: List<RecruitmentPostProjectSummary>,
+    val provinces: List<RecruitmentPostContextProvinceOption>,
+    val industrialParks: List<RecruitmentPostContextIndustrialParkOption>,
+    val laborTypes: List<RecruitmentPostContextLaborTypeOption>
+)
+
+data class RecruitmentPostGeneralInput(
+    val customerName: String,
+    val investmentOrigin: String?,
+    val manufacturingIndustry: String?,
+    val jobDescription: String,
+    val environmentTypes: List<String>,
+    val workPostures: List<String>,
+    val shiftPattern: String,
+    val shiftDetails: String?,
+    val managerName: String,
+    val managerPhone: String,
+    val laborTypeKeys: List<String>,
+    val supplyScheduleText: String?,
+    val expectedHeadcount: Int?
+)
+
+data class RecruitmentPostContentInput(
+    val general: RecruitmentPostGeneralInput,
+    val candidate: RecruitmentPostCandidateSection,
+    val compensation: RecruitmentPostCompensationSection,
+    val documents: RecruitmentPostDocumentsSection
+) {
+    companion object {
+        fun fromExistingItem(item: RecruitmentPostItem): RecruitmentPostContentInput =
+            RecruitmentPostContentInput(
+                general = RecruitmentPostGeneralInput(
+                    customerName = item.general.customerName,
+                    investmentOrigin = item.general.investmentOrigin,
+                    manufacturingIndustry = item.general.manufacturingIndustry,
+                    jobDescription = item.general.jobDescription,
+                    environmentTypes = item.general.environmentTypes,
+                    workPostures = item.general.workPostures,
+                    shiftPattern = item.general.shiftPattern,
+                    shiftDetails = item.general.shiftDetails,
+                    managerName = item.general.managerName,
+                    managerPhone = item.general.managerPhone,
+                    laborTypeKeys = item.general.laborTypes.map { it.laborTypeKey },
+                    supplyScheduleText = item.general.supplyScheduleText,
+                    expectedHeadcount = item.general.expectedHeadcount
+                ),
+                candidate = item.candidate,
+                compensation = item.compensation,
+                documents = item.documents
+            )
+    }
+}
+
+data class RecruitmentPostMutationResult(
+    val post: RecruitmentPostItem,
+    val changed: Boolean,
+    val replayed: Boolean
+)
+
 data class RecruitmentPostGeneralSection(
     val customerName: String,
     val investmentOrigin: String?,
@@ -163,7 +246,14 @@ data class RecruitmentPostCardViewModel(
     val createdByDisplayName: String,
     val updatedAtDisplay: String,
     val industrialParkId: String = "",
-    val laborTypes: List<RecruitmentPostLaborTypeSummary> = emptyList()
+    val laborTypes: List<RecruitmentPostLaborTypeSummary> = emptyList(),
+    val status: String = "PUBLISHED",
+    val withdrawnAtDisplay: String? = null,
+    val projectId: String = "",
+    val allowedActions: RecruitmentPostAllowedActions = RecruitmentPostAllowedActions(
+        canEdit = false,
+        canWithdraw = false
+    )
 )
 
 data class RecruitmentPostDetailGeneralViewModel(
@@ -266,7 +356,7 @@ data class RecruitmentPostDetailViewModel(
 
 object RecruitmentPostContract {
     const val DEFAULT_PAGE_SIZE = 10
-    const val MAX_PAGE_SIZE = 10
+    const val MAX_PAGE_SIZE = 15
     const val AGE_MIN = 15
     const val AGE_MAX = 70
     const val MAX_EXPECTED_HEADCOUNT = 1_000_000
@@ -277,6 +367,8 @@ object RecruitmentPostContract {
     )
     private val PROJECT_ID_PATTERN = Regex("^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
     private val VND_STRING_PATTERN = Regex("^(0|[1-9][0-9]*)$")
+    private val MANAGER_PHONE_PATTERN = Regex("^[0-9+(). -]{6,32}$")
+    private val CONTROL_CHAR_PATTERN = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]")
     internal val LABOR_TYPE_KEY_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_]{0,63}$")
     internal val LOCATION_CODE_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     internal val ISO_TIMESTAMP_PATTERN = Regex(
@@ -446,17 +538,44 @@ object RecruitmentPostContract {
     )
 
     private val DETAIL_DATA_KEYS = setOf("post")
+    private val MUTATION_DATA_KEYS = setOf("post", "changed", "replayed")
+    private val CONTEXT_KEYS = setOf(
+        "can_create",
+        "managed_projects",
+        "filter_projects",
+        "provinces",
+        "industrial_parks",
+        "labor_types"
+    )
+    private val CONTEXT_PROVINCE_KEYS = setOf("province_id", "province_code", "display_name", "active")
+    private val CONTEXT_INDUSTRIAL_PARK_KEYS = setOf(
+        "industrial_park_id",
+        "industrial_park_code",
+        "province_id",
+        "display_name",
+        "active"
+    )
+    private val CONTEXT_LABOR_TYPE_KEYS = setOf("labor_type_key", "display_name", "active")
+
+    val ERROR_MESSAGES: Map<String, String> = mapOf(
+        "UNAUTHENTICATED" to "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+        "ACTOR_NOT_AVAILABLE" to "Tài khoản hiện không khả dụng.",
+        "RECRUITMENT_POST_ACCESS_DENIED" to "Bạn không có quyền thao tác với tin tuyển dụng này.",
+        "RECRUITMENT_POST_NOT_FOUND" to "Tin tuyển dụng không còn hiệu lực.",
+        "RECRUITMENT_POST_SNAPSHOT_INVALID" to "Danh sách tin tuyển dụng đã thay đổi, đang làm mới dữ liệu.",
+        "RECRUITMENT_POST_STALE" to "Tin tuyển dụng đã được cập nhật bởi phiên khác. Đang tải lại bản mới nhất.",
+        "RECRUITMENT_POST_ALREADY_WITHDRAWN" to "Tin tuyển dụng này đã được rút trước đó.",
+        "RECRUITMENT_POST_CONTENT_INVALID" to "Nội dung tin tuyển dụng chưa hợp lệ. Vui lòng kiểm tra lại các mục bắt buộc.",
+        "RECRUITMENT_POST_INPUT_INVALID" to "Dữ liệu gửi lên chưa đúng định dạng.",
+        "RECRUITMENT_POST_IDEMPOTENCY_CONFLICT" to "Yêu cầu trùng khóa thao tác nhưng nội dung đã thay đổi. Vui lòng gửi lại.",
+        "RECRUITMENT_POST_IDEMPOTENCY_INVALID" to "Mã chống gửi trùng không hợp lệ.",
+        "CLIENT_AUTHORITY_FIELD_FORBIDDEN" to "Yêu cầu chứa trường quyền không hợp lệ.",
+        "RECRUITMENT_POST_UNAVAILABLE" to "Không thể tải hoặc lưu dữ liệu tin tuyển dụng lúc này. Vui lòng thử lại."
+    )
 
     fun errorMessageForCode(code: String?): String {
-        return when (code?.trim()?.uppercase(Locale.ROOT)) {
-            "UNAUTHENTICATED" -> "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
-            "ACTOR_NOT_AVAILABLE" -> "Tài khoản hiện không khả dụng."
-            "RECRUITMENT_POST_ACCESS_DENIED" -> "Bạn không có quyền truy cập mục Tin tuyển dụng."
-            "RECRUITMENT_POST_NOT_FOUND" -> "Tin tuyển dụng không còn hiệu lực."
-            "RECRUITMENT_POST_SNAPSHOT_INVALID" -> "Danh sách tin tuyển dụng đã thay đổi, đang làm mới dữ liệu."
-            "RECRUITMENT_POST_UNAVAILABLE" -> "Không thể tải dữ liệu tin tuyển dụng lúc này. Vui lòng thử lại."
-            else -> "Không thể tải dữ liệu tin tuyển dụng lúc này. Vui lòng thử lại."
-        }
+        val normalized = code?.trim()?.uppercase(Locale.ROOT)
+        return ERROR_MESSAGES[normalized] ?: ERROR_MESSAGES.getValue("RECRUITMENT_POST_UNAVAILABLE")
     }
 
     fun buildListPath(
@@ -499,6 +618,34 @@ object RecruitmentPostContract {
         }
     }
 
+    fun buildContextPath(): String = "/api/recruitment-posts/context"
+
+    fun buildMinePath(
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        cursor: String? = null,
+        snapshotToken: String? = null
+    ): String {
+        val safePageSize = pageSize.coerceIn(1, MAX_PAGE_SIZE)
+        val cleanCursor = cursor?.trim().orEmpty()
+        val cleanSnapshot = snapshotToken?.trim().orEmpty()
+        val builder = "https://placeholder.local/api/recruitment-posts/mine"
+            .toHttpUrlOrNull()!!
+            .newBuilder()
+        builder.addQueryParameter("page_size", safePageSize.toString())
+        if (cleanCursor.isNotEmpty() && cleanSnapshot.isNotEmpty()) {
+            builder.addQueryParameter("snapshot_token", cleanSnapshot)
+            builder.addQueryParameter("cursor", cleanCursor)
+        }
+        val built = builder.build()
+        return buildString {
+            append(built.encodedPath)
+            built.encodedQuery?.let { query ->
+                append('?')
+                append(query)
+            }
+        }
+    }
+
     fun buildDetailPath(briefId: String): String {
         val cleanBriefId = briefId.trim()
         val builder = "https://placeholder.local/api/recruitment-posts"
@@ -508,6 +655,8 @@ object RecruitmentPostContract {
             .build()
         return builder.encodedPath
     }
+
+    fun buildWithdrawPath(briefId: String): String = "${buildDetailPath(briefId)}/withdraw"
 
     fun mergeUniqueItems(
         current: List<RecruitmentPostItem>,
@@ -643,7 +792,11 @@ object RecruitmentPostContract {
             createdByDisplayName = createdByDisplayName,
             updatedAtDisplay = updatedAtDisplay,
             industrialParkId = item.industrialPark.industrialParkId,
-            laborTypes = item.general.laborTypes
+            laborTypes = item.general.laborTypes,
+            status = item.status,
+            withdrawnAtDisplay = item.withdrawnAt?.let { formatTimestampVi(it) },
+            projectId = item.project.projectId,
+            allowedActions = item.allowedActions
         )
     }
 
@@ -829,13 +982,16 @@ object RecruitmentPostContract {
         )
     }
 
-    fun parseListEnvelope(root: JSONObject): RecruitmentPostListResult {
+    fun parseListEnvelope(
+        root: JSONObject,
+        allowWithdrawn: Boolean = false
+    ): RecruitmentPostListResult {
         if (!root.has("ok") || root.opt("ok") != true) {
             throw contractInvalid("Phản hồi danh sách tin tuyển dụng thiếu cờ ok=true.")
         }
         val data = root.optJSONObject("data")
             ?: throw contractInvalid("Phản hồi danh sách tin tuyển dụng thiếu data.")
-        return parseListData(data)
+        return parseListData(data, allowWithdrawn = allowWithdrawn)
     }
 
     fun parseDetailEnvelope(root: JSONObject): RecruitmentPostItem {
@@ -847,7 +1003,124 @@ object RecruitmentPostContract {
         return parseDetailData(data)
     }
 
-    fun parseListData(data: JSONObject): RecruitmentPostListResult {
+    fun parseContextEnvelope(root: JSONObject): RecruitmentPostContext {
+        if (!root.has("ok") || root.opt("ok") != true) {
+            throw contractInvalid("Phản hồi ngữ cảnh tin tuyển dụng thiếu cờ ok=true.")
+        }
+        val data = root.optJSONObject("data")
+            ?: throw contractInvalid("Phản hồi ngữ cảnh tin tuyển dụng thiếu data.")
+        requireExactKeys(data, CONTEXT_KEYS, "context data")
+        val canCreate = requireBoolean(data, "can_create")
+
+        fun parseProjectList(arr: JSONArray?, label: String): List<RecruitmentPostProjectSummary> {
+            if (arr == null) throw contractInvalid("$label phải là mảng.")
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: throw contractInvalid("$label[$i] không phải object.")
+                    requireExactKeys(obj, PROJECT_KEYS, "$label[$i]")
+                    add(
+                        RecruitmentPostProjectSummary(
+                            projectId = requireProjectId(obj, "project_id"),
+                            displayName = requireNonEmptyString(obj, "display_name")
+                        )
+                    )
+                }
+            }
+        }
+
+        val managedProjects = parseProjectList(data.optJSONArray("managed_projects"), "managed_projects")
+        val filterProjects = parseProjectList(data.optJSONArray("filter_projects"), "filter_projects")
+
+        val provincesArr = data.optJSONArray("provinces") ?: throw contractInvalid("provinces phải là mảng.")
+        val provinces = buildList(provincesArr.length()) {
+            for (i in 0 until provincesArr.length()) {
+                val obj = provincesArr.optJSONObject(i) ?: throw contractInvalid("provinces[$i] không phải object.")
+                requireExactKeys(obj, CONTEXT_PROVINCE_KEYS, "provinces[$i]")
+                val code = requireNonEmptyString(obj, "province_code")
+                if (!LOCATION_CODE_PATTERN.matches(code)) {
+                    throw contractInvalid("province_code không hợp lệ.")
+                }
+                add(
+                    RecruitmentPostContextProvinceOption(
+                        provinceId = requireUuid(obj, "province_id"),
+                        provinceCode = code,
+                        displayName = requireNonEmptyString(obj, "display_name"),
+                        active = requireBoolean(obj, "active")
+                    )
+                )
+            }
+        }
+
+        val parksArr = data.optJSONArray("industrial_parks")
+            ?: throw contractInvalid("industrial_parks phải là mảng.")
+        val industrialParks = buildList(parksArr.length()) {
+            for (i in 0 until parksArr.length()) {
+                val obj = parksArr.optJSONObject(i) ?: throw contractInvalid("industrial_parks[$i] không phải object.")
+                requireExactKeys(obj, CONTEXT_INDUSTRIAL_PARK_KEYS, "industrial_parks[$i]")
+                val code = requireNonEmptyString(obj, "industrial_park_code")
+                if (!LOCATION_CODE_PATTERN.matches(code)) {
+                    throw contractInvalid("industrial_park_code không hợp lệ.")
+                }
+                add(
+                    RecruitmentPostContextIndustrialParkOption(
+                        industrialParkId = requireUuid(obj, "industrial_park_id"),
+                        industrialParkCode = code,
+                        provinceId = requireUuid(obj, "province_id"),
+                        displayName = requireNonEmptyString(obj, "display_name"),
+                        active = requireBoolean(obj, "active")
+                    )
+                )
+            }
+        }
+
+        val laborArr = data.optJSONArray("labor_types") ?: throw contractInvalid("labor_types phải là mảng.")
+        val laborTypes = buildList(laborArr.length()) {
+            for (i in 0 until laborArr.length()) {
+                val obj = laborArr.optJSONObject(i) ?: throw contractInvalid("labor_types[$i] không phải object.")
+                requireExactKeys(obj, CONTEXT_LABOR_TYPE_KEYS, "labor_types[$i]")
+                val key = requireNonEmptyString(obj, "labor_type_key")
+                if (!LABOR_TYPE_KEY_PATTERN.matches(key)) {
+                    throw contractInvalid("labor_type_key không hợp lệ.")
+                }
+                add(
+                    RecruitmentPostContextLaborTypeOption(
+                        laborTypeKey = key,
+                        displayName = requireNonEmptyString(obj, "display_name"),
+                        active = requireBoolean(obj, "active")
+                    )
+                )
+            }
+        }
+
+        return RecruitmentPostContext(
+            canCreate = canCreate,
+            managedProjects = managedProjects,
+            filterProjects = filterProjects,
+            provinces = provinces,
+            industrialParks = industrialParks,
+            laborTypes = laborTypes
+        )
+    }
+
+    fun parseMutationEnvelope(root: JSONObject): RecruitmentPostMutationResult {
+        if (!root.has("ok") || root.opt("ok") != true) {
+            throw contractInvalid("Phản hồi cập nhật tin tuyển dụng thiếu cờ ok=true.")
+        }
+        val data = root.optJSONObject("data")
+            ?: throw contractInvalid("Phản hồi cập nhật tin tuyển dụng thiếu data.")
+        requireExactKeys(data, MUTATION_DATA_KEYS, "mutation data")
+        val postObj = data.optJSONObject("post") ?: throw contractInvalid("Trường post không hợp lệ.")
+        return RecruitmentPostMutationResult(
+            post = parsePostItem(postObj),
+            changed = requireBoolean(data, "changed"),
+            replayed = requireBoolean(data, "replayed")
+        )
+    }
+
+    fun parseListData(
+        data: JSONObject,
+        allowWithdrawn: Boolean = false
+    ): RecruitmentPostListResult {
         val actualKeys = HashSet<String>()
         val iter = data.keys()
         while (iter.hasNext()) {
@@ -878,7 +1151,7 @@ object RecruitmentPostContract {
             val itemObj = itemsArr.optJSONObject(i)
                 ?: throw contractInvalid("Phần tử items[$i] không phải object.")
             val parsedItem = parsePostItem(itemObj)
-            if (parsedItem.status != "PUBLISHED") {
+            if (!allowWithdrawn && parsedItem.status != "PUBLISHED") {
                 throw contractInvalid("Danh sách feed chỉ chấp nhận tin PUBLISHED.")
             }
             items.add(parsedItem)
@@ -1483,6 +1756,303 @@ object RecruitmentPostContract {
         return str
     }
 
+    private fun JSONObject.putNullable(key: String, value: Any?) {
+        put(key, value ?: JSONObject.NULL)
+    }
+
+    private fun inputInvalid(message: String, code: String = "RECRUITMENT_POST_CONTENT_INVALID"): BackendApiException {
+        return BackendApiException(
+            kind = BackendFailureKind.INVALID_REQUEST,
+            statusCode = 400,
+            backendCode = code,
+            message = message
+        )
+    }
+
+    fun normalizeVndInput(raw: String?, fieldLabel: String = "Số tiền"): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val cleaned = trimmed.replace(".", "").replace(",", "").replace(" ", "")
+        if (cleaned.length > 16 || !VND_STRING_PATTERN.matches(cleaned)) {
+            throw inputInvalid("$fieldLabel phải là số nguyên VND hợp lệ.")
+        }
+        val big = runCatching { BigInteger(cleaned) }.getOrNull()
+            ?: throw inputInvalid("$fieldLabel phải là số nguyên VND hợp lệ.")
+        if (big < BigInteger.ZERO || big > MAX_SAFE_VND) {
+            throw inputInvalid("$fieldLabel vượt quá giới hạn cho phép.")
+        }
+        return cleaned
+    }
+
+    private fun cleanOptionalInputText(raw: String?, fieldLabel: String, maxLength: Int): String? {
+        if (raw == null) return null
+        if (CONTROL_CHAR_PATTERN.containsMatchIn(raw)) {
+            throw inputInvalid("$fieldLabel chứa ký tự điều khiển không hợp lệ.")
+        }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.length > maxLength) {
+            throw inputInvalid("$fieldLabel vượt quá $maxLength ký tự.")
+        }
+        return trimmed
+    }
+
+    private fun cleanRequiredInputText(raw: String, fieldLabel: String, maxLength: Int): String {
+        if (CONTROL_CHAR_PATTERN.containsMatchIn(raw)) {
+            throw inputInvalid("$fieldLabel chứa ký tự điều khiển không hợp lệ.")
+        }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            throw inputInvalid("Vui lòng nhập $fieldLabel.")
+        }
+        if (trimmed.length > maxLength) {
+            throw inputInvalid("$fieldLabel vượt quá $maxLength ký tự.")
+        }
+        return trimmed
+    }
+
+    fun requireIdempotencyKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (!UUID_PATTERN.matches(trimmed)) {
+            throw inputInvalid(errorMessageForCode("RECRUITMENT_POST_IDEMPOTENCY_INVALID"), "RECRUITMENT_POST_IDEMPOTENCY_INVALID")
+        }
+        return trimmed.lowercase(Locale.ROOT)
+    }
+
+    fun validateAndBuildContentJson(input: RecruitmentPostContentInput): JSONObject {
+        val g = input.general
+        val customerName = cleanRequiredInputText(g.customerName, "tên khách hàng", 256)
+        val investmentOrigin = cleanOptionalInputText(g.investmentOrigin, "vốn đầu tư", 128)
+        val manufacturingIndustry = cleanOptionalInputText(g.manufacturingIndustry, "ngành sản xuất", 256)
+        val jobDescription = cleanRequiredInputText(g.jobDescription, "mô tả công việc", 4000)
+
+        val envTypes = g.environmentTypes.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (envTypes.any { it !in ENVIRONMENT_TYPE_LABELS.keys }) {
+            throw inputInvalid("Môi trường làm việc không hợp lệ.")
+        }
+        val workPostures = g.workPostures.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (workPostures.any { it !in WORK_POSTURE_LABELS.keys }) {
+            throw inputInvalid("Tư thế làm việc không hợp lệ.")
+        }
+        val shiftPattern = g.shiftPattern.trim()
+        if (shiftPattern !in SHIFT_PATTERN_LABELS.keys) {
+            throw inputInvalid("Ca làm việc không hợp lệ.")
+        }
+        val shiftDetails = cleanOptionalInputText(g.shiftDetails, "chi tiết ca làm việc", 1000)
+        if (shiftPattern == "OTHER" && shiftDetails == null) {
+            throw inputInvalid("Khi chọn ca làm việc Khác, vui lòng nhập chi tiết ca làm.")
+        }
+        val managerName = cleanRequiredInputText(g.managerName, "tên người phụ trách", 256)
+        if (CONTROL_CHAR_PATTERN.containsMatchIn(g.managerPhone)) {
+            throw inputInvalid("Số điện thoại phụ trách không hợp lệ.")
+        }
+        val managerPhone = g.managerPhone.trim()
+        val phoneDigits = managerPhone.count { it.isDigit() }
+        if (!MANAGER_PHONE_PATTERN.matches(managerPhone) || phoneDigits < 6) {
+            throw inputInvalid("Số điện thoại phụ trách phải hợp lệ và có ít nhất 6 chữ số.")
+        }
+        val laborTypeKeys = g.laborTypeKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (laborTypeKeys.isEmpty() || laborTypeKeys.any { !LABOR_TYPE_KEY_PATTERN.matches(it) }) {
+            throw inputInvalid("Vui lòng chọn ít nhất 1 hình thức lao động hợp lệ.")
+        }
+        val supplyScheduleText = cleanOptionalInputText(g.supplyScheduleText, "lịch cung ứng", 1000)
+        val expectedHeadcount = g.expectedHeadcount
+        if (expectedHeadcount != null && expectedHeadcount !in 0..MAX_EXPECTED_HEADCOUNT) {
+            throw inputInvalid("Số lượng dự kiến phải trong khoảng 0 – $MAX_EXPECTED_HEADCOUNT.")
+        }
+
+        val c = input.candidate
+        if (c.ageMin != null && c.ageMin !in AGE_MIN..AGE_MAX) {
+            throw inputInvalid("Tuổi tối thiểu phải từ $AGE_MIN đến $AGE_MAX.")
+        }
+        if (c.ageMax != null && c.ageMax !in AGE_MIN..AGE_MAX) {
+            throw inputInvalid("Tuổi tối đa phải từ $AGE_MIN đến $AGE_MAX.")
+        }
+        if (c.ageMin != null && c.ageMax != null && c.ageMax < c.ageMin) {
+            throw inputInvalid("Tuổi tối đa không được nhỏ hơn tuổi tối thiểu.")
+        }
+        val genderReq = c.genderRequirement.trim()
+        if (genderReq !in GENDER_REQUIREMENT_LABELS.keys) {
+            throw inputInvalid("Yêu cầu giới tính không hợp lệ.")
+        }
+        val eduReq = c.educationRequirement.trim()
+        if (eduReq !in EDUCATION_REQUIREMENT_LABELS.keys) {
+            throw inputInvalid("Yêu cầu trình độ học vấn không hợp lệ.")
+        }
+        val expDetails = if (c.experienceRequired) {
+            cleanOptionalInputText(c.experienceDetails, "chi tiết kinh nghiệm", 1000)
+                ?: throw inputInvalid("Vui lòng nhập chi tiết yêu cầu kinh nghiệm.")
+        } else {
+            null
+        }
+        val entryAssessment = cleanOptionalInputText(c.entryAssessmentText, "bài kiểm tra đầu vào", 1000)
+        val otherReq = cleanOptionalInputText(c.otherRequirementsText, "yêu cầu khác", 2000)
+
+        val comp = input.compensation
+        val baseSalaryVnd = normalizeVndInput(comp.baseSalaryVnd, "Lương cơ bản")
+        val attendanceBonusVnd = normalizeVndInput(comp.attendanceBonusVnd, "Thưởng chuyên cần")
+        val livingAllowanceVnd = normalizeVndInput(comp.livingAllowanceVnd, "Phụ cấp sinh hoạt")
+        val seniorityAllowanceVnd = normalizeVndInput(comp.seniorityAllowanceVnd, "Phụ cấp thâm niên")
+        val eyesightAllowanceVnd = normalizeVndInput(comp.eyesightAllowanceVnd, "Phụ cấp thị lực")
+        val avgMinVnd = normalizeVndInput(comp.averageIncomeMinVnd, "Thu nhập dự kiến tối thiểu")
+        val avgMaxVnd = normalizeVndInput(comp.averageIncomeMaxVnd, "Thu nhập dự kiến tối đa")
+        if (avgMinVnd != null && avgMaxVnd != null && BigInteger(avgMaxVnd) < BigInteger(avgMinVnd)) {
+            throw inputInvalid("Thu nhập dự kiến tối đa không được nhỏ hơn tối thiểu.")
+        }
+        val salaryAdvanceAmountVnd = if (comp.salaryAdvanceAvailable) {
+            normalizeVndInput(comp.salaryAdvanceAmountVnd, "Hạn mức ứng lương")
+        } else {
+            null
+        }
+        val salaryAdvanceSchedule = if (comp.salaryAdvanceAvailable) {
+            cleanOptionalInputText(comp.salaryAdvanceSchedule, "lịch ứng lương", 500)
+        } else {
+            null
+        }
+        val weeklySalarySchedule = if (comp.weeklySalaryAvailable) {
+            cleanOptionalInputText(comp.weeklySalaryPaymentSchedule, "lịch trả lương tuần", 500)
+        } else {
+            null
+        }
+        val dayShift8hVnd = normalizeVndInput(comp.dayShift8hVnd, "Ca ngày 8h")
+        val dayShift11hVnd = normalizeVndInput(comp.dayShift11hVnd, "Ca ngày 11h")
+        val nightShift8hVnd = normalizeVndInput(comp.nightShift8hVnd, "Ca đêm 8h")
+        val nightShift11hVnd = normalizeVndInput(comp.nightShift11hVnd, "Ca đêm 11h")
+        val sundayDay11hVnd = normalizeVndInput(comp.sundayDay11hVnd, "Chủ nhật ngày 11h")
+        val sundayNight11hVnd = normalizeVndInput(comp.sundayNight11hVnd, "Chủ nhật đêm 11h")
+        val holidayDay11hVnd = normalizeVndInput(comp.holidayDay11hVnd, "Ngày lễ ngày 11h")
+        val holidayNight11hVnd = normalizeVndInput(comp.holidayNight11hVnd, "Ngày lễ đêm 11h")
+
+        val doc = input.documents
+        val otherDocsText = if (doc.requireOtherDocuments) {
+            cleanOptionalInputText(doc.otherDocumentsText, "giấy tờ khác", 1000)
+                ?: throw inputInvalid("Khi chọn Giấy tờ khác, vui lòng nhập chi tiết.")
+        } else {
+            null
+        }
+
+        val generalJson = JSONObject().apply {
+            put("customer_name", customerName)
+            putNullable("investment_origin", investmentOrigin)
+            putNullable("manufacturing_industry", manufacturingIndustry)
+            put("job_description", jobDescription)
+            put("environment_types", JSONArray(envTypes))
+            put("work_postures", JSONArray(workPostures))
+            put("shift_pattern", shiftPattern)
+            putNullable("shift_details", shiftDetails)
+            put("manager_name", managerName)
+            put("manager_phone", managerPhone)
+            put("labor_type_keys", JSONArray(laborTypeKeys))
+            putNullable("supply_schedule_text", supplyScheduleText)
+            putNullable("expected_headcount", expectedHeadcount)
+        }
+
+        val candidateJson = JSONObject().apply {
+            putNullable("age_min", c.ageMin)
+            putNullable("age_max", c.ageMax)
+            put("gender_requirement", genderReq)
+            put("education_requirement", eduReq)
+            put("experience_required", c.experienceRequired)
+            putNullable("experience_details", expDetails)
+            put("accept_former_customer_workers", c.acceptFormerCustomerWorkers)
+            putNullable("entry_assessment_text", entryAssessment)
+            putNullable("other_requirements_text", otherReq)
+        }
+
+        val compensationJson = JSONObject().apply {
+            putNullable("base_salary_vnd", baseSalaryVnd)
+            putNullable("base_salary_conditions", cleanOptionalInputText(comp.baseSalaryConditions, "điều kiện lương cơ bản", 1000))
+            putNullable("attendance_bonus_vnd", attendanceBonusVnd)
+            putNullable("attendance_bonus_conditions", cleanOptionalInputText(comp.attendanceBonusConditions, "điều kiện chuyên cần", 1000))
+            putNullable("living_allowance_vnd", livingAllowanceVnd)
+            putNullable("living_allowance_conditions", cleanOptionalInputText(comp.livingAllowanceConditions, "điều kiện phụ cấp sinh hoạt", 1000))
+            putNullable("seniority_allowance_vnd", seniorityAllowanceVnd)
+            putNullable("seniority_allowance_conditions", cleanOptionalInputText(comp.seniorityAllowanceConditions, "điều kiện thâm niên", 1000))
+            putNullable("eyesight_allowance_vnd", eyesightAllowanceVnd)
+            putNullable("eyesight_allowance_conditions", cleanOptionalInputText(comp.eyesightAllowanceConditions, "điều kiện thị lực", 1000))
+            putNullable("other_allowance_text", cleanOptionalInputText(comp.otherAllowanceText, "phụ cấp khác", 2000))
+            putNullable("average_income_min_vnd", avgMinVnd)
+            putNullable("average_income_max_vnd", avgMaxVnd)
+            putNullable("salary_payment_schedule", cleanOptionalInputText(comp.salaryPaymentSchedule, "ngày trả lương", 500))
+            put("salary_advance_available", comp.salaryAdvanceAvailable)
+            putNullable("salary_advance_amount_vnd", salaryAdvanceAmountVnd)
+            putNullable("salary_advance_schedule", salaryAdvanceSchedule)
+            put("weekly_salary_available", comp.weeklySalaryAvailable)
+            putNullable("weekly_salary_payment_schedule", weeklySalarySchedule)
+            putNullable("day_shift_8h_vnd", dayShift8hVnd)
+            putNullable("day_shift_11h_vnd", dayShift11hVnd)
+            putNullable("night_shift_8h_vnd", nightShift8hVnd)
+            putNullable("night_shift_11h_vnd", nightShift11hVnd)
+            putNullable("sunday_day_11h_vnd", sundayDay11hVnd)
+            putNullable("sunday_night_11h_vnd", sundayNight11hVnd)
+            putNullable("holiday_day_11h_vnd", holidayDay11hVnd)
+            putNullable("holiday_night_11h_vnd", holidayNight11hVnd)
+            put("ppe_provided", comp.ppeProvided)
+            putNullable("ppe_details", cleanOptionalInputText(comp.ppeDetails, "chi tiết BHLĐ", 1000))
+            putNullable("other_benefits", cleanOptionalInputText(comp.otherBenefits, "phúc lợi khác", 2000))
+        }
+
+        val documentsJson = JSONObject().apply {
+            put("require_original_cccd_and_copy", doc.requireOriginalCccdAndCopy)
+            put("require_certified_resume", doc.requireCertifiedResume)
+            put("require_health_certificate_within_6_months", doc.requireHealthCertificateWithin6Months)
+            put("require_photo_3x4", doc.requirePhoto3x4)
+            put("require_degree_or_certificate", doc.requireDegreeOrCertificate)
+            put("require_social_insurance_book", doc.requireSocialInsuranceBook)
+            put("require_other_documents", doc.requireOtherDocuments)
+            putNullable("other_documents_text", otherDocsText)
+        }
+
+        return JSONObject().apply {
+            put("general", generalJson)
+            put("candidate", candidateJson)
+            put("compensation", compensationJson)
+            put("documents", documentsJson)
+        }
+    }
+
+    fun buildCreateBody(
+        projectId: String,
+        industrialParkId: String,
+        content: RecruitmentPostContentInput
+    ): JSONObject {
+        val cleanProjectId = projectId.trim()
+        if (!PROJECT_ID_PATTERN.matches(cleanProjectId)) {
+            throw inputInvalid("Vui lòng chọn dự án hợp lệ.", "RECRUITMENT_POST_INPUT_INVALID")
+        }
+        val cleanParkId = industrialParkId.trim().lowercase(Locale.ROOT)
+        if (!UUID_PATTERN.matches(cleanParkId)) {
+            throw inputInvalid("Vui lòng chọn khu công nghiệp hợp lệ.", "RECRUITMENT_POST_INPUT_INVALID")
+        }
+        return JSONObject().apply {
+            put("project_id", cleanProjectId)
+            put("industrial_park_id", cleanParkId)
+            put("content", validateAndBuildContentJson(content))
+        }
+    }
+
+    fun buildUpdateBody(
+        expectedVersion: Int,
+        content: RecruitmentPostContentInput
+    ): JSONObject {
+        if (expectedVersion < 1) {
+            throw inputInvalid("Phiên bản tin tuyển dụng không hợp lệ.", "RECRUITMENT_POST_INPUT_INVALID")
+        }
+        return JSONObject().apply {
+            put("expected_version", expectedVersion)
+            put("content", validateAndBuildContentJson(content))
+        }
+    }
+
+    fun buildWithdrawBody(expectedVersion: Int): JSONObject {
+        if (expectedVersion < 1) {
+            throw inputInvalid("Phiên bản tin tuyển dụng không hợp lệ.", "RECRUITMENT_POST_INPUT_INVALID")
+        }
+        return JSONObject().apply {
+            put("expected_version", expectedVersion)
+        }
+    }
+
     private fun contractInvalid(reason: String): BackendApiException {
         return BackendApiException(
             kind = BackendFailureKind.CONTRACT_INVALID,
@@ -1497,6 +2067,11 @@ object RecruitmentPostContract {
 class RecruitmentPostService(
     private val httpClient: BackendHttpClient
 ) {
+    suspend fun getRecruitmentPostContext(): RecruitmentPostContext {
+        val root = httpClient.getJson(RecruitmentPostContract.buildContextPath())
+        return RecruitmentPostContract.parseContextEnvelope(root)
+    }
+
     suspend fun listRecruitmentPosts(
         pageSize: Int = RecruitmentPostContract.DEFAULT_PAGE_SIZE,
         cursor: String? = null,
@@ -1514,14 +2089,28 @@ class RecruitmentPostService(
             includeFacets = includeFacets
         )
         val root = httpClient.getJson(path)
-        return RecruitmentPostContract.parseListEnvelope(root)
+        return RecruitmentPostContract.parseListEnvelope(root, allowWithdrawn = false)
+    }
+
+    suspend fun listMyRecruitmentPosts(
+        pageSize: Int = RecruitmentPostContract.DEFAULT_PAGE_SIZE,
+        cursor: String? = null,
+        snapshotToken: String? = null
+    ): RecruitmentPostListResult {
+        val path = RecruitmentPostContract.buildMinePath(
+            pageSize = pageSize,
+            cursor = cursor,
+            snapshotToken = snapshotToken
+        )
+        val root = httpClient.getJson(path)
+        return RecruitmentPostContract.parseListEnvelope(root, allowWithdrawn = true)
     }
 
     suspend fun getRecruitmentPostDetail(briefId: String): RecruitmentPostItem {
         val cleanBriefId = briefId.trim()
-        if (cleanBriefId.isEmpty()) {
+        if (!RecruitmentPostContract.UUID_PATTERN.matches(cleanBriefId)) {
             throw BackendApiException(
-                kind = BackendFailureKind.CONTRACT_INVALID,
+                kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 400,
                 backendCode = "RECRUITMENT_POST_INPUT_INVALID",
                 message = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_INPUT_INVALID")
@@ -1530,5 +2119,77 @@ class RecruitmentPostService(
         val path = RecruitmentPostContract.buildDetailPath(cleanBriefId)
         val root = httpClient.getJson(path)
         return RecruitmentPostContract.parseDetailEnvelope(root)
+    }
+
+    suspend fun createRecruitmentPost(
+        projectId: String,
+        industrialParkId: String,
+        content: RecruitmentPostContentInput,
+        idempotencyKey: String
+    ): RecruitmentPostMutationResult {
+        val key = RecruitmentPostContract.requireIdempotencyKey(idempotencyKey)
+        val body = RecruitmentPostContract.buildCreateBody(
+            projectId = projectId,
+            industrialParkId = industrialParkId,
+            content = content
+        )
+        val root = httpClient.postJson(
+            path = "/api/recruitment-posts",
+            bodyJson = body,
+            idempotencyKey = key
+        )
+        return RecruitmentPostContract.parseMutationEnvelope(root)
+    }
+
+    suspend fun updateRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        content: RecruitmentPostContentInput,
+        idempotencyKey: String
+    ): RecruitmentPostMutationResult {
+        val cleanBriefId = briefId.trim()
+        if (!RecruitmentPostContract.UUID_PATTERN.matches(cleanBriefId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "RECRUITMENT_POST_INPUT_INVALID",
+                message = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_INPUT_INVALID")
+            )
+        }
+        val key = RecruitmentPostContract.requireIdempotencyKey(idempotencyKey)
+        val body = RecruitmentPostContract.buildUpdateBody(
+            expectedVersion = expectedVersion,
+            content = content
+        )
+        val root = httpClient.patchJson(
+            path = RecruitmentPostContract.buildDetailPath(cleanBriefId),
+            bodyJson = body,
+            idempotencyKey = key
+        )
+        return RecruitmentPostContract.parseMutationEnvelope(root)
+    }
+
+    suspend fun withdrawRecruitmentPost(
+        briefId: String,
+        expectedVersion: Int,
+        idempotencyKey: String
+    ): RecruitmentPostMutationResult {
+        val cleanBriefId = briefId.trim()
+        if (!RecruitmentPostContract.UUID_PATTERN.matches(cleanBriefId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "RECRUITMENT_POST_INPUT_INVALID",
+                message = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_INPUT_INVALID")
+            )
+        }
+        val key = RecruitmentPostContract.requireIdempotencyKey(idempotencyKey)
+        val body = RecruitmentPostContract.buildWithdrawBody(expectedVersion)
+        val root = httpClient.postJson(
+            path = RecruitmentPostContract.buildWithdrawPath(cleanBriefId),
+            bodyJson = body,
+            idempotencyKey = key
+        )
+        return RecruitmentPostContract.parseMutationEnvelope(root)
     }
 }
