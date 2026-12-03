@@ -943,11 +943,12 @@ class HrpPasswordAndMyRecruitmentPostsTest {
     }
 
     @Test
-    fun `RecruitmentPostDetailDialog bounds height and keeps Edit Withdraw footer buttons unclipped`() {
+    fun `RecruitmentPostDetailDialog bounds height and keeps Edit Withdraw and Close footer buttons unclipped`() {
         val briefId = "60000000-0000-4000-8000-000000000001"
         val fullItem = RecruitmentPostContract.parseDetailEnvelope(
             JSONObject("""{"ok":true,"data":{"post":${samplePostJson(briefId)}}}""")
         )
+        var dismissedCount = 0
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -957,7 +958,7 @@ class HrpPasswordAndMyRecruitmentPostsTest {
                     loading = false,
                     error = null,
                     onRetry = {},
-                    onDismiss = {},
+                    onDismiss = { dismissedCount++ },
                     onEdit = {},
                     onWithdraw = {}
                 )
@@ -974,6 +975,9 @@ class HrpPasswordAndMyRecruitmentPostsTest {
         val withdrawBounds = composeTestRule.onNodeWithTag("recruitment_detail_withdraw_btn")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
+        val closeBounds = composeTestRule.onNodeWithTag("recruitment_detail_bottom_close_btn")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
 
         composeTestRule.onNodeWithTag("recruitment_post_detail_actions").assertIsDisplayed()
         assertTrue(
@@ -985,6 +989,14 @@ class HrpPasswordAndMyRecruitmentPostsTest {
             withdrawBounds.bottom <= dialogBounds.bottom + 1.dp
         )
         assertTrue(
+            "Expected Close button bottom (${closeBounds.bottom}) <= dialog bottom (${dialogBounds.bottom})",
+            closeBounds.bottom <= dialogBounds.bottom + 1.dp
+        )
+        assertTrue(
+            "Expected Close button on same row as Withdraw button",
+            kotlin.math.abs((closeBounds.top - withdrawBounds.top).value) <= 4f
+        )
+        assertTrue(
             "Expected Edit button unclipped height >= 36.dp, was ${editBounds.height}",
             editBounds.height >= 36.dp
         )
@@ -992,5 +1004,53 @@ class HrpPasswordAndMyRecruitmentPostsTest {
             "Expected Withdraw button unclipped height >= 36.dp, was ${withdrawBounds.height}",
             withdrawBounds.height >= 36.dp
         )
+        assertTrue(
+            "Expected Close button unclipped height >= 36.dp, was ${closeBounds.height}",
+            closeBounds.height >= 36.dp
+        )
+        composeTestRule.onNodeWithTag("recruitment_detail_bottom_close_btn").performClick()
+        assertEquals(1, dismissedCount)
+    }
+
+    @Test
+    fun `RecruitmentPostDetailDialog always shows bottom Close button even without Edit Withdraw permissions`() {
+        val briefId = "60000000-0000-4000-8000-000000000002"
+        val fullItem = RecruitmentPostContract.parseDetailEnvelope(
+            JSONObject("""{"ok":true,"data":{"post":${samplePostJson(briefId)}}}""")
+        )
+        var dismissedCount = 0
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                RecruitmentPostDetailDialog(
+                    briefId = briefId,
+                    item = fullItem,
+                    loading = false,
+                    error = null,
+                    onRetry = {},
+                    onDismiss = { dismissedCount++ },
+                    onEdit = null,
+                    onWithdraw = null,
+                    onRepost = null
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("recruitment_detail_edit_btn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recruitment_detail_withdraw_btn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recruitment_detail_repost_btn").assertDoesNotExist()
+
+        val dialogBounds = composeTestRule.onNodeWithTag("recruitment_post_detail_dialog")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val closeBounds = composeTestRule.onNodeWithTag("recruitment_detail_bottom_close_btn")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(closeBounds.bottom <= dialogBounds.bottom + 1.dp)
+        assertTrue(closeBounds.height >= 36.dp)
+
+        composeTestRule.onNodeWithTag("recruitment_detail_bottom_close_btn").performClick()
+        assertEquals(1, dismissedCount)
     }
 }

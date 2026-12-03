@@ -27,7 +27,7 @@ android {
   val explicitPublicJobsUrl = (project.findProperty("MINI_BI_PUBLIC_JOBS_URL") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
     ?: envProps.getProperty("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
-  val publicJobsPortalUrl = explicitPublicJobsUrl ?: "https://vieclammienbac.com.vn"
+  val publicJobsPortalUrl = explicitPublicJobsUrl ?: "https://hrpartner.vn"
 
   defaultConfig {
     applicationId = "vn.hrpartner.bi"
