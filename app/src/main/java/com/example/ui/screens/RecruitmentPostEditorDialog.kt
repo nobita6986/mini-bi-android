@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -284,15 +285,19 @@ fun RecruitmentPostEditorDialog(
 
     Dialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
             color = SemanticColors.SurfaceLight,
             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = Modifier
+                .safeDrawingPadding()
+                .padding(vertical = 8.dp)
                 .fillMaxWidth(0.96f)
-                .padding(vertical = 12.dp)
                 .testTag("recruitment_post_editor_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {

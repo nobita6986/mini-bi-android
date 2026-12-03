@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1475,7 +1476,7 @@ private fun extractDialablePhone(rawPhone: String): String? {
 }
 
 @Composable
-private fun RecruitmentPostDetailDialog(
+internal fun RecruitmentPostDetailDialog(
     briefId: String,
     item: RecruitmentPostItem?,
     loading: Boolean,
@@ -1493,15 +1494,19 @@ private fun RecruitmentPostDetailDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
             color = SemanticColors.SurfaceLight,
             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = Modifier
-                .fillMaxWidth(0.95f)
+                .safeDrawingPadding()
                 .padding(vertical = 8.dp)
+                .fillMaxWidth(0.95f)
                 .testTag("recruitment_post_detail_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1913,7 +1918,8 @@ private fun RecruitmentPostDetailDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("recruitment_post_detail_actions"),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (onEdit != null) {

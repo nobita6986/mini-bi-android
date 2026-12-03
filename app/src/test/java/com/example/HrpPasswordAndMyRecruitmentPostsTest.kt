@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onChild
@@ -15,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BackendApiException
@@ -34,6 +37,7 @@ import com.example.ui.components.HrpShellDrawerSheet
 import com.example.ui.components.HrpShellNavItem
 import com.example.ui.screens.HrpChangePasswordDialog
 import com.example.ui.screens.PartnerChangePasswordScreen
+import com.example.ui.screens.RecruitmentPostDetailDialog
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.runBlocking
@@ -936,5 +940,57 @@ class HrpPasswordAndMyRecruitmentPostsTest {
             ShadowLooper.idleMainLooper()
             vm.myRecruitmentPosts.value.firstOrNull { it.briefId == briefPub }?.status == "WITHDRAWN"
         }
+    }
+
+    @Test
+    fun `RecruitmentPostDetailDialog bounds height and keeps Edit Withdraw footer buttons unclipped`() {
+        val briefId = "60000000-0000-4000-8000-000000000001"
+        val fullItem = RecruitmentPostContract.parseDetailEnvelope(
+            JSONObject("""{"ok":true,"data":{"post":${samplePostJson(briefId)}}}""")
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                RecruitmentPostDetailDialog(
+                    briefId = briefId,
+                    item = fullItem,
+                    loading = false,
+                    error = null,
+                    onRetry = {},
+                    onDismiss = {},
+                    onEdit = {},
+                    onWithdraw = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val dialogBounds = composeTestRule.onNodeWithTag("recruitment_post_detail_dialog")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val editBounds = composeTestRule.onNodeWithTag("recruitment_detail_edit_btn")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val withdrawBounds = composeTestRule.onNodeWithTag("recruitment_detail_withdraw_btn")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        composeTestRule.onNodeWithTag("recruitment_post_detail_actions").assertIsDisplayed()
+        assertTrue(
+            "Expected Edit button bottom (${editBounds.bottom}) <= dialog bottom (${dialogBounds.bottom})",
+            editBounds.bottom <= dialogBounds.bottom + 1.dp
+        )
+        assertTrue(
+            "Expected Withdraw button bottom (${withdrawBounds.bottom}) <= dialog bottom (${dialogBounds.bottom})",
+            withdrawBounds.bottom <= dialogBounds.bottom + 1.dp
+        )
+        assertTrue(
+            "Expected Edit button unclipped height >= 36.dp, was ${editBounds.height}",
+            editBounds.height >= 36.dp
+        )
+        assertTrue(
+            "Expected Withdraw button unclipped height >= 36.dp, was ${withdrawBounds.height}",
+            withdrawBounds.height >= 36.dp
+        )
     }
 }
