@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -285,9 +286,11 @@ fun <T> HrpShellDrawerSheet(
     onSelectItem: (T) -> Unit,
     onSelectTheme: (String) -> Unit,
     onLogout: () -> Unit,
+    onChangePassword: (() -> Unit)? = null,
     hapticFeedback: HapticFeedback? = null,
     drawerBadgeTestTag: String = "drawer_brand_badge",
     drawerItemTestTagPrefix: String = "drawer_item_",
+    changePasswordTestTag: String = "drawer_change_password_button",
     logoutTestTag: String = "drawer_logout_button"
 ) {
     ModalDrawerSheet(
@@ -483,6 +486,34 @@ fun <T> HrpShellDrawerSheet(
         Spacer(modifier = Modifier.weight(1f))
 
         HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+        if (onChangePassword != null) {
+            NavigationDrawerItem(
+                label = {
+                    Text(
+                        text = "Đổi mật khẩu",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                selected = false,
+                onClick = {
+                    HrpHaptics.tick(hapticFeedback)
+                    onChangePassword()
+                },
+                shape = RoundedCornerShape(12.dp),
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "Đổi mật khẩu",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag(changePasswordTestTag)
+            )
+        }
 
         NavigationDrawerItem(
             label = {

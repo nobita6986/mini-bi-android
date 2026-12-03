@@ -151,6 +151,7 @@ class BackendHttpClient(
                     ?: LeaveContract.LEAVE_ERROR_MESSAGES[it]
                     ?: AttendanceExplanationContract.ERROR_MESSAGES[it]
                     ?: SalaryAdvanceContract.ERROR_MESSAGES[it]
+                    ?: RecruitmentPostContract.ERROR_MESSAGES[it]
             }
             return when {
                 statusCode == 401 -> BackendApiException(
@@ -159,6 +160,7 @@ class BackendHttpClient(
                     backendCode = backendCode ?: "AUTH_UNAUTHENTICATED",
                     message = when (backendCode) {
                         "AUTH_INVALID_CREDENTIALS" -> "Sai thông tin đăng nhập. Vui lòng kiểm tra lại tài khoản và mật khẩu."
+                        "AUTH_INVALID_CURRENT_PASSWORD" -> "Mật khẩu hiện tại không chính xác. Vui lòng kiểm tra lại."
                         else -> "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."
                     }
                 )
@@ -202,9 +204,12 @@ class BackendHttpClient(
                     kind = BackendFailureKind.VALIDATION,
                     statusCode = 422,
                     backendCode = backendCode ?: "VALIDATION_FAILED",
-                    message = knownBusinessMsg
-                        ?: backendMessage?.takeIf { it.isNotBlank() }
-                        ?: "Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra lại thông tin và thử lại."
+                    message = when (backendCode) {
+                        "AUTH_PASSWORD_TOO_WEAK" -> "Mật khẩu mới chưa đủ độ mạnh hoặc không được phép sử dụng."
+                        else -> knownBusinessMsg
+                            ?: backendMessage?.takeIf { it.isNotBlank() }
+                            ?: "Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra lại thông tin và thử lại."
+                    }
                 )
                 statusCode == 429 -> BackendApiException(
                     kind = BackendFailureKind.RATE_LIMITED,
