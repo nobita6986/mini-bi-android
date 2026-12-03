@@ -163,17 +163,15 @@ class MainActivity : ComponentActivity() {
 
 internal fun resolveBrandBadgeLabel(serverUrl: String = BuildConfig.DEFAULT_SERVER_URL): String {
     val normalized = serverUrl.trim().lowercase()
-    return if (
+    return when {
+        normalized.contains("x-ai.click") -> "BI UAT"
         normalized.contains("://bi2.") ||
-        normalized.contains("//bi2.") ||
-        normalized.startsWith("bi2.") ||
-        normalized.contains("://bi.hrpvietnam.") ||
-        normalized.contains("//bi.hrpvietnam.") ||
-        normalized.startsWith("bi.hrpvietnam.")
-    ) {
-        "BI2"
-    } else {
-        "BI"
+            normalized.contains("//bi2.") ||
+            normalized.startsWith("bi2.") ||
+            normalized.contains("://bi.hrpvietnam.") ||
+            normalized.contains("//bi.hrpvietnam.") ||
+            normalized.startsWith("bi.hrpvietnam.") -> "BI2"
+        else -> "BI"
     }
 }
 

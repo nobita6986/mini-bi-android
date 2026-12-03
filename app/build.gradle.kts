@@ -28,6 +28,12 @@ android {
     ?: System.getenv("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
     ?: envProps.getProperty("MINI_BI_PUBLIC_JOBS_URL")?.trim()?.takeIf { it.isNotEmpty() }
   val publicJobsPortalUrl = explicitPublicJobsUrl ?: "https://hrpartner.vn"
+  val releaseAppName = "HRP BI"
+  val debugAppName = if (debugServerUrl.contains("x-ai.click", ignoreCase = true)) {
+    "HRP BI UAT"
+  } else {
+    "HRP BI"
+  }
 
   defaultConfig {
     applicationId = "vn.hrpartner.bi"
@@ -38,6 +44,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    manifestPlaceholders["appName"] = releaseAppName
     buildConfigField("String", "DEFAULT_SERVER_URL", "\"$releaseServerUrl\"")
     buildConfigField("String", "PUBLIC_JOBS_PORTAL_URL", "\"$publicJobsPortalUrl\"")
   }
@@ -69,12 +76,14 @@ android {
         debugSymbolLevel = "FULL"
       }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      manifestPlaceholders["appName"] = releaseAppName
       buildConfigField("String", "DEFAULT_SERVER_URL", "\"$releaseServerUrl\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      manifestPlaceholders["appName"] = debugAppName
       buildConfigField("String", "DEFAULT_SERVER_URL", "\"$debugServerUrl\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

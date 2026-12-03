@@ -609,6 +609,7 @@ class AuthSessionAndSecurityContractTest {
         assertEquals("BI", resolveBrandBadgeLabel("https://bi.hrpartner.vn"))
         assertEquals("BI2", resolveBrandBadgeLabel("https://bi2.hrpartner.vn"))
         assertEquals("BI2", resolveBrandBadgeLabel("https://bi.hrpvietnam.com"))
+        assertEquals("BI UAT", resolveBrandBadgeLabel("https://bi.x-ai.click"))
 
         val sharedPrefsFile = File(context.cacheDir, "test_prefs_${System.nanoTime()}.preferences_pb")
         try {
