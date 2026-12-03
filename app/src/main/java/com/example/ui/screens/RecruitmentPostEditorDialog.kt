@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -282,17 +284,24 @@ fun RecruitmentPostEditorDialog(
         RecruitmentPostEditorMode.REPOST -> "Đăng lại tin tuyển dụng"
     }
 
+    val maxDialogHeight = rememberSafeDialogMaxHeight()
+
     Dialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
             color = SemanticColors.SurfaceLight,
             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = Modifier
+                .imePadding()
+                .padding(vertical = 8.dp)
                 .fillMaxWidth(0.96f)
-                .padding(vertical = 12.dp)
+                .heightIn(max = maxDialogHeight)
                 .testTag("recruitment_post_editor_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {

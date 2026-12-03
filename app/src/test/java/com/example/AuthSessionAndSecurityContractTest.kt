@@ -591,6 +591,14 @@ class AuthSessionAndSecurityContractTest {
             gradleText.contains("\"https://bi.hrpvietnam.com\"")
         )
         assertTrue(
+            "Public jobs portal URL in app/build.gradle.kts must point to https://hrpartner.vn",
+            gradleText.contains("\"https://hrpartner.vn\"")
+        )
+        assertFalse(
+            "Legacy vieclammienbac.com.vn domain must not remain in app/build.gradle.kts",
+            gradleText.contains("vieclammienbac.com.vn")
+        )
+        assertTrue(
             "Application ID in app/build.gradle.kts must be vn.hrpartner.bi",
             gradleText.contains("applicationId = \"vn.hrpartner.bi\"")
         )
@@ -601,6 +609,7 @@ class AuthSessionAndSecurityContractTest {
         assertEquals("BI", resolveBrandBadgeLabel("https://bi.hrpartner.vn"))
         assertEquals("BI2", resolveBrandBadgeLabel("https://bi2.hrpartner.vn"))
         assertEquals("BI2", resolveBrandBadgeLabel("https://bi.hrpvietnam.com"))
+        assertEquals("BI UAT", resolveBrandBadgeLabel("https://bi.x-ai.click"))
 
         val sharedPrefsFile = File(context.cacheDir, "test_prefs_${System.nanoTime()}.preferences_pb")
         try {

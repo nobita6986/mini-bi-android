@@ -15,10 +15,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,8 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -70,9 +78,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.data.RecruitmentPostCardViewModel
 import com.example.data.RecruitmentPostContract
 import com.example.data.RecruitmentPostDetailViewModel
@@ -1475,7 +1486,35 @@ private fun extractDialablePhone(rawPhone: String): String? {
 }
 
 @Composable
-private fun RecruitmentPostDetailDialog(
+internal fun rememberSafeDialogMaxHeight(verticalBreathingRoom: Dp = 44.dp): Dp {
+    val hostView = LocalView.current
+    val density = LocalDensity.current
+    val hostSafeDrawing = WindowInsets.safeDrawing.asPaddingValues()
+    val rawRootInsets = ViewCompat.getRootWindowInsets(hostView)
+        ?.getInsets(
+            WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout()
+        )
+    val topInset = maxOf(
+        hostSafeDrawing.calculateTopPadding(),
+        with(density) { (rawRootInsets?.top ?: 0).toDp() }
+    )
+    val bottomInset = maxOf(
+        hostSafeDrawing.calculateBottomPadding(),
+        with(density) { (rawRootInsets?.bottom ?: 0).toDp() }
+    )
+    val rootHeightDp = with(density) { hostView.rootView.height.toDp() }
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+    val baseHeight = if (rootHeightDp > 0.dp) minOf(rootHeightDp, screenHeightDp) else screenHeightDp
+    return if (topInset > 0.dp || bottomInset > 0.dp) {
+        (baseHeight - topInset - bottomInset - verticalBreathingRoom).coerceAtLeast(320.dp)
+    } else {
+        (screenHeightDp - 16.dp).coerceAtLeast(320.dp)
+    }
+}
+
+@Composable
+internal fun RecruitmentPostDetailDialog(
     briefId: String,
     item: RecruitmentPostItem?,
     loading: Boolean,
@@ -1487,21 +1526,27 @@ private fun RecruitmentPostDetailDialog(
     onRepost: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val maxDialogHeight = rememberSafeDialogMaxHeight()
     val detail: RecruitmentPostDetailViewModel? = remember(item) {
         item?.let { RecruitmentPostContract.toDetailViewModel(it) }
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
             color = SemanticColors.SurfaceLight,
             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = Modifier
-                .fillMaxWidth(0.95f)
+                .imePadding()
                 .padding(vertical = 8.dp)
+                .fillMaxWidth(0.95f)
+                .heightIn(max = maxDialogHeight)
                 .testTag("recruitment_post_detail_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1908,46 +1953,61 @@ private fun RecruitmentPostDetailDialog(
                             }
                         }
 
-                        if (onEdit != null || onWithdraw != null || onRepost != null) {
-                            HorizontalDivider(color = SemanticColors.SurfaceBorder)
-                            Row(
+                        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("recruitment_post_detail_actions"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onEdit != null) {
+                                OutlinedButton(
+                                    onClick = onEdit,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .testTag("recruitment_detail_edit_btn")
+                                ) {
+                                    Text("Sửa", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onWithdraw != null) {
+                                OutlinedButton(
+                                    onClick = onWithdraw,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SemanticColors.ErrorText),
+                                    border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .testTag("recruitment_detail_withdraw_btn")
+                                ) {
+                                    Text("Rút tin", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onRepost != null) {
+                                Button(
+                                    onClick = onRepost,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .testTag("recruitment_detail_repost_btn")
+                                ) {
+                                    Text("Đăng lại", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .testTag("recruitment_detail_bottom_close_btn")
                             ) {
-                                if (onEdit != null) {
-                                    OutlinedButton(
-                                        onClick = onEdit,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("recruitment_detail_edit_btn")
-                                    ) {
-                                        Text("Sửa")
-                                    }
-                                }
-                                if (onWithdraw != null) {
-                                    OutlinedButton(
-                                        onClick = onWithdraw,
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SemanticColors.ErrorText),
-                                        border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("recruitment_detail_withdraw_btn")
-                                    ) {
-                                        Text("Rút tin")
-                                    }
-                                }
-                                if (onRepost != null) {
-                                    Button(
-                                        onClick = onRepost,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("recruitment_detail_repost_btn")
-                                    ) {
-                                        Text("Đăng lại")
-                                    }
-                                }
+                                Text("Đóng", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
