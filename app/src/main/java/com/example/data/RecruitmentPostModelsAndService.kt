@@ -356,7 +356,8 @@ data class RecruitmentPostDetailViewModel(
 
 object RecruitmentPostContract {
     const val DEFAULT_PAGE_SIZE = 10
-    const val MAX_PAGE_SIZE = 15
+    const val MAX_PAGE_SIZE = 10
+    const val SERVER_MAX_PAGE_SIZE = 15
     const val AGE_MIN = 15
     const val AGE_MAX = 70
     const val MAX_EXPECTED_HEADCOUNT = 1_000_000
@@ -1131,7 +1132,7 @@ object RecruitmentPostContract {
         }
         val itemsArr = data.optJSONArray("items")
             ?: throw contractInvalid("Trường items phải là mảng.")
-        val pageSize = requirePositiveInt(data, "page_size", 1, MAX_PAGE_SIZE)
+        val pageSize = requirePositiveInt(data, "page_size", 1, SERVER_MAX_PAGE_SIZE)
         val hasMore = requireBoolean(data, "has_more")
         val nextCursor = requireNullableNonEmptyString(data, "next_cursor")
         val snapshotToken = requireNonEmptyString(data, "snapshot_token")

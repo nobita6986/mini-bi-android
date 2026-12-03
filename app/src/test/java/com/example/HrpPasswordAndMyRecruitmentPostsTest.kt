@@ -786,7 +786,9 @@ class HrpPasswordAndMyRecruitmentPostsTest {
         vm.submitUpdateRecruitmentPost(brief1, 4, sampleContentInput("Sửa Sau Thu Hồi"))
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             ShadowLooper.idleMainLooper()
-            !vm.recruitmentPostMutationBusy.value && contextCalls.get() > beforeContextCalls
+            !vm.recruitmentPostMutationBusy.value &&
+                contextCalls.get() > beforeContextCalls &&
+                vm.recruitmentPostContext.value?.canCreate == false
         }
         assertFalse(vm.recruitmentPostContext.value!!.canCreate)
 
