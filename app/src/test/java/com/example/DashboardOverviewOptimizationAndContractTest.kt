@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -1080,5 +1081,150 @@ class DashboardOverviewOptimizationAndContractTest {
         }
         assertNotNull(vm.generalOverview.value)
         assertEquals(1, vm.generalOverview.value?.totalProfiles)
+    }
+
+    @Test
+    fun `overview binds TUYEN MOI TRONG KY strictly to kpi hired_in_period_count excluding ON PENDING transfers`() {
+        val payload = JSONObject(
+            """
+            {
+              "ok": true,
+              "data": {
+                "meta": {
+                  "as_of_date": "2026-12-08",
+                  "from_date": "2026-12-01",
+                  "to_date": "2026-12-08",
+                  "is_period_filtered": true,
+                  "audience_kind": "all",
+                  "granted_scopes": ["all"],
+                  "provider": "all",
+                  "dedupe_key": "entry_id",
+                  "server_authoritative": true
+                },
+                "kpi": {
+                  "hired_in_period_count": 8,
+                  "scope_counts": { "all": 10, "team": null, "managed": null, "recruited": null },
+                  "eligible_episode_total": 10,
+                  "working_count": 10,
+                  "waiting_count": 0,
+                  "left_count": 0,
+                  "unknown_count": 0,
+                  "future_episode_count": 0,
+                  "working_rate_pct": 100.0,
+                  "retention_7d": {
+                    "checkpoint_days": 7,
+                    "cohort_episode_total": 8,
+                    "matured_count": 8,
+                    "immature_count": 0,
+                    "retained_count": 8,
+                    "exited_count": 0,
+                    "rate_pct": 100.0
+                  }
+                },
+                "period_balance": {
+                  "applicable": true,
+                  "reason": null,
+                  "from_date": "2026-12-01",
+                  "to_date": "2026-12-08",
+                  "opening_as_of_date": "2026-11-30",
+                  "closing_as_of_date": "2026-12-08",
+                  "opening_eligible_total": 0,
+                  "new_episode_total": 10,
+                  "transition_inflow_total": 0,
+                  "transition_outflow_total": 0,
+                  "net_eligible_change": 10,
+                  "closing_eligible_total": 10,
+                  "by_status": {
+                    "on": { "opening_count": 0, "new_episode_inflow_count": 10, "transition_inflow_count": 0, "outflow_count": 0, "net_change": 10, "closing_count": 10 },
+                    "unconfirmed": { "opening_count": 0, "new_episode_inflow_count": 0, "transition_inflow_count": 0, "outflow_count": 0, "net_change": 0, "closing_count": 0 },
+                    "off": { "opening_count": 0, "new_episode_inflow_count": 0, "transition_inflow_count": 0, "outflow_count": 0, "net_change": 0, "closing_count": 0 },
+                    "unknown": { "opening_count": 0, "new_episode_inflow_count": 0, "transition_inflow_count": 0, "outflow_count": 0, "net_change": 0, "closing_count": 0 }
+                  }
+                },
+                "hiring_pace": {
+                  "total_hired": 8,
+                  "period_days": 8,
+                  "active_days_count": 2,
+                  "avg_daily_count": 4.0,
+                  "peak_daily_count": 5,
+                  "peak_date": "2026-12-05",
+                  "daily_series": [
+                    { "date": "2026-12-04", "count": 3 },
+                    { "date": "2026-12-05", "count": 5 }
+                  ]
+                },
+                "breakdowns": {
+                  "by_channel": [{ "key": "hrp_direct", "display": "HRP trực tiếp", "count": 8, "share_pct": 100.0 }],
+                  "by_project": [{ "key": "PRJ_A", "display": "Dự án A", "count": 8, "share_pct": 100.0 }],
+                  "by_team": [],
+                  "by_recruiter": [],
+                  "by_employment": []
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val parsed = WorkReportsContract.parseReportingOverviewResponse(payload)
+        assertEquals(10, parsed.eligibleEpisodeTotal)
+        assertEquals(10, parsed.snapshot.workingCount)
+        assertEquals(8, parsed.hiredInPeriodCount)
+        assertEquals(8, parsed.snapshot.hiredInPeriodCount)
+
+        // Render DashboardScreen with this snapshot -> "TUYỂN MỚI TRONG KỲ" shows 8 (NOT 10) while "VÀO LÀM TRONG KỲ" shows 10
+        val adminActor = AppActor(
+            appUserId = "10000000-0000-4000-8000-000000000099",
+            displayName = "Admin Overview",
+            capabilities = listOf("entry_admin", "report_analytics_view"),
+            scopes = listOf(ActorScope("all", "", "2026-01-01", null)),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = listOf("all")
+        )
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.startsWith("/api/reporting/overview") == true) {
+                    return MockResponse().setResponseCode(200).setBody(payload.toString())
+                }
+                return MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+            }
+        }
+        server.start()
+        cleanupActions.add { runCatching { server.shutdown() } }
+
+        val db = Room.inMemoryDatabaseBuilder(context, MiniBiDatabase::class.java).allowMainThreadQueries().build()
+        cleanupActions.add { runCatching { db.close() } }
+        val repo = MiniBiRepository(
+            context = context,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = File(context.cacheDir, "ov_hired_cookies_${System.nanoTime()}.enc"),
+            timeAnchorStorageFile = File(context.cacheDir, "ov_hired_anchor_${System.nanoTime()}.enc"),
+            savedCredentialsStorageFile = File(context.cacheDir, "ov_hired_creds_${System.nanoTime()}.enc"),
+            preferencesStorageFile = File(context.cacheDir, "ov_hired_prefs_${System.nanoTime()}.preferences_pb")
+        )
+        cleanupActions.add { repo.closeForTest() }
+        val vm = MiniBiViewModel(context.applicationContext as Application, repo)
+        vm.selectDashboardDatePreset(DashboardDatePreset.THIS_MONTH, adminActor)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                DashboardScreen(
+                    actor = adminActor,
+                    viewModel = vm,
+                    onQuickCheckInClick = {},
+                    onQuickDailyReportClick = {}
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.generalOverview.value != null && !vm.generalOverviewLoading.value
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("TUYỂN MỚI TRONG KỲ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("8").assertIsDisplayed()
+        composeTestRule.onNodeWithText("VÀO LÀM TRONG KỲ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("10").assertIsDisplayed()
     }
 }

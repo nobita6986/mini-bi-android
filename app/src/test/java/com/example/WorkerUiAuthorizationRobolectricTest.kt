@@ -1795,8 +1795,8 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("retry_checkin_card_button_42").assertIsDisplayed().performClick()
         assertEquals(1, retriedCount)
 
-        // UTC server timestamp converts cleanly to Vietnam local time (+07:00)
-        assertEquals("2026-10-24 01:11:04", formatIsoToVietnamDateTime("2026-10-23T18:11:04.125Z"))
+        // UTC server timestamp converts cleanly to Vietnam local time (+07:00) in dd/MM/yyyy format
+        assertEquals("24/10/2026 01:11:04", formatIsoToVietnamDateTime("2026-10-23T18:11:04.125Z"))
     }
 
     @Test
@@ -7732,21 +7732,162 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Outer list card displays name, avatar initials, status, project, recruiter, and firstWorkDate, WITHOUT "Mã NLĐ:"
+        // Outer list card displays name, avatar initials, status, project, recruiter, Mã đợt, and dd/MM/yyyy firstWorkDate
         composeTestRule.onNodeWithText("Đỗ Đức Thuận").assertIsDisplayed()
         composeTestRule.onNodeWithText("ĐT").assertIsDisplayed()
         composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
         composeTestRule.onNodeWithText("Samsung Điện Tử Bắc Ninh").assertIsDisplayed()
-        composeTestRule.onNodeWithText("NT: Nguyễn Thị Hoa · Vào: 2026-10-15").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã NLĐ:", substring = true).assertDoesNotExist()
-        composeTestRule.onNodeWithText("hrp-2026-000189", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Vào: 15/10/2026", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000189", substring = true).assertIsDisplayed()
 
-        // Open detail dialog -> full Mã NLĐ chip and grouped sections are displayed
+        // Open detail dialog -> Mã đợt chip and grouped sections with dd/MM/yyyy dates are displayed
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Mã NLĐ: hrp-2026-000189").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000189").assertIsDisplayed()
         composeTestRule.onNodeWithText("Cá nhân & Định danh").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dự án & Tuyển dụng").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w392dp-h900dp-xxhdpi")
+    fun `worker identity phase 4 - card and detail dialog separate NLD vs hrp codes, ON vs PENDING badges, dd MM yyyy dates and revisions`() {
+        val entryId = "12345678-1234-4123-8123-1234567890ab"
+        val workerId = "abcdef12-1234-4123-8123-1234567890ab"
+        val row = WorkerProfileEntity(
+            cacheKey = "managed:$entryId",
+            scopeKey = "managed",
+            entryId = entryId,
+            entryVersion = 2,
+            submissionState = "SUBMITTED",
+            employeeCode = "hrp-2026-000777",
+            displayName = "Hoàng Minh Tú",
+            projectId = "PRJ_B",
+            projectDisplay = "Dự án B",
+            firstWorkDate = "2026-12-08",
+            laborType = "TEMPORARY",
+            laborTypeDisplay = "Thời vụ",
+            employmentStatus = "ON",
+            recruiterId = "11111111-1111-4111-8111-111111111111",
+            recruiterDisplay = "Nguyễn Tuyển",
+            paymentSummary = "",
+            pendingRequestSummary = "",
+            lastDecisionSummary = "",
+            isProjectManager = true,
+            canView = true,
+            canViewPii = true,
+            canViewPayment = false,
+            canProposeChange = false,
+            canDirectEdit = true,
+            workerId = workerId,
+            workerCode = "NLD-2026-000088",
+            workerProfileVersion = 3,
+            intakeConfirmationStatus = "PENDING",
+            transferSourceEntryId = "99999999-1234-4123-8123-1234567890ab"
+        )
+        val detail = WorkerEntryDetail(
+            entryId = entryId,
+            submissionId = "22222222-1111-4111-8111-111111111111",
+            version = 2,
+            projectId = "PRJ_B",
+            firstWorkDate = "2026-12-08",
+            employeeCode = "hrp-2026-000777",
+            recruiterId = "11111111-1111-4111-8111-111111111111",
+            teamId = "TEAM_1",
+            providerType = "hrp",
+            laborType = "TEMPORARY",
+            laborTypeDisplay = "Thời vụ",
+            displayName = "Hoàng Minh Tú",
+            gender = "OTHER",
+            dateOfBirth = "1996-04-09",
+            nationalId = "001096012345",
+            nationalIdIssuedAt = "2021-07-05",
+            nationalIdIssuedPlace = "Cục CS QLHC",
+            address = "Hải Phòng",
+            phone = "0988777666",
+            generalNote = null,
+            paymentState = null,
+            bankId = null,
+            bankName = null,
+            accountNumber = null,
+            accountHolderName = null,
+            employmentStatus = "ON",
+            employmentEffectiveDate = "2026-12-08",
+            employmentStatusVersion = 1,
+            portraitPreviewPath = null,
+            portraitDownloadPath = null,
+            documents = listOf(
+                com.example.data.EntryDocumentItem(
+                    documentId = "33333333-1111-4111-8111-111111111111",
+                    documentType = "CCCD_FRONT",
+                    version = 1,
+                    sizeBytes = 12345L,
+                    mimeType = "image/jpeg",
+                    uploadStatus = "READY",
+                    scanStatus = "CLEAN",
+                    validationStatus = "VALID",
+                    previewPath = null,
+                    downloadPath = null,
+                    inheritedFromEntryId = "99999999-1234-4123-8123-1234567890ab"
+                )
+            ),
+            workerId = workerId,
+            workerCode = "NLD-2026-000088",
+            workerProfileVersion = 3,
+            intakeConfirmationStatus = "PENDING"
+        )
+        val profileSummary = com.example.data.WorkerProfileSummary(
+            workerId = workerId,
+            workerCode = "NLD-2026-000088",
+            displayName = "Hoàng Minh Tú",
+            version = 3,
+            revisions = listOf(
+                com.example.data.WorkerProfileRevisionItem(
+                    revisionId = "rev-1",
+                    version = 3,
+                    source = "PRIVILEGED_EDIT",
+                    changedFields = listOf("national_id"),
+                    reasonNote = "Sửa nhầm số CCCD",
+                    createdAt = "2026-12-08T03:00:00Z"
+                )
+            )
+        )
+
+        val showDetail = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.screens.WorkerOperationsRowCard(
+                    worker = row,
+                    onViewDetail = { showDetail.value = true },
+                    onDirectEdit = {}
+                )
+                if (showDetail.value) {
+                    com.example.ui.screens.WorkerEntryDetailDialog(
+                        detail = detail,
+                        workerProfileDetail = profileSummary,
+                        onDismiss = { showDetail.value = false }
+                    )
+                }
+            }
+        }
+
+        // Card shows separate Employment badge + Confirmation badge + NLD- & hrp- + dd/MM/yyyy
+        composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Chờ xác nhận").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mã NLĐ: NLD-2026-000088", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000777", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Vào: 08/12/2026", substring = true).assertIsDisplayed()
+
+        // Open detail dialog -> separate badges, dd/MM/yyyy dates, inherited doc chip & revisions
+        composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Mã NLĐ: NLD-2026-000088").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000777").assertIsDisplayed()
+        composeTestRule.onNodeWithText("09/04/1996").assertIsDisplayed()
+        composeTestRule.onNodeWithText("05/07/2021").assertIsDisplayed()
+        composeTestRule.onNodeWithText("08/12/2026").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đang làm (08/12/2026)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Kế thừa từ đợt trước").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lịch sử chỉnh sửa hồ sơ").assertIsDisplayed()
     }
 
     @Test

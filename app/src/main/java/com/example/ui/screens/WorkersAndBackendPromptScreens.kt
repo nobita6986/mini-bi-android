@@ -147,8 +147,12 @@ import com.example.data.SalaryAdvanceWorkerHistoryResponse
 import com.example.data.SalaryAdvanceWorkerOption
 import com.example.data.StagedDocumentRef
 import com.example.data.WorkerEntryDetail
+import com.example.data.WorkerLookupState
 import com.example.data.WorkerProfileEntity
+import com.example.data.WorkerProfileSearchItem
+import com.example.data.WorkerProfileSummary
 import com.example.data.WorkerSourceMode
+import com.example.data.WorkerTransferNotificationItem
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
@@ -298,6 +302,8 @@ fun DirectEntryNewWorkersScreen(
     val photoUploadStatusMessage by viewModel.photoUploadStatusMessage.collectAsStateWithLifecycle()
     val backgroundUploadActiveCount by viewModel.backgroundUploadActiveCount.collectAsStateWithLifecycle()
     val hasFailedBackgroundUploads by viewModel.hasFailedBackgroundUploads.collectAsStateWithLifecycle()
+    val workerIdentitySupported by viewModel.workerIdentitySupported.collectAsStateWithLifecycle()
+    val enforceWorkerIdentity = workerIdentitySupported && onSubmitValidDrafts == null
 
     val effectiveUploadStageFile: (String, String, Uri, (StagedDocumentRef) -> Unit, (String) -> Unit) -> Unit =
         onUploadStageFile ?: { _, documentType, uri, onStaged, onError ->
@@ -399,6 +405,15 @@ fun DirectEntryNewWorkersScreen(
                 )
                 if (after != before) {
                     draftRows[currentIdx] = after
+                    viewModel.persistNewWorkerDraftRows()
+                    if (after.cccd != before.cccd && DirectEntryContract.isValidCccd12(after.cccd)) {
+                        viewModel.scheduleWorkerProfileLookup(
+                            localId = after.localId,
+                            rawCccd = after.cccd,
+                            immediate = true,
+                            actorOverride = actor
+                        )
+                    }
                     val docLabel = if (documentType == "CCCD_FRONT") "CCCD mặt trước" else "CCCD mặt sau"
                     viewModel.showBanner("Đã tự động đọc $docLabel (${decoded.cccd12}) và điền các trường còn trống.")
                 }
@@ -545,7 +560,7 @@ fun DirectEntryNewWorkersScreen(
         }
     }
 
-    val validCount = draftRows.count { it.isValid }
+    val validCount = draftRows.count { it.isValidForIntake(enforceWorkerIdentity) }
     val draftBatchCount = ownSubmissions.count { it.state == "DRAFT" }
 
     LazyColumn(
@@ -699,11 +714,34 @@ fun DirectEntryNewWorkersScreen(
                 catalog = catalog,
                 selfRecruiterId = actor.selfRecruiterSuggestion,
                 canRemove = draftRows.size > 1,
+                enforceWorkerIdentity = enforceWorkerIdentity,
                 onUpdate = { updated ->
+                    val prevCccd = row.cccd
                     draftRows[index] = updated
+                    viewModel.persistNewWorkerDraftRows()
+                    if (updated.cccd != prevCccd) {
+                        viewModel.scheduleWorkerProfileLookup(
+                            localId = updated.localId,
+                            rawCccd = updated.cccd,
+                            immediate = false,
+                            actorOverride = actor
+                        )
+                    }
                     runCatching { DirectEntryContract.uiDateToIsoDate(updated.firstWorkDateUi) }
                         .getOrNull()
                         ?.let { iso -> viewModel.loadCatalogIfNeeded(iso, actor = actor) }
+                },
+                onRetryLookup = {
+                    viewModel.scheduleWorkerProfileLookup(
+                        localId = row.localId,
+                        rawCccd = row.cccd,
+                        immediate = true,
+                        actorOverride = actor
+                    )
+                },
+                onUnlockCccd = { viewModel.unlockDraftCccdForChange(row.localId) },
+                onToggleEditPersonalInfo = { enabled ->
+                    viewModel.toggleDraftPersonalInfoEdit(row.localId, enabled)
                 },
                 onRemove = {
                     row.allAttachments().forEach { ref -> effectiveDiscardRef(ref) }
@@ -712,6 +750,7 @@ fun DirectEntryNewWorkersScreen(
                     } else {
                         draftRows[0] = DirectEntryContract.createDefaultWorkerDraft(catalog = catalog)
                     }
+                    viewModel.persistNewWorkerDraftRows()
                 },
                 onPickFile = { docType -> pickDocumentForRow(row.localId, docType) },
                 onPickMultipleImages = { docType -> pickMultipleImagesForRow(row.localId, docType) },
@@ -771,10 +810,10 @@ fun DirectEntryNewWorkersScreen(
                         onClick = {
                             focusManager.clearFocus()
                             keyboardController?.hide()
-                            val validRows = draftRows.filter { it.isValid }
+                            val validRows = draftRows.filter { it.isValidForIntake(enforceWorkerIdentity) }
                             if (validRows.isNotEmpty() && !mutationBusy) {
                                 val clearSavedRows: () -> Unit = {
-                                    val remaining = draftRows.filter { !it.isValid && it.isStarted }
+                                    val remaining = draftRows.filter { !it.isValidForIntake(enforceWorkerIdentity) && it.isStarted }
                                     draftRows.clear()
                                     if (remaining.isNotEmpty()) {
                                         draftRows.addAll(remaining)
@@ -783,6 +822,7 @@ fun DirectEntryNewWorkersScreen(
                                             DirectEntryContract.createDefaultWorkerDraft(catalog = catalog)
                                         )
                                     }
+                                    viewModel.persistNewWorkerDraftRows()
                                 }
                                 if (onSubmitValidDrafts != null) {
                                     onSubmitValidDrafts(validRows) {
@@ -929,12 +969,20 @@ fun DirectEntryNewWorkersScreen(
             onDecoded = { qr ->
                 val idx = draftRows.indexOfFirst { it.localId == targetRowId }
                 if (idx >= 0) {
-                    draftRows[idx] = CccdQrDecoder.applyQrPayloadToDraft(
+                    val updated = CccdQrDecoder.applyQrPayloadToDraft(
                         draft = draftRows[idx],
                         qr = qr,
                         overwriteExisting = true
                     )
-                    viewModel.showBanner("Đã quét mã QR CCCD (${qr.cccd12}) và điền thông tin NLĐ.")
+                    draftRows[idx] = updated
+                    viewModel.persistNewWorkerDraftRows()
+                    viewModel.scheduleWorkerProfileLookup(
+                        localId = updated.localId,
+                        rawCccd = updated.cccd,
+                        immediate = true,
+                        actorOverride = actor
+                    )
+                    viewModel.showBanner("Đã quét mã QR CCCD (${qr.cccd12}) và đang tra cứu hồ sơ định danh.")
                 }
                 scanningQrRowId = null
             }
@@ -1148,7 +1196,11 @@ private fun WorkerMultiEntryCard(
     catalog: DirectEntryCatalog?,
     selfRecruiterId: String?,
     canRemove: Boolean,
+    enforceWorkerIdentity: Boolean = false,
     onUpdate: (NewWorkerEntryDraft) -> Unit,
+    onRetryLookup: () -> Unit = {},
+    onUnlockCccd: () -> Unit = {},
+    onToggleEditPersonalInfo: (Boolean) -> Unit = {},
     onRemove: () -> Unit,
     onPickFile: (documentType: String) -> Unit,
     onPickMultipleImages: (documentType: String) -> Unit = {},
@@ -1158,16 +1210,24 @@ private fun WorkerMultiEntryCard(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val rowValid = draft.isValidForIntake(enforceWorkerIdentity)
+    val personalFieldsReadOnly = draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
+        !draft.editingExistingPersonalInfo
 
     val statusText = when {
         draft.uploadingSlot != null -> "Đang xử lý tệp đính kèm…"
+        draft.lookupState == WorkerLookupState.LOADING -> "Đang tra cứu CCCD…"
+        draft.lookupState == WorkerLookupState.NEEDS_RECONCILIATION -> "Cần đối soát"
+        draft.lookupState == WorkerLookupState.NETWORK_ERROR -> "Lỗi tra cứu"
         !draft.isStarted -> "Chưa nhập"
-        draft.isValid -> "Hợp lệ"
+        rowValid -> if (draft.lookupState == WorkerLookupState.EXISTING_PROFILE) "Gắn dự án (${draft.workerCode ?: "NLD"})" else "Hợp lệ"
         else -> "Đang nhập (thiếu trường *)"
     }
     val (statusBg, statusFg) = when {
+        draft.lookupState == WorkerLookupState.NEEDS_RECONCILIATION ||
+            draft.lookupState == WorkerLookupState.NETWORK_ERROR -> SemanticColors.ErrorBg to SemanticColors.ErrorText
         !draft.isStarted -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
-        draft.isValid -> SemanticColors.SuccessBg to SemanticColors.SuccessText
+        rowValid -> SemanticColors.SuccessBg to SemanticColors.SuccessText
         else -> SemanticColors.WarningBg to SemanticColors.WarningText
     }
     val headerName = draft.fullName.trim().ifBlank {
@@ -1510,13 +1570,32 @@ private fun WorkerMultiEntryCard(
 
                     OutlinedTextField(
                         value = draft.cccd,
-                        onValueChange = { onUpdate(draft.copy(cccd = it.filter { ch -> ch.isDigit() }.take(12))) },
-                        label = { Text("Số CCCD (12 chữ số) *") },
+                        onValueChange = {
+                            if (!draft.cccdLocked) {
+                                onUpdate(draft.copy(cccd = it.filter { ch -> ch.isDigit() }.take(12)))
+                            }
+                        },
+                        readOnly = draft.cccdLocked,
+                        label = {
+                            Text(
+                                if (draft.cccdLocked) "Số CCCD (đã khóa theo hồ sơ gốc)" else "Số CCCD (12 chữ số) *"
+                            )
+                        },
                         placeholder = { Text("Nhập đúng 12 chữ số CCCD") },
                         textStyle = LocalTextStyle.current.tabularNums(),
                         isError = cccdInvalid,
                         supportingText = if (cccdInvalid) {
                             { Text("Số CCCD bắt buộc gồm đúng 12 chữ số (giữ nguyên số 0 ở đầu)") }
+                        } else null,
+                        trailingIcon = if (draft.cccdLocked) {
+                            {
+                                TextButton(
+                                    onClick = onUnlockCccd,
+                                    modifier = Modifier.testTag("row_${rowNumber}_unlock_cccd_button")
+                                ) {
+                                    Text("Đổi CCCD", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         } else null,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1526,11 +1605,167 @@ private fun WorkerMultiEntryCard(
                             .testTag("row_${rowNumber}_cccd")
                     )
 
+                    when (draft.lookupState) {
+                        WorkerLookupState.LOADING -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hrpMutedTile(cornerRadius = 10.dp)
+                                    .padding(10.dp)
+                                    .testTag("row_${rowNumber}_lookup_loading"),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Đang tra cứu hồ sơ định danh theo CCCD…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.TextSecondary
+                                )
+                            }
+                        }
+                        WorkerLookupState.EXISTING_PROFILE -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hrpMutedTile(
+                                        cornerRadius = 10.dp,
+                                        containerColor = SemanticColors.SuccessBg
+                                    )
+                                    .padding(10.dp)
+                                    .testTag("row_${rowNumber}_lookup_existing"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Đã tìm thấy hồ sơ: ${draft.fullName} · ${draft.workerCode ?: ""}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.SuccessText
+                                )
+                                if (draft.lookupActiveEpisodes.isNotEmpty()) {
+                                    val activeSummary = draft.lookupActiveEpisodes.joinToString(", ") { ep ->
+                                        val proj = ep.projectName?.takeIf { it.isNotBlank() } ?: ep.projectId
+                                        "$proj (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)})"
+                                    }
+                                    Text(
+                                        text = "Đợt đang hoạt động: $activeSummary",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextPrimary
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = draft.editingExistingPersonalInfo,
+                                        onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
+                                        label = {
+                                            Text(
+                                                if (draft.editingExistingPersonalInfo) "Đang sửa thông tin cá nhân" else "Sửa thông tin cá nhân",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("row_${rowNumber}_toggle_edit_personal")
+                                    )
+                                }
+                            }
+                        }
+                        WorkerLookupState.NOT_FOUND -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SemanticColors.InfoBg,
+                                border = BorderStroke(1.dp, SemanticColors.InfoBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("row_${rowNumber}_lookup_not_found")
+                            ) {
+                                Text(
+                                    text = draft.lookupMessage ?: "Chưa có hồ sơ với CCCD này — Tạo hồ sơ mới.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.InfoText,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        WorkerLookupState.NEEDS_RECONCILIATION -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SemanticColors.WarningBg,
+                                border = BorderStroke(1.dp, SemanticColors.WarningText.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("row_${rowNumber}_lookup_reconciliation")
+                            ) {
+                                Text(
+                                    text = draft.lookupMessage ?: "Số CCCD đang cần đối soát định danh trước khi tiếp tục.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.WarningText,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        WorkerLookupState.NETWORK_ERROR -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SemanticColors.ErrorBg,
+                                border = BorderStroke(1.dp, SemanticColors.ErrorBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("row_${rowNumber}_lookup_network_error")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = draft.lookupMessage ?: "Chưa tra cứu được CCCD. Vui lòng thử lại.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.ErrorText,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = onRetryLookup,
+                                        modifier = Modifier.testTag("row_${rowNumber}_retry_lookup_button")
+                                    ) {
+                                        Text("Thử lại", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                        WorkerLookupState.IDLE -> Unit
+                    }
+
                     OutlinedTextField(
                         value = draft.fullName,
-                        onValueChange = { onUpdate(draft.copy(fullName = sanitizeSingleLineInput(it, 256))) },
-                        label = { Text("Họ và tên") },
-                        placeholder = { Text("Không bắt buộc (hệ thống tự điền từ QR CCCD nếu để trống)") },
+                        onValueChange = {
+                            if (!personalFieldsReadOnly) {
+                                onUpdate(draft.copy(fullName = sanitizeSingleLineInput(it, 256)))
+                            }
+                        },
+                        readOnly = personalFieldsReadOnly,
+                        label = {
+                            Text(
+                                if (enforceWorkerIdentity && draft.lookupState == WorkerLookupState.NOT_FOUND) {
+                                    "Họ và tên *"
+                                } else {
+                                    "Họ và tên"
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                if (enforceWorkerIdentity) {
+                                    "Bắt buộc nhập khi tạo hồ sơ định danh mới"
+                                } else {
+                                    "Không bắt buộc (hệ thống tự điền từ QR CCCD nếu để trống)"
+                                }
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
                         modifier = Modifier
@@ -1544,13 +1779,19 @@ private fun WorkerMultiEntryCard(
                         placeholder = "",
                         options = listOf(DropdownOptionItem("", "— Để trống —")) +
                             GENDER_OPTIONS.map { DropdownOptionItem(it, it) },
+                        enabled = !personalFieldsReadOnly,
                         onSelect = { opt -> onUpdate(draft.copy(genderUi = opt.id)) },
                         testTag = "row_${rowNumber}_gender"
                     )
 
                     OutlinedTextField(
                         value = draft.phone,
-                        onValueChange = { onUpdate(draft.copy(phone = sanitizePhoneInput(it))) },
+                        onValueChange = {
+                            if (!personalFieldsReadOnly) {
+                                onUpdate(draft.copy(phone = sanitizePhoneInput(it)))
+                            }
+                        },
+                        readOnly = personalFieldsReadOnly,
                         label = { Text("Số điện thoại") },
                         placeholder = { Text("09xxxxxxxx") },
                         textStyle = LocalTextStyle.current.tabularNums(),
@@ -1686,7 +1927,12 @@ private fun WorkerMultiEntryCard(
 
                                 OutlinedTextField(
                                     value = draft.address,
-                                    onValueChange = { onUpdate(draft.copy(address = sanitizeSingleLineInput(it, 1024))) },
+                                    onValueChange = {
+                                        if (!personalFieldsReadOnly) {
+                                            onUpdate(draft.copy(address = sanitizeSingleLineInput(it, 1024)))
+                                        }
+                                    },
+                                    readOnly = personalFieldsReadOnly,
                                     label = { Text("Địa chỉ thường trú / quê quán") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
@@ -1695,7 +1941,12 @@ private fun WorkerMultiEntryCard(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(
                                         value = draft.birthDateUi,
-                                        onValueChange = { onUpdate(draft.copy(birthDateUi = sanitizeSingleLineInput(it, 10))) },
+                                        onValueChange = {
+                                            if (!personalFieldsReadOnly) {
+                                                onUpdate(draft.copy(birthDateUi = sanitizeSingleLineInput(it, 10)))
+                                            }
+                                        },
+                                        readOnly = personalFieldsReadOnly,
                                         label = { Text("Ngày sinh") },
                                         placeholder = { Text("DD/MM/YYYY") },
                                         textStyle = LocalTextStyle.current.tabularNums(),
@@ -1706,7 +1957,12 @@ private fun WorkerMultiEntryCard(
                                     )
                                     OutlinedTextField(
                                         value = draft.cccdIssueDateUi,
-                                        onValueChange = { onUpdate(draft.copy(cccdIssueDateUi = sanitizeSingleLineInput(it, 10))) },
+                                        onValueChange = {
+                                            if (!personalFieldsReadOnly) {
+                                                onUpdate(draft.copy(cccdIssueDateUi = sanitizeSingleLineInput(it, 10)))
+                                            }
+                                        },
+                                        readOnly = personalFieldsReadOnly,
                                         label = { Text("Ngày cấp CCCD") },
                                         placeholder = { Text("DD/MM/YYYY") },
                                         textStyle = LocalTextStyle.current.tabularNums(),
@@ -2493,6 +2749,12 @@ fun WorkersAndDirectEntryScreen(
 
     val salaryAdvanceContext by viewModel.salaryAdvanceContext.collectAsStateWithLifecycle()
     val salaryAdvanceDialogOpen by viewModel.salaryAdvanceDialogOpen.collectAsStateWithLifecycle()
+    val transferNotifications by viewModel.transferNotifications.collectAsStateWithLifecycle()
+    val transferNotificationUnreadCount by viewModel.transferNotificationUnreadCount.collectAsStateWithLifecycle()
+    val unattachedSearchMatches by viewModel.workerSearchUnattachedMatches.collectAsStateWithLifecycle()
+    val selectedWorkerProfileDetail by viewModel.selectedWorkerProfileDetail.collectAsStateWithLifecycle()
+    val workerProfileDetailLoading by viewModel.workerProfileDetailLoading.collectAsStateWithLifecycle()
+    var showTransferNotificationsDialog by remember { mutableStateOf(false) }
 
     val visibleTabs = remember(actor) { resolveVisibleWorkerTabs(actor) }
     val safeTabIdx = visibleTabs.indexOfFirst { it.key == activeTabKeyFromVm }.takeIf { it >= 0 } ?: 0
@@ -2507,6 +2769,7 @@ fun WorkersAndDirectEntryScreen(
     var selectedRecruiterId by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedStatusCode by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedProviderTypeFilter by remember(actor.appUserId) { mutableStateOf<String?>(null) }
+    var selectedConfirmationStatus by remember(actor.appUserId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(actor.appUserId, actor.safeAllowedWorkerTabs) {
         if (visibleTabs.isEmpty()) {
@@ -2527,10 +2790,11 @@ fun WorkersAndDirectEntryScreen(
             recruiterId = selectedRecruiterId,
             employmentStatus = selectedStatusCode,
             providerType = selectedProviderTypeFilter,
+            intakeConfirmationStatus = selectedConfirmationStatus,
             actorOverride = actor
         )
     }
-    val effectiveFilterChange: (String, String?, String?, String?, String?) -> Unit = { q, proj, rec, status, prov ->
+    val effectiveFilterChange: (String, String?, String?, String?, String?, String?) -> Unit = { q, proj, rec, status, prov, conf ->
         if (onSearchAndFilterChange != null) {
             onSearchAndFilterChange(q, proj, status)
         } else if (activeScopeKey.isNotBlank()) {
@@ -2541,6 +2805,7 @@ fun WorkersAndDirectEntryScreen(
                 recruiterId = rec,
                 employmentStatus = status,
                 providerType = prov,
+                intakeConfirmationStatus = conf,
                 actorOverride = actor
             )
         }
@@ -2739,6 +3004,52 @@ fun WorkersAndDirectEntryScreen(
             }
         }
 
+        if (transferNotificationUnreadCount > 0 || transferNotifications.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                    color = SemanticColors.WarningBg,
+                    border = BorderStroke(1.dp, SemanticColors.WarningText.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTransferNotificationsDialog = true }
+                        .testTag("workers_transfer_notifications_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (transferNotificationUnreadCount > 0) {
+                                    "Có $transferNotificationUnreadCount thông báo chuyển dự án cần chốt nghỉ"
+                                } else {
+                                    "Thông báo chuyển dự án (${transferNotifications.size})"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.WarningText
+                            )
+                            Text(
+                                text = "Chạm để xem danh sách và mở thẳng hồ sơ nguồn cần chốt nghỉ.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                        }
+                        Text(
+                            text = "Xem",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SemanticColors.WarningText
+                        )
+                    }
+                }
+            }
+        }
+
         if (visibleTabs.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2746,10 +3057,22 @@ fun WorkersAndDirectEntryScreen(
                         value = searchQuery,
                         onValueChange = { q ->
                             searchQuery = q
-                            effectiveFilterChange(q, selectedProjectId, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter)
+                            if (onSearchAndFilterChange != null) {
+                                onSearchAndFilterChange(q, selectedProjectId, selectedStatusCode)
+                            } else if (activeScopeKey.isNotBlank()) {
+                                viewModel.updateWorkerSearchDebounced(
+                                    tabKey = activeScopeKey,
+                                    search = q,
+                                    projectId = selectedProjectId,
+                                    recruiterId = selectedRecruiterId,
+                                    employmentStatus = selectedStatusCode,
+                                    providerType = selectedProviderTypeFilter,
+                                    intakeConfirmationStatus = selectedConfirmationStatus
+                                )
+                            }
                         },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        label = { Text("Tìm theo họ tên, mã NLĐ…") },
+                        label = { Text("Tìm họ tên, CCCD, mã NLD- hoặc hrp-…") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -2783,7 +3106,8 @@ fun WorkersAndDirectEntryScreen(
                                             selectedProjectId,
                                             selectedRecruiterId,
                                             selectedStatusCode,
-                                            code
+                                            code,
+                                            selectedConfirmationStatus
                                         )
                                     }
                                 },
@@ -2804,7 +3128,7 @@ fun WorkersAndDirectEntryScreen(
                             selected = selectedStatusCode == null,
                             onClick = {
                                 selectedStatusCode = null
-                                effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, null, selectedProviderTypeFilter)
+                                effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, null, selectedProviderTypeFilter, selectedConfirmationStatus)
                             },
                             label = { Text("Mọi trạng thái") }
                         )
@@ -2814,9 +3138,21 @@ fun WorkersAndDirectEntryScreen(
                                 onClick = {
                                     val next = if (selectedStatusCode == code) null else code
                                     selectedStatusCode = next
-                                    effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, next, selectedProviderTypeFilter)
+                                    effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, next, selectedProviderTypeFilter, selectedConfirmationStatus)
                                 },
                                 label = { Text(label) }
+                            )
+                        }
+                        listOf("PENDING" to "Chờ xác nhận", "CONFIRMED" to "Đã xác nhận").forEach { (confCode, confLabel) ->
+                            FilterChip(
+                                selected = selectedConfirmationStatus == confCode,
+                                onClick = {
+                                    val next = if (selectedConfirmationStatus == confCode) null else confCode
+                                    selectedConfirmationStatus = next
+                                    effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter, next)
+                                },
+                                label = { Text(confLabel) },
+                                modifier = Modifier.testTag("worker_confirmation_filter_$confCode")
                             )
                         }
                         catalog?.projects?.forEach { proj ->
@@ -2825,7 +3161,7 @@ fun WorkersAndDirectEntryScreen(
                                 onClick = {
                                     val next = if (selectedProjectId == proj.projectId) null else proj.projectId
                                     selectedProjectId = next
-                                    effectiveFilterChange(searchQuery, next, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter)
+                                    effectiveFilterChange(searchQuery, next, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter, selectedConfirmationStatus)
                                 },
                                 label = { Text(proj.displayName) }
                             )
@@ -2836,12 +3172,13 @@ fun WorkersAndDirectEntryScreen(
                                 onClick = {
                                     val next = if (selectedRecruiterId == rec.recruiterId) null else rec.recruiterId
                                     selectedRecruiterId = next
-                                    effectiveFilterChange(searchQuery, selectedProjectId, next, selectedStatusCode, selectedProviderTypeFilter)
+                                    effectiveFilterChange(searchQuery, selectedProjectId, next, selectedStatusCode, selectedProviderTypeFilter, selectedConfirmationStatus)
                                 },
                                 label = { Text("NT: ${rec.displayName}") }
                             )
                         }
                         if (selectedStatusCode != null ||
+                            selectedConfirmationStatus != null ||
                             selectedProjectId != null ||
                             selectedRecruiterId != null ||
                             selectedProviderTypeFilter != null ||
@@ -2850,12 +3187,13 @@ fun WorkersAndDirectEntryScreen(
                             TextButton(
                                 onClick = {
                                     selectedStatusCode = null
+                                    selectedConfirmationStatus = null
                                     selectedProjectId = null
                                     selectedRecruiterId = null
                                     selectedProviderTypeFilter = null
                                     searchQuery = ""
                                     onProviderTypeFilterChange?.invoke(null)
-                                    effectiveFilterChange("", null, null, null, null)
+                                    effectiveFilterChange("", null, null, null, null, null)
                                 }
                             ) {
                                 Icon(Icons.Default.FilterAltOff, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2922,19 +3260,52 @@ fun WorkersAndDirectEntryScreen(
             }
         } else {
             if (workers.isEmpty() && !workerLoading) {
-                item {
-                    val (emptyTitle, emptySubtitle) = when (activeScopeKey) {
-                        "managed" -> "Chưa có NLĐ ở dự án bạn quản lý" to
-                            "Danh sách NLĐ thuộc các dự án bạn phụ trách trên máy chủ sẽ hiển thị tại đây."
-                        "recruited" -> "Chưa có NLĐ mà bạn tuyển" to
-                            "Danh sách NLĐ do bạn trực tiếp tuyển dụng trên máy chủ sẽ hiển thị tại đây."
-                        else -> "Không có hồ sơ người lao động" to
-                            "Chưa có hồ sơ phù hợp trong phạm vi đang chọn từ máy chủ."
+                if (unattachedSearchMatches.isNotEmpty()) {
+                    items(unattachedSearchMatches, key = { "profile_match_${it.workerId}" }) { match ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpCardSurface(cornerRadius = 14.dp)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = match.displayName.ifBlank { match.workerCode },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.TextPrimary
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    "Mã NLĐ: ${match.workerCode}",
+                                    match.nationalIdMasked?.let { "CCCD: $it" },
+                                    "${match.episodeCount} đợt làm việc"
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = SemanticColors.TextSecondary
+                            )
+                            Text(
+                                text = "Hồ sơ định danh tồn tại trên hệ thống nhưng chưa có đợt làm việc trong phạm vi tab hiện tại.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                        }
                     }
-                    EmptyWorkersCard(
-                        title = emptyTitle,
-                        subtitle = emptySubtitle
-                    )
+                } else {
+                    item {
+                        val (emptyTitle, emptySubtitle) = when (activeScopeKey) {
+                            "managed" -> "Chưa có NLĐ ở dự án bạn quản lý" to
+                                "Danh sách NLĐ thuộc các dự án bạn phụ trách trên máy chủ sẽ hiển thị tại đây."
+                            "recruited" -> "Chưa có NLĐ mà bạn tuyển" to
+                                "Danh sách NLĐ do bạn trực tiếp tuyển dụng trên máy chủ sẽ hiển thị tại đây."
+                            else -> "Không có hồ sơ người lao động" to
+                                "Chưa có hồ sơ phù hợp trong phạm vi đang chọn từ máy chủ."
+                        }
+                        EmptyWorkersCard(
+                            title = emptyTitle,
+                            subtitle = emptySubtitle
+                        )
+                    }
                 }
             } else {
                 items(workers, key = { it.cacheKey }) { worker ->
@@ -2970,6 +3341,8 @@ fun WorkersAndDirectEntryScreen(
             detail = detail,
             catalog = catalog,
             serverBaseUrl = serverUrl,
+            workerProfileDetail = selectedWorkerProfileDetail,
+            workerProfileLoading = workerProfileDetailLoading,
             onDismiss = effectiveCloseDetail,
             onDownloadDocument = { downloadPath ->
                 viewModel.downloadEntryDocument(
@@ -2978,6 +3351,19 @@ fun WorkersAndDirectEntryScreen(
                 ) { file ->
                     shareOrViewCachedFile(context, file, "*/*")
                 }
+            }
+        )
+    }
+
+    if (showTransferNotificationsDialog) {
+        WorkerTransferNotificationsDialog(
+            items = transferNotifications,
+            unreadCount = transferNotificationUnreadCount,
+            onDismiss = { showTransferNotificationsDialog = false },
+            onMarkAllRead = { viewModel.markAllTransferNotificationsRead() },
+            onClickItem = { notif ->
+                showTransferNotificationsDialog = false
+                viewModel.openTransferNotificationDeepLink(notif)
             }
         )
     }
@@ -3016,6 +3402,15 @@ fun WorkersAndDirectEntryScreen(
                     expectedEntryVersion = expectedEntryVersion,
                     patch = patch,
                     reason = reason
+                )
+            },
+            onSubmitWithRootProfile = { expectedEntryVersion, patch, reason, rootProfilePatch ->
+                viewModel.submitDirectEdit(
+                    entryId = worker.entryId,
+                    expectedEntryVersion = expectedEntryVersion,
+                    patch = patch,
+                    reason = reason,
+                    workerProfilePatch = rootProfilePatch
                 )
             },
             canUploadDocuments = actor.hasCapability("document_upload"),
@@ -3203,8 +3598,20 @@ internal fun WorkerOperationsRowCard(
         null
     }
     val recruiterPart = worker.recruiterDisplay.trim().takeIf { it.isNotEmpty() }?.let { "NT: $it" }
-    val datePart = worker.firstWorkDate.trim().takeIf { it.isNotEmpty() }?.let { "Vào: $it" }
-    val metaLine = listOfNotNull(ctvPart, recruiterPart, datePart).joinToString(" · ")
+    val datePart = worker.firstWorkDate.trim().takeIf { it.isNotEmpty() }?.let {
+        "Vào: ${DirectEntryContract.isoDateToUiDate(it)}"
+    }
+    val codePart = listOfNotNull(
+        worker.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let { "Mã NLĐ: $it" },
+        worker.employeeCode.trim().takeIf { it.isNotEmpty() }?.let { "Mã đợt: $it" }
+    ).joinToString(" · ").takeIf { it.isNotEmpty() }
+    val metaLine = listOfNotNull(codePart, ctvPart, recruiterPart, datePart).joinToString(" · ")
+    val confirmationLabel = DirectEntryContract.intakeConfirmationUiLabel(worker.intakeConfirmationStatus)
+    val (confirmBg, confirmFg) = when (worker.intakeConfirmationStatus?.trim()?.uppercase(Locale.ROOT)) {
+        "PENDING" -> SemanticColors.WarningBg to SemanticColors.WarningText
+        "CONFIRMED" -> SemanticColors.InfoBg to SemanticColors.InfoText
+        else -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
+    }
 
     Column(
         modifier = Modifier
@@ -3310,6 +3717,13 @@ internal fun WorkerOperationsRowCard(
                     containerColor = statusBg,
                     contentColor = statusFg
                 )
+                if (confirmationLabel != null) {
+                    HrpStatusBadge(
+                        text = confirmationLabel,
+                        containerColor = confirmBg,
+                        contentColor = confirmFg
+                    )
+                }
 
                 if (actions.directEdit || actions.proposeChange || actions.view) {
                     Row(
@@ -3434,6 +3848,8 @@ internal fun WorkerEntryDetailDialog(
     detail: WorkerEntryDetail,
     catalog: DirectEntryCatalog? = null,
     serverBaseUrl: String = "",
+    workerProfileDetail: WorkerProfileSummary? = null,
+    workerProfileLoading: Boolean = false,
     onDismiss: () -> Unit,
     onDownloadDocument: ((downloadPath: String) -> Unit)? = null
 ) {
@@ -3444,6 +3860,13 @@ internal fun WorkerEntryDetailDialog(
         "UNCONFIRMED" -> SemanticColors.WarningBg to SemanticColors.WarningText
         else -> SemanticColors.ErrorBg to SemanticColors.ErrorText
     }
+    val confirmLabel = DirectEntryContract.intakeConfirmationUiLabel(detail.intakeConfirmationStatus)
+    val (confirmBg, confirmFg) = when (detail.intakeConfirmationStatus?.trim()?.uppercase(Locale.ROOT)) {
+        "PENDING" -> SemanticColors.WarningBg to SemanticColors.WarningText
+        "CONFIRMED" -> SemanticColors.InfoBg to SemanticColors.InfoText
+        else -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
+    }
+    var revisionsExpanded by remember(detail.entryId) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SemanticColors.SurfaceLight,
@@ -3497,13 +3920,36 @@ internal fun WorkerEntryDetailDialog(
                             containerColor = statusBg,
                             contentColor = statusFg
                         )
+                        if (confirmLabel != null) {
+                            HrpStatusBadge(
+                                text = confirmLabel,
+                                containerColor = confirmBg,
+                                contentColor = confirmFg
+                            )
+                        }
+                        detail.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let { wCode ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = SemanticColors.SuccessBg,
+                                border = BorderStroke(1.dp, SemanticColors.SuccessBorder)
+                            ) {
+                                Text(
+                                    text = "Mã NLĐ: $wCode",
+                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.SuccessText,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = SemanticColors.InfoBg,
                             border = BorderStroke(1.dp, SemanticColors.InfoBorder)
                         ) {
                             Text(
-                                text = "Mã NLĐ: ${detail.employeeCode}",
+                                text = "Mã đợt: ${detail.employeeCode}",
                                 style = MaterialTheme.typography.labelSmall.tabularNums(),
                                 fontFamily = JetBrainsMono,
                                 fontWeight = FontWeight.SemiBold,
@@ -3523,11 +3969,30 @@ internal fun WorkerEntryDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 WorkerDetailGroupTile(title = "Cá nhân & Định danh") {
+                    detail.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        DetailItemRow("Mã NLĐ", it, tabular = true)
+                    }
+                    DetailItemRow("Mã đợt", detail.employeeCode.trim().ifEmpty { "—" }, tabular = true)
                     DetailItemRow("Giới tính", DirectEntryContract.genderUiLabel(detail.gender))
-                    DetailItemRow("Ngày sinh", detail.dateOfBirth?.trim()?.ifEmpty { null } ?: "—", tabular = true)
+                    DetailItemRow(
+                        "Ngày sinh",
+                        detail.dateOfBirth?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            DirectEntryContract.isoDateToUiDate(DirectEntryContract.toDirectEditDateInputValue(it).ifEmpty { it })
+                        } ?: "—",
+                        tabular = true
+                    )
                     DetailItemRow("Số điện thoại", detail.phone?.trim()?.ifEmpty { null } ?: "—", tabular = true)
-                    DetailItemRow("Số CCCD", detail.nationalId?.trim()?.ifEmpty { null } ?: "—", tabular = true)
-                    DetailItemRow("Ngày cấp CCCD", detail.nationalIdIssuedAt?.trim()?.ifEmpty { null } ?: "—", tabular = true)
+                    val displayCccd = detail.nationalId?.trim()?.ifEmpty { null }
+                        ?: workerProfileDetail?.nationalIdMasked?.trim()?.ifEmpty { null }
+                        ?: "—"
+                    DetailItemRow("Số CCCD", displayCccd, tabular = true)
+                    DetailItemRow(
+                        "Ngày cấp CCCD",
+                        detail.nationalIdIssuedAt?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            DirectEntryContract.isoDateToUiDate(DirectEntryContract.toDirectEditDateInputValue(it).ifEmpty { it })
+                        } ?: "—",
+                        tabular = true
+                    )
                     if (!detail.nationalIdIssuedPlace.isNullOrBlank()) {
                         DetailItemRow("Nơi cấp CCCD", detail.nationalIdIssuedPlace.trim())
                     }
@@ -3535,7 +4000,13 @@ internal fun WorkerEntryDetailDialog(
                 }
 
                 WorkerDetailGroupTile(title = "Dự án & Tuyển dụng") {
-                    DetailItemRow("Ngày đầu đi làm", detail.firstWorkDate.trim().ifEmpty { "—" }, tabular = true)
+                    DetailItemRow(
+                        "Ngày đầu đi làm",
+                        detail.firstWorkDate.trim().takeIf { it.isNotEmpty() }?.let {
+                            DirectEntryContract.isoDateToUiDate(it)
+                        } ?: "—",
+                        tabular = true
+                    )
                     DetailItemRow("Loại hình LĐ", detail.laborTypeDisplay.trim().ifEmpty { "—" })
                     val sourceBadge = DirectEntryContract.workerSourceBadgeLabel(detail.providerType, detail.collaboratorId)
                     DetailItemRow(
@@ -3554,11 +4025,24 @@ internal fun WorkerEntryDetailDialog(
                     if (!resolvedRecruiterName.isNullOrBlank()) {
                         DetailItemRow("Người tuyển", resolvedRecruiterName)
                     }
+                    val effectiveDateUi = detail.employmentEffectiveDate.trim().takeIf { it.isNotEmpty() }?.let {
+                        DirectEntryContract.isoDateToUiDate(it)
+                    }.orEmpty()
                     DetailItemRow(
                         "Trạng thái",
-                        "$statusLabel (${detail.employmentEffectiveDate.trim()})",
+                        if (effectiveDateUi.isNotEmpty()) "$statusLabel ($effectiveDateUi)" else statusLabel,
                         tabular = true
                     )
+                    if (confirmLabel != null) {
+                        val confirmedAtUi = detail.intakeConfirmedAt?.takeIf { it.isNotBlank() }?.let {
+                            DirectEntryContract.formatIsoTimestampHcmUi(it)
+                        }
+                        DetailItemRow(
+                            "Xác nhận tiếp nhận",
+                            if (!confirmedAtUi.isNullOrBlank()) "$confirmLabel ($confirmedAtUi)" else confirmLabel,
+                            tabular = true
+                        )
+                    }
                     if (!detail.employmentLeaveReason.isNullOrBlank()) {
                         DetailItemRow("Lý do nghỉ", detail.employmentLeaveReason.trim())
                     }
@@ -3599,12 +4083,26 @@ internal fun WorkerEntryDetailDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "$docTypeLabel ($docStatusLabel)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SemanticColors.TextPrimary,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "$docTypeLabel ($docStatusLabel)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                        if (!doc.inheritedFromEntryId.isNullOrBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = SemanticColors.InfoBg
+                                            ) {
+                                                Text(
+                                                    text = "Kế thừa từ đợt trước",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SemanticColors.InfoText,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     val dl = doc.downloadPath
                                     if (!dl.isNullOrBlank() && onDownloadDocument != null) {
                                         TextButton(onClick = { onDownloadDocument(dl) }) {
@@ -3627,6 +4125,69 @@ internal fun WorkerEntryDetailDialog(
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(SemanticColors.SurfaceLight)
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (detail.workerId != null) {
+                    val revisions = workerProfileDetail?.revisions.orEmpty()
+                    WorkerDetailGroupTile(title = "Lịch sử chỉnh sửa hồ sơ") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { revisionsExpanded = !revisionsExpanded }
+                                .testTag("worker_detail_revisions_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    workerProfileLoading -> "Đang tải lịch sử chỉnh sửa…"
+                                    revisions.isEmpty() -> "Chưa có bản ghi chỉnh sửa định danh"
+                                    else -> "${revisions.size} lần cập nhật định danh gốc"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            Icon(
+                                imageVector = if (revisionsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        AnimatedVisibility(visible = revisionsExpanded && revisions.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                revisions.take(15).forEach { rev ->
+                                    val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(rev.createdAt)
+                                    val fieldsText = rev.changedFields.joinToString(", ").ifBlank { "—" }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(SemanticColors.SurfaceLight, RoundedCornerShape(8.dp))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "v${rev.version} · ${rev.source.ifBlank { "Cập nhật" }}${if (timeUi.isNotBlank()) " · $timeUi" else ""}",
+                                            style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                        Text(
+                                            text = "Trường thay đổi: $fieldsText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.TextSecondary
+                                        )
+                                        if (!rev.reasonNote.isNullOrBlank()) {
+                                            Text(
+                                                text = "Lý do: ${rev.reasonNote}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.TextPrimary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4129,6 +4690,7 @@ internal fun WorkerPrivilegedEditDialog(
     error: String?,
     onDismiss: () -> Unit,
     onSubmit: (expectedEntryVersion: Int, patch: JSONObject, reason: String?) -> Unit,
+    onSubmitWithRootProfile: ((expectedEntryVersion: Int, patch: JSONObject, reason: String?, workerProfilePatch: JSONObject?) -> Unit)? = null,
     renderInDialog: Boolean = true,
     canUploadDocuments: Boolean = true,
     profileSaveMessage: String? = null,
@@ -4380,12 +4942,22 @@ internal fun WorkerPrivilegedEditDialog(
                                 color = MaterialTheme.colorScheme.primary
                             )
 
+                            baselineDetail.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let { wCode ->
+                                Text(
+                                    text = "Mã NLĐ (cố định): $wCode",
+                                    style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.SuccessText
+                                )
+                            }
+
                             OutlinedTextField(
                                 value = form.employeeCode,
                                 onValueChange = {
                                     form = form.copy(employeeCode = sanitizeSingleLineInput(it, 64))
                                 },
-                                label = { Text("Mã NLĐ (hrp-XXXX-XXXXXX) *") },
+                                label = { Text("Mã đợt (hrp-XXXX-XXXXXX) *") },
                                 isError = fieldErrors.containsKey("employee_code"),
                                 supportingText = fieldErrors["employee_code"]?.let { msg ->
                                     { Text(msg) }
@@ -4827,6 +5399,26 @@ internal fun WorkerPrivilegedEditDialog(
                                     .fillMaxWidth()
                                     .testTag("direct_edit_address_input")
                             )
+
+                            if (baselineDetail.workerId != null) {
+                                val rootChanged = form.nationalId.trim() != baselineDetail.nationalId.orEmpty().trim() ||
+                                    form.displayName.trim() != baselineDetail.displayName.trim()
+                                OutlinedTextField(
+                                    value = form.reason,
+                                    onValueChange = {
+                                        form = form.copy(reason = sanitizeMultiLineInput(it, 4000))
+                                    },
+                                    label = {
+                                        Text(
+                                            if (rootChanged) "Lý do chỉnh sửa định danh / CCCD *" else "Lý do chỉnh sửa (nếu có)"
+                                        )
+                                    },
+                                    placeholder = { Text("Bắt buộc khi thay đổi CCCD hoặc thông tin định danh gốc") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("direct_edit_reason_input")
+                                )
+                            }
                         }
                     }
 
@@ -5239,17 +5831,34 @@ internal fun WorkerPrivilegedEditDialog(
                                     form = form,
                                     catalogBanks = catalogBanks
                                 )
+                                val rootProfilePatch = if (baselineDetail.workerId != null && onSubmitWithRootProfile != null) {
+                                    DirectEntryContract.buildPrivilegedWorkerProfilePatch(
+                                        baseline = baselineDetail,
+                                        form = form
+                                    )
+                                } else {
+                                    null
+                                }
                                 val hasPendingFiles = canUploadDocuments &&
                                     DirectEntryContract.DIRECT_EDIT_DOCUMENT_TYPES.any { spec ->
                                         val st = fileStatuses[spec.type]
                                         st != null && st.stagedRef != null &&
                                             (st.state == DirectEditFileState.SELECTED || st.state == DirectEditFileState.ERROR)
                                     }
-                                if (patch.length() == 0 && !hasPendingFiles) {
+                                if (patch.length() == 0 && (rootProfilePatch == null || rootProfilePatch.length() == 0) && !hasPendingFiles) {
                                     localError = "Chưa có trường nào thay đổi so với dữ liệu gốc."
                                     return@Button
                                 }
-                                onSubmit(baselineDetail.version, patch, null)
+                                val cleanReason = form.reason.trim().ifEmpty { null }
+                                if (rootProfilePatch != null && rootProfilePatch.length() > 0 && cleanReason == null) {
+                                    localError = "Bắt buộc nhập Lý do chỉnh sửa khi thay đổi CCCD hoặc thông tin định danh gốc."
+                                    return@Button
+                                }
+                                if (onSubmitWithRootProfile != null) {
+                                    onSubmitWithRootProfile(baselineDetail.version, patch, cleanReason, rootProfilePatch)
+                                } else {
+                                    onSubmit(baselineDetail.version, patch, cleanReason)
+                                }
                             } catch (e: Exception) {
                                 localError = e.message ?: "Dữ liệu chỉnh sửa chưa hợp lệ."
                             }
@@ -5271,6 +5880,121 @@ internal fun WorkerPrivilegedEditDialog(
     } else {
         dialogBody()
     }
+}
+
+@Composable
+internal fun WorkerTransferNotificationsDialog(
+    items: List<WorkerTransferNotificationItem>,
+    unreadCount: Int,
+    onDismiss: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onClickItem: (WorkerTransferNotificationItem) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SemanticColors.SurfaceLight,
+        shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Thông báo chuyển dự án",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                if (unreadCount > 0) {
+                    TextButton(
+                        onClick = onMarkAllRead,
+                        modifier = Modifier.testTag("transfer_notif_mark_all_read_button")
+                    ) {
+                        Text("Đọc hết", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (items.isEmpty()) {
+                    Text(
+                        text = "Không có thông báo chuyển dự án nào cần xử lý.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextSecondary
+                    )
+                } else {
+                    items.forEach { notif ->
+                        val isUnread = notif.readAt == null
+                        val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(notif.createdAt)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(
+                                    cornerRadius = 10.dp,
+                                    containerColor = if (isUnread) SemanticColors.WarningBg else SemanticColors.SurfaceSubtle
+                                )
+                                .clickable { onClickItem(notif) }
+                                .padding(10.dp)
+                                .testTag("transfer_notif_item_${notif.notificationId}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = notif.workerDisplayName.ifBlank { "NLĐ chuyển dự án" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isUnread) {
+                                    HrpStatusBadge(
+                                        text = "Mới",
+                                        containerColor = SemanticColors.ErrorBg,
+                                        contentColor = SemanticColors.ErrorText
+                                    )
+                                }
+                            }
+                            if (!notif.sourceProjectName.isNullOrBlank()) {
+                                Text(
+                                    text = "Dự án nguồn: ${notif.sourceProjectName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.TextPrimary
+                                )
+                            }
+                            Text(
+                                text = notif.actionSummary.ifBlank { "Nhân sự đã được gắn sang dự án mới — cần chốt nghỉ ở dự án nguồn." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            if (timeUi.isNotBlank()) {
+                                Text(
+                                    text = timeUi,
+                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                    color = SemanticColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        }
+    )
 }
 
 @Composable
@@ -7955,11 +8679,35 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            var fromDateUi by remember(fromDateInput) {
+                                mutableStateOf(
+                                    if (DirectEntryContract.isIsoDate(fromDateInput)) {
+                                        DirectEntryContract.isoDateToUiDate(fromDateInput)
+                                    } else {
+                                        fromDateInput
+                                    }
+                                )
+                            }
+                            var toDateUi by remember(toDateInput) {
+                                mutableStateOf(
+                                    if (DirectEntryContract.isIsoDate(toDateInput)) {
+                                        DirectEntryContract.isoDateToUiDate(toDateInput)
+                                    } else {
+                                        toDateInput
+                                    }
+                                )
+                            }
                             OutlinedTextField(
-                                value = fromDateInput,
-                                onValueChange = { onUpdateDateRange(sanitizeSingleLineInput(it, 12), toDateInput) },
+                                value = fromDateUi,
+                                onValueChange = { raw ->
+                                    val clean = sanitizeSingleLineInput(raw, 12)
+                                    fromDateUi = clean
+                                    val wireFrom = runCatching { DirectEntryContract.uiDateToIsoDate(clean) }.getOrDefault(clean)
+                                    val wireTo = runCatching { DirectEntryContract.uiDateToIsoDate(toDateUi) }.getOrDefault(toDateUi)
+                                    onUpdateDateRange(wireFrom, wireTo)
+                                },
                                 label = { Text("Từ ngày") },
-                                placeholder = { Text("YYYY-MM-DD") },
+                                placeholder = { Text("DD/MM/YYYY") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -7967,10 +8715,16 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                                     .testTag("salary_advance_history_from_date_input")
                             )
                             OutlinedTextField(
-                                value = toDateInput,
-                                onValueChange = { onUpdateDateRange(fromDateInput, sanitizeSingleLineInput(it, 12)) },
+                                value = toDateUi,
+                                onValueChange = { raw ->
+                                    val clean = sanitizeSingleLineInput(raw, 12)
+                                    toDateUi = clean
+                                    val wireFrom = runCatching { DirectEntryContract.uiDateToIsoDate(fromDateUi) }.getOrDefault(fromDateUi)
+                                    val wireTo = runCatching { DirectEntryContract.uiDateToIsoDate(clean) }.getOrDefault(clean)
+                                    onUpdateDateRange(wireFrom, wireTo)
+                                },
                                 label = { Text("Đến ngày") },
-                                placeholder = { Text("YYYY-MM-DD") },
+                                placeholder = { Text("DD/MM/YYYY") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier

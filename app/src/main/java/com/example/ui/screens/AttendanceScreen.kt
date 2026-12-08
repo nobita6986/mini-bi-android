@@ -118,6 +118,7 @@ import com.example.data.AttendanceSlotCheckinItemProjection
 import com.example.data.AttendanceTimeContract
 import com.example.data.AttendanceTimeSource
 import com.example.data.CapturedAttendanceTime
+import com.example.data.DirectEntryContract
 import com.example.data.LeaveApprovalInboxProjection
 import com.example.data.LeaveContract
 import com.example.data.LeaveDraftDayInput
@@ -1348,7 +1349,7 @@ internal fun AttendanceHistoryCard(
                 )
                 if (record.serverCheckinId != null) {
                     Text(
-                        text = "• Ngày nghiệp vụ máy chủ: ${record.serverBusinessDate ?: "--"} (Lượt #${record.serverSequenceInDay ?: "-"} / Tổng ${record.serverDailyCount ?: "-"})",
+                        text = "• Ngày nghiệp vụ máy chủ: ${record.serverBusinessDate?.let { LeaveContract.formatIsoDateVi(it) } ?: "--"} (Lượt #${record.serverSequenceInDay ?: "-"} / Tổng ${record.serverDailyCount ?: "-"})",
                         style = MaterialTheme.typography.bodySmall.tabularNums()
                     )
                     Text(
@@ -1466,12 +1467,18 @@ internal fun friendlyScheduleTimesSummary(
 internal fun formatIsoToVietnamDateTime(iso: String): String {
     val trimmed = iso.trim()
     if (trimmed.isEmpty()) return "--"
-    return runCatching {
+    val hcmIso = runCatching {
         val epochMs = AttendanceTimeContract.parseIsoInstantToEpochMillis(trimmed, "display_iso")
         AttendanceTimeContract.formatEpochMillisInHcmIso(epochMs).take(19).replace('T', ' ')
     }.getOrElse {
         trimmed.take(19).replace('T', ' ')
     }
+    if (hcmIso.length >= 10 && hcmIso[4] == '-' && hcmIso[7] == '-') {
+        val dateUi = DirectEntryContract.isoDateToUiDate(hcmIso.substring(0, 10))
+        val timePart = hcmIso.substring(10)
+        return "$dateUi$timePart"
+    }
+    return hcmIso
 }
 
 private fun createPersistentCaptureFileAndUri(context: Context): Pair<File, Uri> {
@@ -2303,10 +2310,24 @@ private fun LeaveCreateRequestFormCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    var dateInputUi by remember(day.id, day.leaveDate) {
+                        mutableStateOf(
+                            if (LeaveContract.isValidIsoDate(day.leaveDate)) {
+                                DirectEntryContract.isoDateToUiDate(day.leaveDate)
+                            } else {
+                                day.leaveDate
+                            }
+                        )
+                    }
                     OutlinedTextField(
-                        value = day.leaveDate,
-                        onValueChange = { onUpdateDayDate(day.id, it) },
-                        label = { Text("Ngày nghỉ #${index + 1} (YYYY-MM-DD)") },
+                        value = dateInputUi,
+                        onValueChange = { raw ->
+                            dateInputUi = raw.take(10)
+                            val converted = runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrDefault(raw)
+                            onUpdateDayDate(day.id, converted)
+                        },
+                        label = { Text("Ngày nghỉ #${index + 1} (DD/MM/YYYY)") },
+                        placeholder = { Text("DD/MM/YYYY") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.tabularNums(),
                         trailingIcon = {
@@ -3886,7 +3907,7 @@ private fun AttendanceExplanationTabContent(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Các mốc chấm công ngày ${dayEval.businessDate}",
+                        text = "Các mốc chấm công ngày ${LeaveContract.formatIsoDateVi(dayEval.businessDate)}",
                         style = MaterialTheme.typography.titleMedium.tabularNums(),
                         fontWeight = FontWeight.Bold
                     )
@@ -4385,7 +4406,7 @@ private fun AttendanceMyExplanationHistoryCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "Người duyệt: ${item.decidedBy?.resolvedDisplayName() ?: "--"} (${item.decidedAtLocal ?: item.decidedAt ?: "--"})",
+                            text = "Người duyệt: ${item.decidedBy?.resolvedDisplayName() ?: "--"} (${item.decidedAtLocal ?: item.decidedAt?.let { formatIsoToVietnamDateTime(it) } ?: "--"})",
                             style = MaterialTheme.typography.labelSmall.tabularNums(),
                             fontWeight = FontWeight.SemiBold
                         )

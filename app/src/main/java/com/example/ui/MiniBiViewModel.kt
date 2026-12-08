@@ -92,8 +92,13 @@ import com.example.data.WorkReportTemplateOption
 import com.example.data.WorkReportsContract
 import com.example.data.WorkerDirectorySummary
 import com.example.data.WorkerEntryDetail
+import com.example.data.WorkerLookupState
 import com.example.data.WorkerProfileEntity
+import com.example.data.WorkerProfileSearchItem
+import com.example.data.WorkerProfileSummary
+import com.example.data.WorkerReconciliationInfo
 import com.example.data.WorkerSourceMode
+import com.example.data.WorkerTransferNotificationItem
 import com.example.data.WorkforceDeepMetrics
 import com.example.ui.screens.resolveVisibleWorkerTabs
 import com.google.android.gms.location.LocationServices
@@ -400,11 +405,354 @@ class MiniBiViewModel internal constructor(
     private val _pendingOfflineProfileDrafts = MutableStateFlow<List<NewWorkerEntryDraft>>(emptyList())
     val pendingOfflineProfileDrafts: StateFlow<List<NewWorkerEntryDraft>> = _pendingOfflineProfileDrafts.asStateFlow()
 
+    private val _workerIdentitySupported = MutableStateFlow(true)
+    val workerIdentitySupported: StateFlow<Boolean> = _workerIdentitySupported.asStateFlow()
+
+    @Volatile
+    internal var workerIdentityUnavailableForHost: String? = null
+
+    private val workerLookupJobs = HashMap<String, Job>()
+    private val workerLookupTokens = HashMap<String, Long>()
+    private var workerSearchDebounceJob: Job? = null
+
+    private val _workerSearchUnattachedMatches = MutableStateFlow<List<WorkerProfileSearchItem>>(emptyList())
+    val workerSearchUnattachedMatches: StateFlow<List<WorkerProfileSearchItem>> = _workerSearchUnattachedMatches.asStateFlow()
+
+    private val _selectedWorkerProfileDetail = MutableStateFlow<WorkerProfileSummary?>(null)
+    val selectedWorkerProfileDetail: StateFlow<WorkerProfileSummary?> = _selectedWorkerProfileDetail.asStateFlow()
+
+    private val _workerProfileDetailLoading = MutableStateFlow(false)
+    val workerProfileDetailLoading: StateFlow<Boolean> = _workerProfileDetailLoading.asStateFlow()
+
+    private val _transferNotifications = MutableStateFlow<List<WorkerTransferNotificationItem>>(emptyList())
+    val transferNotifications: StateFlow<List<WorkerTransferNotificationItem>> = _transferNotifications.asStateFlow()
+
+    private val _transferNotificationUnreadCount = MutableStateFlow(0)
+    val transferNotificationUnreadCount: StateFlow<Int> = _transferNotificationUnreadCount.asStateFlow()
+
+    private val _transferNotificationsLoading = MutableStateFlow(false)
+    val transferNotificationsLoading: StateFlow<Boolean> = _transferNotificationsLoading.asStateFlow()
+
+    private var transferNotificationsJob: Job? = null
+    private var transferNotificationsToken: Long = 0L
+    private var workerProfileDetailJob: Job? = null
+    private var workerProfileDetailToken: Long = 0L
+    private var draftsLoadedForUserKey: String? = null
+
     val newWorkerDraftRows = mutableStateListOf<NewWorkerEntryDraft>()
 
     fun ensureInitialNewWorkerDraftRow(catalog: DirectEntryCatalog? = _catalog.value) {
+        val actor = currentActor.value
+        if (actor != null && newWorkerDraftRows.isEmpty()) {
+            val userKey = actor.appUserId.lowercase(Locale.ROOT)
+            if (draftsLoadedForUserKey != userKey) {
+                draftsLoadedForUserKey = userKey
+                viewModelScope.launch {
+                    val host = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                    val restored = withContext(Dispatchers.IO) {
+                        repository.directEntryDraftStore.loadDrafts(actor.appUserId, host)
+                    }
+                    if (currentActor.value?.appUserId.equals(actor.appUserId, ignoreCase = true) &&
+                        restored.isNotEmpty() &&
+                        (newWorkerDraftRows.isEmpty() || newWorkerDraftRows.none { it.isStarted })
+                    ) {
+                        newWorkerDraftRows.clear()
+                        newWorkerDraftRows.addAll(restored)
+                    }
+                }
+            }
+        }
         if (newWorkerDraftRows.isEmpty()) {
             newWorkerDraftRows.add(DirectEntryContract.createDefaultWorkerDraft(catalog = catalog))
+        }
+    }
+
+    fun persistNewWorkerDraftRows() {
+        val actor = currentActor.value ?: return
+        val snapshot = newWorkerDraftRows.toList()
+        viewModelScope.launch(Dispatchers.IO) {
+            val host = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            repository.directEntryDraftStore.saveDrafts(actor.appUserId, host, snapshot)
+        }
+    }
+
+    fun formatReconciliationGuidance(
+        actor: AppActor? = currentActor.value,
+        cccdRef: String? = null,
+        nationalIdMasked: String? = null,
+        reconciliation: WorkerReconciliationInfo? = null
+    ): String {
+        val refLabel = listOfNotNull(
+            nationalIdMasked?.takeIf { it.isNotBlank() },
+            cccdRef?.takeIf { it.isNotBlank() }?.let { "ref:$it" }
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+        val detail = reconciliation?.holdReason?.takeIf { it.isNotBlank() }?.let { " Lý do: $it." }.orEmpty()
+        return if (actor?.canManageWorkerReviewHolds == true) {
+            "CCCD$refLabel đang cần đối soát định danh.$detail Mở Web BI → Hàng đợi đối soát định danh (Review Holds) để gộp/xác nhận trước khi tiếp tục."
+        } else {
+            "CCCD$refLabel đang chờ đối soát định danh.$detail Không thể tự tạo hồ sơ mới — vui lòng báo Quản trị viên / Vận hành xử lý."
+        }
+    }
+
+    fun updateDraftRow(localId: String, transform: (NewWorkerEntryDraft) -> NewWorkerEntryDraft) {
+        val idx = newWorkerDraftRows.indexOfFirst { it.localId == localId }
+        if (idx >= 0) {
+            newWorkerDraftRows[idx] = transform(newWorkerDraftRows[idx])
+            persistNewWorkerDraftRows()
+        }
+    }
+
+    fun unlockDraftCccdForChange(localId: String) {
+        workerLookupJobs.remove(localId)?.cancel()
+        workerLookupTokens[localId] = (workerLookupTokens[localId] ?: 0L) + 1L
+        updateDraftRow(localId) { row ->
+            row.copy(
+                cccdLocked = false,
+                workerId = null,
+                workerCode = null,
+                workerProfileVersion = null,
+                lookupState = WorkerLookupState.IDLE,
+                lookupMessage = null,
+                lookupCccdRef = null,
+                lookupNationalIdMasked = null,
+                lookupReconciliation = null,
+                editingExistingPersonalInfo = false,
+                lookupBaselineFullName = null,
+                lookupBaselineGenderUi = null,
+                lookupBaselineBirthDateUi = null,
+                lookupBaselinePhone = null,
+                lookupBaselineAddress = null,
+                lookupBaselineIssueDateUi = null,
+                lookupBaselineIssuePlace = null,
+                lookupActiveEpisodes = emptyList(),
+                createIdempotencyKey = null,
+                patchIdempotencyKey = null,
+                attachIdempotencyKey = null,
+                createPayloadFingerprint = null,
+                patchPayloadFingerprint = null,
+                attachPayloadFingerprint = null
+            )
+        }
+    }
+
+    fun toggleDraftPersonalInfoEdit(localId: String, enabled: Boolean) {
+        updateDraftRow(localId) { row ->
+            if (row.lookupState != WorkerLookupState.EXISTING_PROFILE) {
+                row
+            } else if (!enabled) {
+                // Revert edits back to canonical lookup baseline
+                row.copy(
+                    editingExistingPersonalInfo = false,
+                    fullName = row.lookupBaselineFullName ?: row.fullName,
+                    genderUi = row.lookupBaselineGenderUi ?: row.genderUi,
+                    birthDateUi = row.lookupBaselineBirthDateUi ?: row.birthDateUi,
+                    phone = row.lookupBaselinePhone ?: row.phone,
+                    address = row.lookupBaselineAddress ?: row.address,
+                    cccdIssueDateUi = row.lookupBaselineIssueDateUi ?: row.cccdIssueDateUi,
+                    cccdIssuePlace = row.lookupBaselineIssuePlace ?: row.cccdIssuePlace,
+                    patchIdempotencyKey = null,
+                    patchPayloadFingerprint = null
+                )
+            } else {
+                row.copy(editingExistingPersonalInfo = true)
+            }
+        }
+    }
+
+    fun scheduleWorkerProfileLookup(
+        localId: String,
+        rawCccd: String,
+        immediate: Boolean = false,
+        actorOverride: AppActor? = null
+    ) {
+        val cleanCccd = rawCccd.filter { it.isDigit() }.take(12)
+        workerLookupJobs.remove(localId)?.cancel()
+        val nextToken = (workerLookupTokens[localId] ?: 0L) + 1L
+        workerLookupTokens[localId] = nextToken
+
+        if (!DirectEntryContract.isValidCccd12(cleanCccd)) {
+            updateDraftRow(localId) { row ->
+                row.copy(
+                    lookupState = WorkerLookupState.IDLE,
+                    lookupMessage = null,
+                    lookupCccdRef = null,
+                    lookupNationalIdMasked = null,
+                    lookupReconciliation = null,
+                    workerId = null,
+                    workerCode = null,
+                    workerProfileVersion = null,
+                    cccdLocked = false,
+                    editingExistingPersonalInfo = false,
+                    lookupActiveEpisodes = emptyList()
+                )
+            }
+            return
+        }
+
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+
+        workerLookupJobs[localId] = viewModelScope.launch {
+            if (!immediate) {
+                delay(300L)
+            }
+            if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
+                return@launch
+            }
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (workerIdentityUnavailableForHost == currentHost) {
+                _workerIdentitySupported.value = false
+                return@launch
+            }
+
+            updateDraftRow(localId) { row ->
+                row.copy(
+                    lookupState = WorkerLookupState.LOADING,
+                    lookupMessage = "Đang tra cứu hồ sơ CCCD…"
+                )
+            }
+
+            try {
+                val res = repository.directEntryService.lookupWorkerProfile(cleanCccd)
+                if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
+                    return@launch
+                }
+                _workerIdentitySupported.value = true
+                when (res.status) {
+                    "EXISTING_PROFILE" -> {
+                        val p = res.profile!!
+                        val genderUi = when (p.gender?.trim()?.uppercase(Locale.ROOT)) {
+                            "MALE" -> "Nam"
+                            "FEMALE" -> "Nữ"
+                            "OTHER" -> "Khác"
+                            else -> ""
+                        }
+                        val dobUi = p.dateOfBirth?.let { DirectEntryContract.isoDateToUiDate(it) }.orEmpty()
+                        val issuedAtUi = p.nationalIdIssuedAt?.let { DirectEntryContract.isoDateToUiDate(it) }.orEmpty()
+                        val phoneVal = p.phone.orEmpty()
+                        val addrVal = p.address.orEmpty()
+                        val placeVal = p.nationalIdIssuedPlace.orEmpty()
+                        updateDraftRow(localId) { row ->
+                            row.copy(
+                                cccd = p.nationalId ?: cleanCccd,
+                                fullName = p.displayName,
+                                genderUi = genderUi,
+                                birthDateUi = dobUi,
+                                phone = phoneVal,
+                                address = addrVal,
+                                cccdIssueDateUi = issuedAtUi,
+                                cccdIssuePlace = placeVal,
+                                lookupState = WorkerLookupState.EXISTING_PROFILE,
+                                lookupMessage = "Đã tìm thấy hồ sơ định danh ${p.workerCode} (${p.episodeCount} đợt làm việc).",
+                                lookupCccdRef = res.cccdRef,
+                                lookupNationalIdMasked = p.nationalIdMasked ?: res.nationalIdMasked,
+                                lookupReconciliation = null,
+                                workerId = p.workerId,
+                                workerCode = p.workerCode,
+                                workerProfileVersion = p.version,
+                                cccdLocked = true,
+                                editingExistingPersonalInfo = false,
+                                lookupBaselineFullName = p.displayName,
+                                lookupBaselineGenderUi = genderUi,
+                                lookupBaselineBirthDateUi = dobUi,
+                                lookupBaselinePhone = phoneVal,
+                                lookupBaselineAddress = addrVal,
+                                lookupBaselineIssueDateUi = issuedAtUi,
+                                lookupBaselineIssuePlace = placeVal,
+                                lookupActiveEpisodes = p.activeEpisodes
+                            )
+                        }
+                    }
+                    "NOT_FOUND" -> {
+                        updateDraftRow(localId) { row ->
+                            row.copy(
+                                lookupState = WorkerLookupState.NOT_FOUND,
+                                lookupMessage = "Chưa có hồ sơ với CCCD này — nhập đầy đủ thông tin để Tạo hồ sơ mới.",
+                                lookupCccdRef = res.cccdRef,
+                                lookupNationalIdMasked = res.nationalIdMasked,
+                                lookupReconciliation = null,
+                                workerId = null,
+                                workerCode = null,
+                                workerProfileVersion = null,
+                                cccdLocked = false,
+                                editingExistingPersonalInfo = false,
+                                lookupActiveEpisodes = emptyList()
+                            )
+                        }
+                    }
+                    "NEEDS_RECONCILIATION" -> {
+                        val guidance = formatReconciliationGuidance(
+                            actor = actor,
+                            cccdRef = res.cccdRef,
+                            nationalIdMasked = res.nationalIdMasked,
+                            reconciliation = res.reconciliation
+                        )
+                        updateDraftRow(localId) { row ->
+                            row.copy(
+                                lookupState = WorkerLookupState.NEEDS_RECONCILIATION,
+                                lookupMessage = guidance,
+                                lookupCccdRef = res.cccdRef,
+                                lookupNationalIdMasked = res.nationalIdMasked,
+                                lookupReconciliation = res.reconciliation,
+                                workerId = null,
+                                workerCode = null,
+                                workerProfileVersion = null,
+                                cccdLocked = false,
+                                editingExistingPersonalInfo = false,
+                                lookupActiveEpisodes = emptyList()
+                            )
+                        }
+                    }
+                }
+            } catch (e: BackendApiException) {
+                if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
+                    return@launch
+                }
+                if (e.statusCode == 404 || e.kind == BackendFailureKind.NOT_FOUND) {
+                    // Production host (pre-PR#87) returns 404 HTML/JSON -> clean fallback to legacy worker-profile/1.2
+                    workerIdentityUnavailableForHost = currentHost
+                    _workerIdentitySupported.value = false
+                    updateDraftRow(localId) { row ->
+                        row.copy(
+                            lookupState = WorkerLookupState.IDLE,
+                            lookupMessage = null
+                        )
+                    }
+                } else {
+                    // NEVER treat offline/5xx/403 as NOT_FOUND!
+                    val retryMsg = if (e.kind == BackendFailureKind.NETWORK ||
+                        e.kind == BackendFailureKind.SERVER_UNAVAILABLE ||
+                        e.kind == BackendFailureKind.RATE_LIMITED
+                    ) {
+                        "Chưa tra cứu được CCCD do kết nối mạng/máy chủ. Vui lòng bấm Thử lại (không tự tạo hồ sơ mới)."
+                    } else {
+                        e.message
+                    }
+                    updateDraftRow(localId) { row ->
+                        row.copy(
+                            lookupState = WorkerLookupState.NETWORK_ERROR,
+                            lookupMessage = retryMsg,
+                            workerId = null,
+                            workerCode = null,
+                            workerProfileVersion = null,
+                            cccdLocked = false
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
+                    return@launch
+                }
+                updateDraftRow(localId) { row ->
+                    row.copy(
+                        lookupState = WorkerLookupState.NETWORK_ERROR,
+                        lookupMessage = "Chưa tra cứu được CCCD. Vui lòng bấm Thử lại."
+                    )
+                }
+            }
         }
     }
 
@@ -417,6 +765,9 @@ class MiniBiViewModel internal constructor(
     private var lastFilterRecruiterId: String? = null
     private var lastFilterStatus: String? = null
     private var lastFilterProviderType: String? = null
+    private var lastFilterConfirmationStatus: String? = null
+    private var lastFilterEntryId: String? = null
+    private var lastFilterWorkerId: String? = null
 
     // Work Reports States (Backend authority only; zero seed data)
     val workReports: StateFlow<List<WorkReportObligationEntity>> = repository.workReportsFlow
@@ -1195,6 +1546,7 @@ class MiniBiViewModel internal constructor(
             }
             MainDestination.WORKERS -> {
                 ensureInitialWorkerTabLoaded(actor)
+                loadTransferNotifications(actorOverride = actor)
                 if (actor.canAttemptPmSalaryAdvanceContext()) {
                     loadSalaryAdvanceContextIfNeeded(actor = actor)
                 }
@@ -1268,6 +1620,7 @@ class MiniBiViewModel internal constructor(
                             notifyNewIfAll = true
                         )
                     }
+                    loadTransferNotifications(actorOverride = resolvedActor)
                 } else {
                     if (currentActor.value == null) {
                         resetPartnerPortalState()
@@ -1331,6 +1684,7 @@ class MiniBiViewModel internal constructor(
             }
             MainDestination.WORKERS -> {
                 ensureInitialWorkerTabLoaded(actor)
+                loadTransferNotifications(actorOverride = actor)
                 if (actor.canAttemptPmSalaryAdvanceContext()) {
                     loadSalaryAdvanceContextIfNeeded(actor = actor)
                 }
@@ -1367,6 +1721,8 @@ class MiniBiViewModel internal constructor(
         viewModelScope.launch {
             repository.setServerUrl(url)
                 .onSuccess {
+                    workerIdentityUnavailableForHost = null
+                    _workerIdentitySupported.value = true
                     clearDashboardInMemoryCaches()
                     resetPartnerPortalState()
                     _generalOverview.value = null
@@ -1524,6 +1880,7 @@ class MiniBiViewModel internal constructor(
                             notifyNewIfAll = true
                         )
                     }
+                    loadTransferNotifications(actorOverride = resolvedActor)
                 }.onFailure { err ->
                     err.rethrowIfCancelled()
                     if (sessionGeneration == loginGen) {
@@ -1733,6 +2090,29 @@ class MiniBiViewModel internal constructor(
         lastFilterRecruiterId = null
         lastFilterStatus = null
         lastFilterProviderType = null
+        lastFilterConfirmationStatus = null
+        lastFilterEntryId = null
+        lastFilterWorkerId = null
+        workerSearchDebounceJob?.cancel()
+        workerSearchDebounceJob = null
+        workerLookupJobs.values.forEach { it.cancel() }
+        workerLookupJobs.clear()
+        workerLookupTokens.clear()
+        workerProfileDetailJob?.cancel()
+        workerProfileDetailJob = null
+        ++workerProfileDetailToken
+        transferNotificationsJob?.cancel()
+        transferNotificationsJob = null
+        ++transferNotificationsToken
+        workerIdentityUnavailableForHost = null
+        _workerIdentitySupported.value = true
+        _workerSearchUnattachedMatches.value = emptyList()
+        _selectedWorkerProfileDetail.value = null
+        _workerProfileDetailLoading.value = false
+        _transferNotifications.value = emptyList()
+        _transferNotificationUnreadCount.value = 0
+        _transferNotificationsLoading.value = false
+        draftsLoadedForUserKey = null
         _workerRows.value = emptyList()
         _ownSubmissions.value = emptyList()
         _workerSummary.value = null
@@ -4547,6 +4927,18 @@ class MiniBiViewModel internal constructor(
         )
     }
 
+    private fun resolveStickyKeyForStep(
+        existingKey: String?,
+        existingFingerprint: String?,
+        newFingerprint: String
+    ): Pair<String, String> {
+        return if (!existingKey.isNullOrBlank() && existingFingerprint == newFingerprint) {
+            existingKey to newFingerprint
+        } else {
+            UUID.randomUUID().toString() to newFingerprint
+        }
+    }
+
     fun submitFullProfileDrafts(
         validDrafts: List<NewWorkerEntryDraft>,
         onDraftsSaved: () -> Unit,
@@ -4566,44 +4958,356 @@ class MiniBiViewModel internal constructor(
         _workerMutationError.value = null
         viewModelScope.launch {
             try {
-                val result = repository.directEntryService.submitFullProfileBatch(validDrafts)
-                if (!isMutationSessionStillValid(sessionGuard)) return@launch
-                _pendingOfflineProfileDrafts.value = emptyList()
-                val pendingAttachments = buildPendingAttachmentTasks(validDrafts, result.entryIds)
-                onDraftsSaved()
-                val codesNote = if (result.employeeCodes.isNotEmpty()) {
-                    " Mã NLĐ: ${result.employeeCodes.joinToString(", ")}"
-                } else {
-                    ""
-                }
-                _profileSaveStatusMessage.value =
-                    "Đã lưu ${result.entryIds.size} hồ sơ NLĐ trên hệ thống.$codesNote"
-                if (result.state == "SUBMITTED") {
-                    refreshOwnSubmissionsForHistory()
-                    val profileMsg = "Đã đẩy chính thức ${result.entryIds.size} hồ sơ NLĐ lên hệ thống.$codesNote"
-                    _profileSaveStatusMessage.value = profileMsg
-                    if (pendingAttachments.isNotEmpty()) {
-                        showBanner(
-                            "$profileMsg Đang tải ngầm ${pendingAttachments.size} ảnh & giấy tờ…"
-                        )
-                        enqueueBackgroundEntryUploads(pendingAttachments)
-                    } else {
-                        _photoUploadStatusMessage.value = null
-                        showBanner(profileMsg)
-                    }
-                    onSubmittedSuccess()
+                val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                if (workerIdentityUnavailableForHost == currentHost) {
+                    submitLegacyFullProfileBatchInternal(
+                        validDrafts = validDrafts,
+                        hasCtvDraft = hasCtvDraft,
+                        sessionGuard = sessionGuard,
+                        onDraftsSaved = onDraftsSaved,
+                        onSubmittedSuccess = onSubmittedSuccess
+                    )
                     return@launch
                 }
-                transitionDraftSubmissionInternal(
-                    submissionId = result.submissionId,
-                    entryCount = result.entryIds.size,
-                    employeeCodes = result.employeeCodes,
-                    navigateToWorkersOnConfirm = true,
-                    wasJustCreated = true,
-                    pendingAttachments = pendingAttachments,
-                    sessionGuard = sessionGuard,
-                    onSubmittedSuccess = onSubmittedSuccess
-                )
+
+                // Step 1 -> 1b -> 2 Worker Identity Flow (sequential per-row with partial-success retention)
+                val actor = currentActor.value
+                val succeededLocalIds = mutableSetOf<String>()
+                val createdEmployeeCodes = mutableListOf<String>()
+                val createdWorkerCodes = mutableListOf<String>()
+                val pendingAttachmentTasks = mutableListOf<PendingEntryAttachmentTask>()
+                var pendingTransferCount = 0
+                var firstRowError: String? = null
+                var fellBackToLegacy = false
+
+                for (initialDraft in validDrafts) {
+                    if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                    var draft = newWorkerDraftRows.firstOrNull { it.localId == initialDraft.localId } ?: initialDraft
+
+                    if (draft.lookupState == WorkerLookupState.NEEDS_RECONCILIATION) {
+                        firstRowError = draft.lookupMessage ?: formatReconciliationGuidance(
+                            actor = actor,
+                            cccdRef = draft.lookupCccdRef,
+                            nationalIdMasked = draft.lookupNationalIdMasked,
+                            reconciliation = draft.lookupReconciliation
+                        )
+                        continue
+                    }
+
+                    // Ensure CCCD lookup ran before Step 1 if row was still IDLE
+                    if (draft.workerId.isNullOrBlank() && draft.lookupState == WorkerLookupState.IDLE) {
+                        try {
+                            val lookupRes = repository.directEntryService.lookupWorkerProfile(draft.cccd)
+                            if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                            when (lookupRes.status) {
+                                "EXISTING_PROFILE" -> {
+                                    val p = lookupRes.profile!!
+                                    draft = draft.copy(
+                                        workerId = p.workerId,
+                                        workerCode = p.workerCode,
+                                        workerProfileVersion = p.version,
+                                        cccdLocked = true,
+                                        lookupState = WorkerLookupState.EXISTING_PROFILE
+                                    )
+                                    updateDraftRow(draft.localId) { draft }
+                                }
+                                "NOT_FOUND" -> {
+                                    draft = draft.copy(lookupState = WorkerLookupState.NOT_FOUND)
+                                    updateDraftRow(draft.localId) { draft }
+                                }
+                                "NEEDS_RECONCILIATION" -> {
+                                    val guidance = formatReconciliationGuidance(
+                                        actor = actor,
+                                        cccdRef = lookupRes.cccdRef,
+                                        nationalIdMasked = lookupRes.nationalIdMasked,
+                                        reconciliation = lookupRes.reconciliation
+                                    )
+                                    draft = draft.copy(
+                                        lookupState = WorkerLookupState.NEEDS_RECONCILIATION,
+                                        lookupMessage = guidance,
+                                        lookupReconciliation = lookupRes.reconciliation
+                                    )
+                                    updateDraftRow(draft.localId) { draft }
+                                    firstRowError = guidance
+                                    continue
+                                }
+                            }
+                        } catch (lookupErr: BackendApiException) {
+                            if (lookupErr.statusCode == 404 || lookupErr.kind == BackendFailureKind.NOT_FOUND) {
+                                workerIdentityUnavailableForHost = currentHost
+                                _workerIdentitySupported.value = false
+                                fellBackToLegacy = true
+                                break
+                            }
+                            throw lookupErr
+                        }
+                    }
+
+                    try {
+                        // Step 1: Create canonical Worker Profile ONLY on confirmed NOT_FOUND
+                        var workerId = draft.workerId
+                        var workerCode = draft.workerCode
+                        var profileVersion = draft.workerProfileVersion ?: 1
+
+                        if (workerId.isNullOrBlank()) {
+                            val createPayload = DirectEntryContract.buildCreateWorkerProfilePayload(draft)
+                            val (createKey, createFp) = resolveStickyKeyForStep(
+                                existingKey = draft.createIdempotencyKey,
+                                existingFingerprint = draft.createPayloadFingerprint,
+                                newFingerprint = createPayload.toString()
+                            )
+                            draft = draft.copy(
+                                createIdempotencyKey = createKey,
+                                createPayloadFingerprint = createFp
+                            )
+                            updateDraftRow(draft.localId) { draft }
+
+                            val created = try {
+                                repository.directEntryService.createWorkerProfile(
+                                    draft = draft,
+                                    idempotencyKey = createKey
+                                )
+                            } catch (createErr: BackendApiException) {
+                                if (createErr.statusCode == 404 || createErr.kind == BackendFailureKind.NOT_FOUND) {
+                                    workerIdentityUnavailableForHost = currentHost
+                                    _workerIdentitySupported.value = false
+                                    fellBackToLegacy = true
+                                    break
+                                }
+                                if (createErr.backendCode == "IDEMPOTENCY_CONFLICT") {
+                                    updateDraftRow(draft.localId) {
+                                        it.copy(createIdempotencyKey = null, createPayloadFingerprint = null)
+                                    }
+                                } else if (createErr.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
+                                    val guidance = formatReconciliationGuidance(
+                                        actor = actor,
+                                        cccdRef = draft.lookupCccdRef,
+                                        nationalIdMasked = draft.lookupNationalIdMasked
+                                    )
+                                    updateDraftRow(draft.localId) {
+                                        it.copy(
+                                            lookupState = WorkerLookupState.NEEDS_RECONCILIATION,
+                                            lookupMessage = guidance
+                                        )
+                                    }
+                                }
+                                throw createErr
+                            }
+                            if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                            // Handles both 201 CREATED and 200 EXISTING_PROFILE (2-device race) transparently!
+                            workerId = created.profile.workerId
+                            workerCode = created.profile.workerCode
+                            profileVersion = created.profile.version
+                            draft = draft.copy(
+                                workerId = workerId,
+                                workerCode = workerCode,
+                                workerProfileVersion = profileVersion,
+                                cccdLocked = true,
+                                lookupState = WorkerLookupState.EXISTING_PROFILE,
+                                createIdempotencyKey = null,
+                                createPayloadFingerprint = null
+                            )
+                            updateDraftRow(draft.localId) { draft }
+                        } else if (draft.editingExistingPersonalInfo) {
+                            // Step 1b: Intentional personal-info edit via PATCH (never sends national_id)
+                            val patchPayload = DirectEntryContract.buildIntakePatchWorkerProfilePayload(
+                                expectedVersion = profileVersion,
+                                draft = draft
+                            )
+                            if (patchPayload != null) {
+                                val patchObj = patchPayload.getJSONObject("patch")
+                                val (patchKey, patchFp) = resolveStickyKeyForStep(
+                                    existingKey = draft.patchIdempotencyKey,
+                                    existingFingerprint = draft.patchPayloadFingerprint,
+                                    newFingerprint = patchPayload.toString()
+                                )
+                                draft = draft.copy(
+                                    patchIdempotencyKey = patchKey,
+                                    patchPayloadFingerprint = patchFp
+                                )
+                                updateDraftRow(draft.localId) { draft }
+
+                                try {
+                                    val patched = repository.directEntryService.patchWorkerProfile(
+                                        workerId = workerId,
+                                        expectedVersion = profileVersion,
+                                        patch = patchObj,
+                                        idempotencyKey = patchKey
+                                    )
+                                    if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                                    profileVersion = patched.version
+                                    draft = draft.copy(
+                                        workerProfileVersion = profileVersion,
+                                        editingExistingPersonalInfo = false,
+                                        lookupBaselineFullName = draft.fullName.trim(),
+                                        lookupBaselineGenderUi = draft.genderUi,
+                                        lookupBaselineBirthDateUi = draft.birthDateUi,
+                                        lookupBaselinePhone = draft.phone,
+                                        lookupBaselineAddress = draft.address,
+                                        lookupBaselineIssueDateUi = draft.cccdIssueDateUi,
+                                        lookupBaselineIssuePlace = draft.cccdIssuePlace,
+                                        patchIdempotencyKey = null,
+                                        patchPayloadFingerprint = null
+                                    )
+                                    updateDraftRow(draft.localId) { draft }
+                                } catch (patchErr: BackendApiException) {
+                                    if (patchErr.backendCode == "VERSION_CONFLICT") {
+                                        // Reload fresh profile version while PRESERVING user's edited fields
+                                        val latestProfile = runCatching {
+                                            repository.directEntryService.getWorkerProfile(workerId, includeRevisions = false)
+                                        }.onFailure { it.rethrowIfCancelled() }.getOrNull()
+                                        if (latestProfile != null) {
+                                            updateDraftRow(draft.localId) {
+                                                it.copy(
+                                                    workerProfileVersion = latestProfile.version,
+                                                    patchIdempotencyKey = null,
+                                                    patchPayloadFingerprint = null
+                                                )
+                                            }
+                                        }
+                                        firstRowError = "Hồ sơ ${workerCode ?: ""} đã được cập nhật phiên bản mới trên máy chủ. Nội dung bạn sửa vẫn được giữ nguyên — hãy kiểm tra và bấm Lưu lại để xác nhận."
+                                        continue
+                                    }
+                                    if (patchErr.backendCode == "IDEMPOTENCY_CONFLICT") {
+                                        updateDraftRow(draft.localId) {
+                                            it.copy(patchIdempotencyKey = null, patchPayloadFingerprint = null)
+                                        }
+                                    }
+                                    throw patchErr
+                                }
+                            }
+                        }
+
+                        // Step 2: Attach project episode (flat scalars, no portrait_stage_id/document_stage_ids)
+                        val attachPayload = DirectEntryContract.buildAttachProjectPayload(
+                            draft = draft,
+                            submissionState = "SUBMITTED"
+                        )
+                        val (attachKey, attachFp) = resolveStickyKeyForStep(
+                            existingKey = draft.attachIdempotencyKey,
+                            existingFingerprint = draft.attachPayloadFingerprint,
+                            newFingerprint = "$workerId:$attachPayload"
+                        )
+                        draft = draft.copy(
+                            attachIdempotencyKey = attachKey,
+                            attachPayloadFingerprint = attachFp
+                        )
+                        updateDraftRow(draft.localId) { draft }
+
+                        val attached = try {
+                            repository.directEntryService.attachWorkerToProject(
+                                workerId = workerId,
+                                draft = draft,
+                                idempotencyKey = attachKey,
+                                submissionState = "SUBMITTED"
+                            )
+                        } catch (attachErr: BackendApiException) {
+                            if (attachErr.backendCode == "IDEMPOTENCY_CONFLICT") {
+                                updateDraftRow(draft.localId) {
+                                    it.copy(attachIdempotencyKey = null, attachPayloadFingerprint = null)
+                                }
+                            } else if (attachErr.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
+                                val guidance = formatReconciliationGuidance(
+                                    actor = actor,
+                                    cccdRef = draft.lookupCccdRef,
+                                    nationalIdMasked = draft.lookupNationalIdMasked
+                                )
+                                updateDraftRow(draft.localId) {
+                                    it.copy(
+                                        lookupState = WorkerLookupState.NEEDS_RECONCILIATION,
+                                        lookupMessage = guidance
+                                    )
+                                }
+                            }
+                            throw attachErr
+                        }
+                        if (!isMutationSessionStillValid(sessionGuard)) return@launch
+
+                        succeededLocalIds.add(draft.localId)
+                        if (attached.employeeCode.isNotBlank()) createdEmployeeCodes.add(attached.employeeCode)
+                        if (attached.workerCode.isNotBlank()) createdWorkerCodes.add(attached.workerCode)
+                        if (attached.intakeConfirmationStatus == "PENDING") pendingTransferCount++
+
+                        // Upload any newly picked local docs post-attach via existing background queue
+                        val rowDocs = buildPendingAttachmentTasks(listOf(draft), listOf(attached.entryId))
+                        pendingAttachmentTasks.addAll(rowDocs)
+                    } catch (rowErr: BackendApiException) {
+                        if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                        if (rowErr.kind == BackendFailureKind.NETWORK || rowErr.kind == BackendFailureKind.SERVER_UNAVAILABLE) {
+                            // Keep sticky idempotency keys & draft intact for safe retry
+                            _pendingOfflineProfileDrafts.value = validDrafts.filter { it.localId !in succeededLocalIds }
+                            _profileSaveStatusMessage.value =
+                                "Đang chờ đồng bộ hồ sơ lên máy chủ khi có kết nối mạng (đã giữ khóa chống trùng)."
+                        }
+                        if (firstRowError == null) {
+                            firstRowError = if (rowErr.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
+                                formatReconciliationGuidance(
+                                    actor = actor,
+                                    cccdRef = draft.lookupCccdRef,
+                                    nationalIdMasked = draft.lookupNationalIdMasked
+                                )
+                            } else {
+                                rowErr.message
+                            }
+                        }
+                    }
+                }
+
+                if (fellBackToLegacy) {
+                    val remainingForLegacy = validDrafts.filter { it.localId !in succeededLocalIds }
+                    if (remainingForLegacy.isNotEmpty()) {
+                        submitLegacyFullProfileBatchInternal(
+                            validDrafts = remainingForLegacy,
+                            hasCtvDraft = hasCtvDraft,
+                            sessionGuard = sessionGuard,
+                            onDraftsSaved = onDraftsSaved,
+                            onSubmittedSuccess = onSubmittedSuccess
+                        )
+                    }
+                    return@launch
+                }
+
+                if (succeededLocalIds.isNotEmpty()) {
+                    _pendingOfflineProfileDrafts.value =
+                        _pendingOfflineProfileDrafts.value.filterNot { it.localId in succeededLocalIds }
+                    if (succeededLocalIds.size == validDrafts.size) {
+                        onDraftsSaved()
+                    } else {
+                        // Partial-success retention: remove ONLY succeeded rows, keep failed/conflicting rows intact
+                        newWorkerDraftRows.removeAll { it.localId in succeededLocalIds }
+                        if (newWorkerDraftRows.isEmpty()) {
+                            newWorkerDraftRows.add(DirectEntryContract.createDefaultWorkerDraft(catalog = _catalog.value))
+                        }
+                    }
+                    persistNewWorkerDraftRows()
+                    refreshOwnSubmissionsForHistory()
+                    loadTransferNotifications()
+
+                    val workerNote = createdWorkerCodes.distinct().takeIf { it.isNotEmpty() }
+                        ?.let { " · Mã NLĐ: ${it.joinToString(", ")}" }.orEmpty()
+                    val epNote = createdEmployeeCodes.distinct().takeIf { it.isNotEmpty() }
+                        ?.let { " · Mã đợt: ${it.joinToString(", ")}" }.orEmpty()
+                    val pendingNote = if (pendingTransferCount > 0) {
+                        " ($pendingTransferCount đợt đang Chờ xác nhận chuyển dự án)"
+                    } else ""
+                    val msg = "Đã gắn dự án cho ${succeededLocalIds.size} NLĐ thành công$workerNote$epNote$pendingNote."
+                    _profileSaveStatusMessage.value = msg
+                    if (pendingAttachmentTasks.isNotEmpty()) {
+                        showBanner("$msg Đang tải ngầm ${pendingAttachmentTasks.size} ảnh & giấy tờ…")
+                        enqueueBackgroundEntryUploads(pendingAttachmentTasks)
+                    } else if (firstRowError == null) {
+                        _photoUploadStatusMessage.value = null
+                        showBanner(msg)
+                    }
+                    if (firstRowError == null) {
+                        onSubmittedSuccess()
+                    }
+                }
+
+                if (firstRowError != null) {
+                    _workerMutationError.value = firstRowError
+                    showBanner(firstRowError, isError = true)
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
                 if (!isMutationSessionStillValid(sessionGuard)) return@launch
@@ -4637,6 +5341,84 @@ class MiniBiViewModel internal constructor(
                     _workerMutationBusy.value = false
                 }
             }
+        }
+    }
+
+    private suspend fun submitLegacyFullProfileBatchInternal(
+        validDrafts: List<NewWorkerEntryDraft>,
+        hasCtvDraft: Boolean,
+        sessionGuard: MutationSessionGuard,
+        onDraftsSaved: () -> Unit,
+        onSubmittedSuccess: () -> Unit
+    ) {
+        try {
+            val result = repository.directEntryService.submitFullProfileBatch(validDrafts)
+            if (!isMutationSessionStillValid(sessionGuard)) return
+            _pendingOfflineProfileDrafts.value = emptyList()
+            val pendingAttachments = buildPendingAttachmentTasks(validDrafts, result.entryIds)
+            onDraftsSaved()
+            persistNewWorkerDraftRows()
+            val codesNote = if (result.employeeCodes.isNotEmpty()) {
+                " Mã đợt: ${result.employeeCodes.joinToString(", ")}"
+            } else {
+                ""
+            }
+            _profileSaveStatusMessage.value =
+                "Đã lưu ${result.entryIds.size} hồ sơ NLĐ trên hệ thống.$codesNote"
+            if (result.state == "SUBMITTED") {
+                refreshOwnSubmissionsForHistory()
+                val profileMsg = "Đã đẩy chính thức ${result.entryIds.size} hồ sơ NLĐ lên hệ thống.$codesNote"
+                _profileSaveStatusMessage.value = profileMsg
+                if (pendingAttachments.isNotEmpty()) {
+                    showBanner(
+                        "$profileMsg Đang tải ngầm ${pendingAttachments.size} ảnh & giấy tờ…"
+                    )
+                    enqueueBackgroundEntryUploads(pendingAttachments)
+                } else {
+                    _photoUploadStatusMessage.value = null
+                    showBanner(profileMsg)
+                }
+                onSubmittedSuccess()
+                return
+            }
+            transitionDraftSubmissionInternal(
+                submissionId = result.submissionId,
+                entryCount = result.entryIds.size,
+                employeeCodes = result.employeeCodes,
+                navigateToWorkersOnConfirm = true,
+                wasJustCreated = true,
+                pendingAttachments = pendingAttachments,
+                sessionGuard = sessionGuard,
+                onSubmittedSuccess = onSubmittedSuccess
+            )
+        } catch (e: Exception) {
+            e.rethrowIfCancelled()
+            if (!isMutationSessionStillValid(sessionGuard)) return
+            val apiEx = e as? BackendApiException
+            if (apiEx != null &&
+                (apiEx.kind == BackendFailureKind.NETWORK || apiEx.kind == BackendFailureKind.SERVER_UNAVAILABLE)
+            ) {
+                _pendingOfflineProfileDrafts.value = validDrafts
+                val hasLocalPhotos = validDrafts.any { it.localPendingAttachments().isNotEmpty() }
+                _profileSaveStatusMessage.value =
+                    "Đang chờ đồng bộ ${validDrafts.size} hồ sơ lên máy chủ khi có kết nối mạng."
+                if (hasLocalPhotos) {
+                    _photoUploadStatusMessage.value =
+                        "Ảnh đính kèm đang chờ hồ sơ được tạo thành công trên máy chủ trước khi tải lên."
+                }
+            }
+            val baseMsg = apiEx?.message
+                ?: e.message
+                ?: "Không thể gửi hồ sơ lên máy chủ."
+            val msg = if (hasCtvDraft && apiEx != null && apiEx.statusCode == 400 &&
+                apiEx.backendCode in setOf("BATCH_INVALID", "COLLABORATOR_INVALID", "CONTRACT_INVALID")
+            ) {
+                "Gửi hồ sơ có Cộng tác viên (CTV) chưa thành công (máy chủ có thể chưa bật hỗ trợ CTV hoặc CTV không còn hiệu lực): $baseMsg. Các dòng hồ sơ, tệp đính kèm và CTV đã chọn vẫn được giữ nguyên."
+            } else {
+                baseMsg
+            }
+            _workerMutationError.value = msg
+            showBanner(msg, isError = true)
         }
     }
 
@@ -4720,12 +5502,19 @@ class MiniBiViewModel internal constructor(
             onSubmittedSuccess()
         } catch (e: BackendApiException) {
             if (!isMutationSessionStillValid(sessionGuard)) return
-            if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || e.kind == BackendFailureKind.CONFLICT) {
+            val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
+                e.backendCode !in setOf(
+                    "WORKER_IDENTITY_REVIEW_REQUIRED",
+                    "WORKER_DUPLICATE_EPISODE",
+                    "IDEMPOTENCY_CONFLICT",
+                    "WORKER_ACTIVE_EPISODE_EXISTS"
+                )
+            if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || isRealVersionConflict) {
                 val refreshedPreflight = runCatching {
                     repository.directEntryService.preflightDuplicateCccd(submissionId)
                 }.onFailure { it.rethrowIfCancelled() }.getOrNull()
                 if (!isMutationSessionStillValid(sessionGuard)) return
-                if (refreshedPreflight != null && (refreshedPreflight.conflictCount > 0 || e.kind == BackendFailureKind.CONFLICT)) {
+                if (refreshedPreflight != null && (refreshedPreflight.conflictCount > 0 || isRealVersionConflict)) {
                     refreshOwnSubmissionsForHistory()
                     _pendingDuplicateCccdSubmission.value = PendingDuplicateCccdSubmission(
                         entryCount = entryCount,
@@ -4734,7 +5523,7 @@ class MiniBiViewModel internal constructor(
                         navigateToWorkersOnConfirm = navigateToWorkersOnConfirm,
                         pendingAttachments = pendingAttachments
                     )
-                    if (e.kind == BackendFailureKind.CONFLICT) {
+                    if (isRealVersionConflict) {
                         val conflictMsg = "Dữ liệu đợt nhập đã thay đổi phiên bản trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận gửi lại."
                         _workerMutationError.value = conflictMsg
                         showBanner(conflictMsg, isError = true)
@@ -4743,10 +5532,15 @@ class MiniBiViewModel internal constructor(
                 }
             }
             refreshOwnSubmissionsForHistory()
-            val msg = if (wasJustCreated) {
-                "Đã lưu đợt nháp ($entryCount NLĐ)$codesNote nhưng chưa gửi chính thức: ${e.message} Mở Đợt nhập liệu hoặc mục Tôi đã nhập để bấm Gửi chính thức."
+            val errorDetail = if (e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
+                formatReconciliationGuidance(actor = currentActor.value)
             } else {
                 e.message
+            }
+            val msg = if (wasJustCreated) {
+                "Đã lưu đợt nháp ($entryCount NLĐ)$codesNote nhưng chưa gửi chính thức: $errorDetail Mở Đợt nhập liệu hoặc mục Tôi đã nhập để bấm Gửi chính thức."
+            } else {
+                errorDetail
             }
             _workerMutationError.value = msg
             showBanner(msg, isError = true)
@@ -4814,7 +5608,14 @@ class MiniBiViewModel internal constructor(
                 }
             } catch (e: BackendApiException) {
                 if (!isMutationSessionStillValid(sessionGuard)) return@launch
-                if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || e.kind == BackendFailureKind.CONFLICT) {
+                val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
+                    e.backendCode !in setOf(
+                        "WORKER_IDENTITY_REVIEW_REQUIRED",
+                        "WORKER_DUPLICATE_EPISODE",
+                        "IDEMPOTENCY_CONFLICT",
+                        "WORKER_ACTIVE_EPISODE_EXISTS"
+                    )
+                if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || isRealVersionConflict) {
                     val refreshedPreflight = runCatching {
                         repository.directEntryService.preflightDuplicateCccd(pending.preflight.submissionId)
                     }.onFailure { it.rethrowIfCancelled() }.getOrNull()
@@ -4822,11 +5623,15 @@ class MiniBiViewModel internal constructor(
                     if (refreshedPreflight != null) {
                         _pendingDuplicateCccdSubmission.value = pending.copy(preflight = refreshedPreflight)
                     }
+                } else if (e.backendCode in setOf("WORKER_IDENTITY_REVIEW_REQUIRED", "WORKER_DUPLICATE_EPISODE")) {
+                    _pendingDuplicateCccdSubmission.value = null
                 }
-                val errMsg = if (e.kind == BackendFailureKind.CONFLICT) {
-                    "Dữ liệu đợt nhập đã thay đổi phiên bản trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận gửi lại."
-                } else {
-                    e.message
+                val errMsg = when {
+                    e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED" ->
+                        formatReconciliationGuidance(actor = currentActor.value)
+                    isRealVersionConflict ->
+                        "Dữ liệu đợt nhập đã thay đổi phiên bản trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận gửi lại."
+                    else -> e.message
                 }
                 _workerMutationError.value = errMsg
                 showBanner(errMsg, isError = true)
@@ -4907,6 +5712,30 @@ class MiniBiViewModel internal constructor(
         )
     }
 
+    fun updateWorkerSearchDebounced(
+        tabKey: String,
+        search: String,
+        projectId: String? = lastFilterProjectId,
+        recruiterId: String? = lastFilterRecruiterId,
+        employmentStatus: String? = lastFilterStatus,
+        providerType: String? = lastFilterProviderType,
+        intakeConfirmationStatus: String? = lastFilterConfirmationStatus
+    ) {
+        workerSearchDebounceJob?.cancel()
+        workerSearchDebounceJob = viewModelScope.launch {
+            delay(300L)
+            selectWorkerTab(
+                tabKey = tabKey,
+                search = search,
+                projectId = projectId,
+                recruiterId = recruiterId,
+                employmentStatus = employmentStatus,
+                providerType = providerType,
+                intakeConfirmationStatus = intakeConfirmationStatus
+            )
+        }
+    }
+
     fun selectWorkerTab(
         tabKey: String,
         search: String = lastSearchQuery,
@@ -4914,6 +5743,9 @@ class MiniBiViewModel internal constructor(
         recruiterId: String? = lastFilterRecruiterId,
         employmentStatus: String? = lastFilterStatus,
         providerType: String? = lastFilterProviderType,
+        intakeConfirmationStatus: String? = lastFilterConfirmationStatus,
+        entryId: String? = null,
+        workerId: String? = null,
         actorOverride: AppActor? = null
     ) {
         val cleanKey = tabKey.trim()
@@ -4925,6 +5757,7 @@ class MiniBiViewModel internal constructor(
             lastWorkerFetchSignature = null
             _activeWorkerTabKey.value = ""
             _workerRows.value = emptyList()
+            _workerSearchUnattachedMatches.value = emptyList()
             _ownSubmissions.value = emptyList()
             _workerSummary.value = null
             _workerHasMore.value = false
@@ -4943,6 +5776,7 @@ class MiniBiViewModel internal constructor(
             lastWorkerFetchSignature = null
             _activeWorkerTabKey.value = ""
             _workerRows.value = emptyList()
+            _workerSearchUnattachedMatches.value = emptyList()
             _ownSubmissions.value = emptyList()
             _workerSummary.value = null
             _workerHasMore.value = false
@@ -4955,7 +5789,7 @@ class MiniBiViewModel internal constructor(
         }
 
         val expectedGen = bindActorGeneration(effectiveActor)
-        val signature = "g$expectedGen:${effectiveActor.appUserId.lowercase(Locale.ROOT)}:$cleanKey:$search:${projectId.orEmpty()}:${recruiterId.orEmpty()}:${employmentStatus.orEmpty()}:${providerType.orEmpty()}"
+        val signature = "g$expectedGen:${effectiveActor.appUserId.lowercase(Locale.ROOT)}:$cleanKey:$search:${projectId.orEmpty()}:${recruiterId.orEmpty()}:${employmentStatus.orEmpty()}:${providerType.orEmpty()}:${intakeConfirmationStatus.orEmpty()}:${entryId.orEmpty()}:${workerId.orEmpty()}"
         if (_workerLoading.value && workerFetchJob?.isActive == true && lastWorkerFetchSignature == signature) {
             return
         }
@@ -4966,6 +5800,9 @@ class MiniBiViewModel internal constructor(
         lastFilterRecruiterId = recruiterId
         lastFilterStatus = employmentStatus
         lastFilterProviderType = providerType
+        lastFilterConfirmationStatus = intakeConfirmationStatus
+        lastFilterEntryId = entryId
+        lastFilterWorkerId = workerId
         lastWorkerFetchSignature = signature
 
         val fetchToken = ++workerFetchToken
@@ -4974,6 +5811,7 @@ class MiniBiViewModel internal constructor(
         workerFetchJob = viewModelScope.launch {
             _workerLoading.value = true
             _workerError.value = null
+            _workerSearchUnattachedMatches.value = emptyList()
             if (cleanKey == "uploader") {
                 try {
                     val page = repository.directEntryService.listOwnSubmissions(pageSize = 20, cursor = null)
@@ -4999,28 +5837,76 @@ class MiniBiViewModel internal constructor(
                 }
             } else {
                 try {
+                    val trimmedSearch = search.trim()
+                    val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                    var effectiveSearchParam: String? = trimmedSearch.ifEmpty { null }
+                    var effectiveWorkerIdParam: String? = workerId?.trim()?.ifEmpty { null }
+                    var matchedProfilesFromCccdSearch: List<WorkerProfileSearchItem> = emptyList()
+
+                    // Zero-CCCD-in-URL policy: route 9/12-digit numeric queries via POST /worker-profiles/search
+                    if (effectiveWorkerIdParam == null &&
+                        DirectEntryContract.isNumericCccdOrCmndQuery(trimmedSearch) &&
+                        workerIdentityUnavailableForHost != currentHost
+                    ) {
+                        val searchPage = try {
+                            if (trimmedSearch.length == 12 && DirectEntryContract.isValidCccd12(trimmedSearch)) {
+                                repository.directEntryService.searchWorkerProfiles(nationalId = trimmedSearch)
+                            } else {
+                                repository.directEntryService.searchWorkerProfiles(query = trimmedSearch)
+                            }
+                        } catch (searchErr: BackendApiException) {
+                            if (searchErr.statusCode == 404 || searchErr.kind == BackendFailureKind.NOT_FOUND) {
+                                // Prod pre-PR#87 fallback to legacy GET /workers?search=
+                                workerIdentityUnavailableForHost = currentHost
+                                _workerIdentitySupported.value = false
+                                null
+                            } else {
+                                throw searchErr
+                            }
+                        }
+                        if (workerFetchToken != fetchToken || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                        if (searchPage != null) {
+                            matchedProfilesFromCccdSearch = searchPage.items
+                            effectiveSearchParam = null // NEVER put raw CCCD in GET /workers URL!
+                            if (searchPage.items.isEmpty()) {
+                                _workerRows.value = emptyList()
+                                _workerHasMore.value = false
+                                _workerNextCursor.value = null
+                                _workerSummary.value = WorkerDirectorySummary(0, 0, 0)
+                                return@launch
+                            }
+                            effectiveWorkerIdParam = searchPage.items.first().workerId
+                        }
+                    }
+
                     val page = repository.directEntryService.listWorkers(
                         scope = cleanKey,
                         pageSize = 25,
                         cursor = null,
-                        search = search,
+                        search = effectiveSearchParam,
                         projectId = projectId,
                         recruiterId = recruiterId,
                         employmentStatus = employmentStatus,
-                        providerType = providerType
+                        providerType = providerType,
+                        workerId = effectiveWorkerIdParam,
+                        entryId = entryId,
+                        intakeConfirmationStatus = intakeConfirmationStatus
                     )
                     if (workerFetchToken == fetchToken && isSessionValid(expectedGen, expectedActorId)) {
                         _workerRows.value = page.items
                         _workerHasMore.value = page.hasMore
                         _workerNextCursor.value = page.nextCursor
                         _workerSummary.value = page.summary
+                        if (matchedProfilesFromCccdSearch.isNotEmpty() && page.items.isEmpty()) {
+                            _workerSearchUnattachedMatches.value = matchedProfilesFromCccdSearch
+                        }
                     }
                 } catch (e: BackendApiException) {
                     if (workerFetchToken != fetchToken || !isSessionValid(expectedGen, expectedActorId)) return@launch
                     // Do NOT probe/fallback to another scope on 403!
                     // Per App BI `relationDenialIsEmpty`: 403 on `managed` or `recruited` means the actor
                     // currently has no active project assignment or recruiter link -> render empty list, not error.
-                    if ((cleanKey == "managed" || cleanKey == "recruited") && e.kind == BackendFailureKind.FORBIDDEN) {
+                    if ((cleanKey == "managed" || cleanKey == "recruited") && e.kind == BackendFailureKind.FORBIDDEN && entryId == null) {
                         _workerRows.value = emptyList()
                         _workerSummary.value = null
                         _workerHasMore.value = false
@@ -5118,18 +6004,29 @@ class MiniBiViewModel internal constructor(
             val expectedRecruiterId = lastFilterRecruiterId
             val expectedStatus = lastFilterStatus
             val expectedProviderType = lastFilterProviderType
+            val expectedConfirmation = lastFilterConfirmationStatus
+            val expectedWorkerId = lastFilterWorkerId
+            val expectedEntryId = lastFilterEntryId
             viewModelScope.launch {
                 _workerLoading.value = true
                 try {
+                    val safeSearch = if (expectedWorkerId != null && DirectEntryContract.isNumericCccdOrCmndQuery(expectedSearch)) {
+                        null
+                    } else {
+                        expectedSearch
+                    }
                     val page = repository.directEntryService.listWorkers(
                         scope = expectedTabKey,
                         pageSize = 25,
                         cursor = expectedCursor,
-                        search = expectedSearch,
+                        search = safeSearch,
                         projectId = expectedProjectId,
                         recruiterId = expectedRecruiterId,
                         employmentStatus = expectedStatus,
-                        providerType = expectedProviderType
+                        providerType = expectedProviderType,
+                        workerId = expectedWorkerId,
+                        entryId = expectedEntryId,
+                        intakeConfirmationStatus = expectedConfirmation
                     )
                     if (!isSessionValid(expectedGen, expectedActorId) ||
                         workerFetchToken != expectedFetchToken ||
@@ -5198,6 +6095,9 @@ class MiniBiViewModel internal constructor(
                     return@launch
                 }
                 _selectedEntryDetail.value = detail
+                detail.workerId?.takeIf { DirectEntryContract.isUuid(it) }?.let { wid ->
+                    loadWorkerProfileRevisions(wid, actorOverride = actor)
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
                 if (!isSessionValid(expectedGen, expectedActorId) ||
@@ -5219,7 +6119,243 @@ class MiniBiViewModel internal constructor(
         openEntryDetailExpectedEntryId = null
         openEntryDetailJob?.cancel()
         openEntryDetailJob = null
+        ++workerProfileDetailToken
+        workerProfileDetailJob?.cancel()
+        workerProfileDetailJob = null
         _selectedEntryDetail.value = null
+        _selectedWorkerProfileDetail.value = null
+        _workerProfileDetailLoading.value = false
+    }
+
+    fun loadWorkerProfileRevisions(workerId: String, actorOverride: AppActor? = null) {
+        val cleanId = workerId.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++workerProfileDetailToken
+        workerProfileDetailJob?.cancel()
+        workerProfileDetailJob = viewModelScope.launch {
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (workerIdentityUnavailableForHost == currentHost) {
+                _selectedWorkerProfileDetail.value = null
+                return@launch
+            }
+            _workerProfileDetailLoading.value = true
+            try {
+                val summary = repository.directEntryService.getWorkerProfile(
+                    workerId = cleanId,
+                    includeRevisions = true
+                )
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _selectedWorkerProfileDetail.value = summary
+                }
+            } catch (e: BackendApiException) {
+                if (workerProfileDetailToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.statusCode == 404 || e.kind == BackendFailureKind.NOT_FOUND) {
+                    if (e.backendCode != "WORKER_PROFILE_NOT_FOUND") {
+                        workerIdentityUnavailableForHost = currentHost
+                        _workerIdentitySupported.value = false
+                    }
+                }
+                _selectedWorkerProfileDetail.value = null
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _selectedWorkerProfileDetail.value = null
+                }
+            } finally {
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _workerProfileDetailLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadTransferNotifications(actorOverride: AppActor? = null, force: Boolean = false) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++transferNotificationsToken
+        transferNotificationsJob?.cancel()
+        transferNotificationsJob = viewModelScope.launch {
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (force && workerIdentityUnavailableForHost == currentHost) {
+                workerIdentityUnavailableForHost = null
+                _workerIdentitySupported.value = true
+            }
+            if (workerIdentityUnavailableForHost == currentHost) {
+                _transferNotifications.value = emptyList()
+                _transferNotificationUnreadCount.value = 0
+                return@launch
+            }
+            _transferNotificationsLoading.value = true
+            try {
+                val page = repository.directEntryService.fetchTransferNotifications(
+                    includeResolved = false,
+                    limit = 30,
+                    clearSessionOn401 = false
+                )
+                if (transferNotificationsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _transferNotifications.value = page.items
+                    _transferNotificationUnreadCount.value = page.unreadCount
+                }
+            } catch (e: BackendApiException) {
+                if (transferNotificationsToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.statusCode == 404 || e.kind == BackendFailureKind.NOT_FOUND) {
+                    // Prod pre-PR#87 returns 404 HTML -> hide silently, zero error banner!
+                    workerIdentityUnavailableForHost = currentHost
+                    _workerIdentitySupported.value = false
+                    _transferNotifications.value = emptyList()
+                    _transferNotificationUnreadCount.value = 0
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                if (transferNotificationsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _transferNotificationsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun markTransferNotificationRead(notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) return
+        val actor = currentActor.value ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                repository.directEntryService.markTransferNotificationRead(notificationId = cleanId)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val nowIso = DirectEntryContract.todayIsoInHcm()
+                val updated = _transferNotifications.value.map { item ->
+                    if (item.notificationId == cleanId && item.readAt == null) {
+                        item.copy(readAt = nowIso)
+                    } else item
+                }
+                _transferNotifications.value = updated
+                _transferNotificationUnreadCount.value = updated.count { it.readAt == null }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    fun markAllTransferNotificationsRead() {
+        val actor = currentActor.value ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                repository.directEntryService.markTransferNotificationRead(markAll = true)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val nowIso = DirectEntryContract.todayIsoInHcm()
+                _transferNotifications.value = _transferNotifications.value.map { it.copy(readAt = it.readAt ?: nowIso) }
+                _transferNotificationUnreadCount.value = 0
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner(
+                    (e as? BackendApiException)?.message ?: "Không thể đánh dấu đã đọc tất cả thông báo.",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    /**
+     * Deep-links from a PM transfer alert directly to the source episode on `PRJ_A`:
+     * marks read, switches to `WORKERS` (`managed` tab with `project_id` + `entry_id`),
+     * fetches `GET /api/direct-entry/entries/{source_entry_id}`, and opens Direct Edit for offboarding
+     * (or handles `PM_B` `403 WORKER_DIRECTORY_DENIED` / `PRIVILEGED_EDIT_DENIED` cleanly).
+     */
+    fun openTransferNotificationDeepLink(item: WorkerTransferNotificationItem) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        if (item.readAt == null) {
+            markTransferNotificationRead(item.notificationId)
+        }
+        val canManaged = "managed" in actor.safeAllowedWorkerTabs
+        navigateTo(MainDestination.WORKERS)
+        if (canManaged) {
+            selectWorkerTab(
+                tabKey = "managed",
+                search = "",
+                projectId = item.sourceProjectId,
+                recruiterId = null,
+                employmentStatus = null,
+                providerType = null,
+                intakeConfirmationStatus = null,
+                entryId = item.sourceEntryId,
+                actorOverride = actor
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val detail = repository.directEntryService.getEntryDetail(item.sourceEntryId)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val matchedRow = _workerRows.value.firstOrNull { it.entryId.equals(item.sourceEntryId, ignoreCase = true) }
+                if (matchedRow != null && matchedRow.allowedActions.directEdit) {
+                    _directEditTarget.value = matchedRow to detail
+                    _workerMutationError.value = null
+                    loadCatalogIfNeeded(actor = actor, allowRowLevelAttempt = true)
+                } else if (actor.hasCapability("entry_privileged_edit") || canManaged) {
+                    val syntheticRow = WorkerProfileEntity(
+                        cacheKey = "managed:${detail.entryId}",
+                        scopeKey = "managed",
+                        entryId = detail.entryId,
+                        entryVersion = detail.version,
+                        submissionState = "SUBMITTED",
+                        employeeCode = detail.employeeCode,
+                        displayName = detail.displayName,
+                        projectId = detail.projectId,
+                        projectDisplay = item.sourceProjectName.orEmpty(),
+                        firstWorkDate = detail.firstWorkDate,
+                        laborType = detail.laborType,
+                        laborTypeDisplay = detail.laborTypeDisplay,
+                        employmentStatus = detail.employmentStatus,
+                        recruiterId = detail.recruiterId,
+                        recruiterDisplay = detail.recruiterDisplay.orEmpty(),
+                        paymentSummary = "",
+                        pendingRequestSummary = "",
+                        lastDecisionSummary = "",
+                        isProjectManager = canManaged,
+                        canView = true,
+                        canViewPii = true,
+                        canViewPayment = true,
+                        canDirectEdit = true,
+                        workerId = detail.workerId,
+                        workerCode = detail.workerCode,
+                        workerProfileVersion = detail.workerProfileVersion,
+                        intakeConfirmationStatus = detail.intakeConfirmationStatus,
+                        intakeConfirmedAt = detail.intakeConfirmedAt,
+                        transferSourceEntryId = detail.transferSourceEntryId
+                    )
+                    _directEditTarget.value = syntheticRow to detail
+                    _workerMutationError.value = null
+                    loadCatalogIfNeeded(actor = actor, allowRowLevelAttempt = true)
+                } else {
+                    _selectedEntryDetail.value = detail
+                }
+            } catch (e: BackendApiException) {
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val msg = if (e.kind == BackendFailureKind.FORBIDDEN || e.statusCode == 403) {
+                    "Bạn không còn quyền quản lý hoặc chốt nghỉ trên dự án nguồn của thông báo này."
+                } else {
+                    e.message
+                }
+                showBanner(msg, isError = true)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                showBanner(e.message ?: "Không thể mở hồ sơ nguồn từ thông báo chuyển dự án.", isError = true)
+            }
+        }
     }
 
     fun openProposeChange(worker: WorkerProfileEntity, actorOverride: AppActor? = null) {
@@ -5546,14 +6682,16 @@ class MiniBiViewModel internal constructor(
         entryId: String,
         expectedEntryVersion: Int,
         patch: JSONObject,
-        reason: String?
+        reason: String?,
+        workerProfilePatch: JSONObject? = null
     ) {
         val actor = currentActor.value ?: return
         if (_workerMutationBusy.value) return
         val canDirectEdit = actor.hasCapability("entry_privileged_edit") ||
             _directEditTarget.value?.first?.allowedActions?.directEdit == true
         val canUploadDocs = actor.hasCapability("document_upload")
-        val hasProfilePatch = patch.length() > 0
+        val hasRootProfilePatch = workerProfilePatch != null && workerProfilePatch.length() > 0
+        val hasProfilePatch = patch.length() > 0 || hasRootProfilePatch
         if (hasProfilePatch && !canDirectEdit) return
         val pendingSpecs = if (canUploadDocs) {
             DirectEntryContract.DIRECT_EDIT_DOCUMENT_TYPES.filter { spec ->
@@ -5578,14 +6716,70 @@ class MiniBiViewModel internal constructor(
             var currentVersion = expectedEntryVersion
             var profileSavedNow = false
             try {
-                if (hasProfilePatch) {
-                    val baselineDetail = _directEditTarget.value?.second
+                val baselineDetail = _directEditTarget.value?.second
+                val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                val targetWorkerId = baselineDetail?.workerId?.takeIf { DirectEntryContract.isUuid(it) }
+                var entryPatchToSend = patch
+
+                // Route root identity/CCCD changes via POST /worker-profiles/{workerId}/privileged-edit when supported
+                if (hasRootProfilePatch && targetWorkerId != null && workerIdentityUnavailableForHost != currentHost) {
+                    val cleanReason = reason?.trim().orEmpty()
+                    if (cleanReason.isEmpty()) {
+                        _workerMutationError.value = "Bắt buộc nhập Lý do chỉnh sửa khi thay đổi CCCD hoặc thông tin định danh gốc."
+                        return@launch
+                    }
+                    val expectedRootVersion = baselineDetail.workerProfileVersion
+                        ?: runCatching {
+                            repository.directEntryService.getWorkerProfile(targetWorkerId, includeRevisions = false).version
+                        }.onFailure { it.rethrowIfCancelled() }.getOrDefault(1)
+                    try {
+                        val rootRes = repository.directEntryService.privilegedEditWorkerProfile(
+                            workerId = targetWorkerId,
+                            expectedVersion = expectedRootVersion,
+                            patch = workerProfilePatch!!,
+                            reason = cleanReason,
+                            idempotencyKey = UUID.randomUUID().toString()
+                        )
+                        if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                        profileSavedNow = true
+                        // Remove worker_details from episode patch since root profile privileged-edit synced episodes
+                        val filtered = JSONObject(patch.toString())
+                        filtered.remove("worker_details")
+                        entryPatchToSend = filtered
+                        val latestAfterRoot = runCatching { repository.directEntryService.getEntryDetail(entryId) }
+                            .onFailure { it.rethrowIfCancelled() }
+                            .getOrNull()
+                        if (latestAfterRoot != null) {
+                            currentVersion = latestAfterRoot.version
+                            val curW = _directEditTarget.value?.first
+                            if (curW != null) {
+                                _directEditTarget.value = curW.copy(
+                                    entryVersion = latestAfterRoot.version,
+                                    workerProfileVersion = rootRes.version
+                                ) to latestAfterRoot.copy(workerProfileVersion = rootRes.version)
+                            }
+                            if (_selectedEntryDetail.value?.entryId == entryId) {
+                                _selectedEntryDetail.value = latestAfterRoot.copy(workerProfileVersion = rootRes.version)
+                            }
+                        }
+                    } catch (rootErr: BackendApiException) {
+                        if (rootErr.statusCode == 404 || rootErr.kind == BackendFailureKind.NOT_FOUND) {
+                            workerIdentityUnavailableForHost = currentHost
+                            _workerIdentitySupported.value = false
+                            // Fall through to legacy /entries/{entryId}/privileged-edit
+                        } else {
+                            throw rootErr
+                        }
+                    }
+                }
+
+                if (entryPatchToSend.length() > 0) {
                     val refreshedDetail = repository.directEntryService.privilegedEditEntry(
                         entryId = entryId,
                         expectedEntryVersion = currentVersion,
-                        patch = patch,
+                        patch = entryPatchToSend,
                         reason = reason,
-                        baselineFallback = baselineDetail
+                        baselineFallback = _directEditTarget.value?.second ?: baselineDetail
                     )
                     if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                     currentVersion = refreshedDetail.version
@@ -5608,6 +6802,7 @@ class MiniBiViewModel internal constructor(
                     _directEditTarget.value = null
                     showBanner("Đã cập nhật hồ sơ thành công (phiên bản v$currentVersion).")
                     selectWorkerTab(_activeWorkerTabKey.value)
+                    loadTransferNotifications()
                     return@launch
                 }
 
@@ -5722,7 +6917,16 @@ class MiniBiViewModel internal constructor(
                 }
             } catch (e: BackendApiException) {
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
-                if (e.kind == BackendFailureKind.CONFLICT) {
+                val isVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
+                    e.backendCode !in setOf(
+                        "WORKER_CCCD_LOCKED_BY_ACCOUNT",
+                        "WORKER_IDENTITY_DUPLICATE_CCCD",
+                        "WORKER_DUPLICATE_EPISODE",
+                        "WORKER_IDENTITY_REVIEW_REQUIRED",
+                        "PRIVILEGED_EDIT_CONFLICT",
+                        "IDEMPOTENCY_CONFLICT"
+                    )
+                if (isVersionConflict) {
                     // Version conflict: reload baseline from backend while preserving user's draft input
                     val currentWorker = _directEditTarget.value?.first
                     val latest = runCatching { repository.directEntryService.getEntryDetail(entryId) }
@@ -5738,6 +6942,7 @@ class MiniBiViewModel internal constructor(
                     selectWorkerTab(_activeWorkerTabKey.value)
                 } else {
                     _workerMutationError.value = e.message
+                    showBanner(e.message, isError = true)
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()

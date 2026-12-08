@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Campaign
@@ -50,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
@@ -103,6 +108,7 @@ import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.WorkReportsScreen
+import com.example.ui.screens.WorkerTransferNotificationsDialog
 import com.example.ui.screens.WorkersAndDirectEntryScreen
 import com.example.ui.theme.LocalMiniBiPalette
 import com.example.ui.theme.MyApplicationTheme
@@ -336,7 +342,21 @@ fun MiniBiAppRoot(
     }
     var bulletinDialogOpen by remember { mutableStateOf(false) }
     var bulletinDialogInitialId by remember { mutableStateOf<String?>(null) }
+    var transferNotifDialogOpen by remember { mutableStateOf(false) }
     var changePasswordDialogOpen by remember { mutableStateOf(false) }
+    val transferNotifications by viewModel.transferNotifications.collectAsStateWithLifecycle()
+    val transferNotificationUnreadCount by viewModel.transferNotificationUnreadCount.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, authenticatedActor.appUserId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(authenticatedActor.appUserId, bulletinManager) {
         if (!BULLETIN_REMOTE_API_ENABLED) {
@@ -441,6 +461,22 @@ fun MiniBiAppRoot(
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     hapticFeedback = hapticFeedback,
                     trailingActions = {
+                        if (transferNotificationUnreadCount > 0 || transferNotifications.isNotEmpty()) {
+                            HrpTopBarBadgedActionButton(
+                                icon = Icons.Default.SwapHoriz,
+                                contentDescription = "Thông báo chuyển dự án",
+                                badgeCount = transferNotificationUnreadCount,
+                                buttonTestTag = "topbar_transfer_notifications_button",
+                                badgeTestTag = "topbar_transfer_notifications_badge",
+                                onClick = {
+                                    HrpHaptics.tick(hapticFeedback)
+                                    viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
+                                    transferNotifDialogOpen = true
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+
                         HrpTopBarBadgedActionButton(
                             icon = Icons.Outlined.Newspaper,
                             contentDescription = "Thông báo",
@@ -601,6 +637,19 @@ fun MiniBiAppRoot(
             HrpChangePasswordDialog(
                 viewModel = viewModel,
                 onDismiss = { changePasswordDialogOpen = false }
+            )
+        }
+
+        if (transferNotifDialogOpen) {
+            WorkerTransferNotificationsDialog(
+                items = transferNotifications,
+                unreadCount = transferNotificationUnreadCount,
+                onDismiss = { transferNotifDialogOpen = false },
+                onMarkAllRead = { viewModel.markAllTransferNotificationsRead() },
+                onClickItem = { notif ->
+                    transferNotifDialogOpen = false
+                    viewModel.openTransferNotificationDeepLink(notif)
+                }
             )
         }
     }

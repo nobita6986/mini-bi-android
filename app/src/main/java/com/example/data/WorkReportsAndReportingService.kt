@@ -1261,7 +1261,8 @@ object WorkReportsContract {
             periodNewEpisodes = periodNewEpisodes,
             periodOnInflow = periodOnInflow,
             periodOffInflow = periodOffInflow,
-            periodNetOnChange = periodNetOnChange
+            periodNetOnChange = periodNetOnChange,
+            hiredInPeriodCount = hiredInPeriodCount
         )
         return ReportingOverviewResult(
             snapshot = snapshot,

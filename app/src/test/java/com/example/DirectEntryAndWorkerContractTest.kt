@@ -4,21 +4,32 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ActorContractParser
+import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendFailureKind
+import com.example.data.BackendHttpClient
 import com.example.data.CatalogBankOption
 import com.example.data.CatalogCollaboratorOption
 import com.example.data.CatalogLaborTypeOption
 import com.example.data.CatalogProjectOption
 import com.example.data.CatalogRecruiterOption
+import com.example.data.CookieCipher
+import com.example.data.DirectEditFormInput
 import com.example.data.DirectEntryCatalog
 import com.example.data.DirectEntryContract
+import com.example.data.EncryptedDirectEntryDraftStore
+import com.example.data.HrpBulletinContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.NewWorkerEntryDraft
+import com.example.data.PartnerFinanceContract
+import com.example.data.WorkReportsContract
 import com.example.data.WorkerEntryDetail
+import com.example.data.WorkerLookupState
 import com.example.data.WorkerProfileEntity
 import com.example.data.WorkerSourceMode
+import com.example.data.WorkerTransferNotificationItem
 import com.example.ui.MiniBiViewModel
 import com.example.ui.screens.DropdownOptionItem
 import com.example.ui.screens.filterDropdownOptions
@@ -538,13 +549,15 @@ class DirectEntryAndWorkerContractTest {
     }
 
     @Test
-    fun `ui overhaul contract sync - gender Nam Nu only, CCCD 9 or 12 digits, free-date raw text and payment digits`() {
-        assertEquals(listOf("Nam", "Nữ"), DirectEntryContract.DIRECT_ENTRY_GENDER_OPTIONS)
+    fun `ui overhaul contract sync - gender Nam Nu Khac, CCCD 9 or 12 digits, free-date raw text and payment digits`() {
+        assertEquals(listOf("Nam", "Nữ", "Khác"), DirectEntryContract.DIRECT_ENTRY_GENDER_OPTIONS)
 
-        val khacErr = runCatching { DirectEntryContract.mapGender("Khác") }
+        assertEquals("OTHER", DirectEntryContract.mapGender("Khác").getString("value"))
+        assertEquals("OTHER", DirectEntryContract.mapFlatGender("OTHER"))
+        val invalidGenderErr = runCatching { DirectEntryContract.mapGender("Unknown") }
             .exceptionOrNull() as? BackendApiException
-        assertNotNull(khacErr)
-        assertEquals("GENDER_VOCABULARY_INVALID", khacErr!!.backendCode)
+        assertNotNull(invalidGenderErr)
+        assertEquals("WORKER_GENDER_INVALID", invalidGenderErr!!.backendCode)
 
         val badCccdErr = runCatching { DirectEntryContract.optionalNationalIdField("0123456789") }
             .exceptionOrNull() as? BackendApiException
@@ -580,7 +593,8 @@ class DirectEntryAndWorkerContractTest {
         assertFalse("CCCD is mandatory under worker-profile/1.2", baseDraft.copy(cccd = "").isValid)
         assertFalse("9-digit CMND is rejected for new worker entry under worker-profile/1.2", baseDraft.copy(cccd = "012345678").isValid)
         assertFalse("All-zero 12-digit CCCD is rejected", baseDraft.copy(cccd = "000000000000").isValid)
-        assertFalse(baseDraft.copy(genderUi = "Khác").isValid)
+        assertTrue(baseDraft.copy(genderUi = "Khác").isValid)
+        assertFalse(baseDraft.copy(genderUi = "Unknown").isValid)
         assertFalse(baseDraft.copy(cccd = "1234567890").isValid)
         assertTrue(baseDraft.copy(cccd = "001099012345", genderUi = "Nữ").isValid)
     }
@@ -1132,7 +1146,11 @@ class DirectEntryAndWorkerContractTest {
             }
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             assertEquals("Drafts must not be marked saved when offline", 0, draftsSavedCount)
-            assertEquals("Only the failed batch save was attempted; zero photo uploads allowed", listOf("/api/direct-entry/batches/full-profile"), directEntryRequests.map { it.first })
+            assertEquals(
+                "Only worker-identity probe (404 fallback) and failed batch save attempted; zero photo uploads allowed",
+                listOf("/api/direct-entry/worker-profiles/lookup", "/api/direct-entry/batches/full-profile"),
+                directEntryRequests.map { it.first }
+            )
             assertEquals(0, reserveAttempts.get())
             assertEquals(0, r2Server.requestCount)
             assertEquals(1, vm.pendingOfflineProfileDrafts.value.size)
@@ -3201,5 +3219,737 @@ class DirectEntryAndWorkerContractTest {
         val hrpRow = ctvPage.items.first { it.entryId == entryHrpId }
         assertNull(hrpRow.collaboratorId)
         assertEquals("HRP", DirectEntryContract.workerSourceBadgeLabel(hrpRow.providerType, hrpRow.collaboratorId))
+    }
+
+    @Test
+    fun `worker identity phase 4 - leading zero CCCD lookup statuses and offline error never treated as NOT_FOUND`() = runBlocking {
+        val workerId = "11111111-2222-4333-8444-555555555501"
+        val leadingZeroCccd = "001234567890"
+        val recordedBodies = mutableListOf<String>()
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                if (request.path == "/api/direct-entry/worker-profiles/lookup" && request.method == "POST") {
+                    val bodyStr = request.body.readUtf8()
+                    recordedBodies.add(bodyStr)
+                    return when (recordedBodies.size) {
+                        1 -> MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "status": "EXISTING_PROFILE",
+                              "cccd_ref": "ref-001",
+                              "national_id": "$leadingZeroCccd",
+                              "national_id_masked": "********7890",
+                              "profile": {
+                                "worker_id": "$workerId",
+                                "worker_code": "NLD-2026-000101",
+                                "identity_status": "ACTIVE",
+                                "display_name": "Nguyễn Văn An",
+                                "date_of_birth": "1995-05-15",
+                                "gender": "OTHER",
+                                "phone": "0909123456",
+                                "address": "Bắc Ninh",
+                                "national_id_issued_at": "2021-08-20",
+                                "national_id_issued_place": "Cục CS QLHC",
+                                "version": 3,
+                                "cccd_locked": true,
+                                "allowed_actions": {
+                                  "can_intake_edit": true,
+                                  "can_privileged_edit": true,
+                                  "can_privileged_edit_cccd": true,
+                                  "can_attach_project": true
+                                },
+                                "episode_count": 1,
+                                "active_episodes": []
+                              },
+                              "reconciliation": null
+                            }
+                            """.trimIndent()
+                        )
+                        2 -> MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"status":"NOT_FOUND","cccd_ref":"ref-002","national_id":"009876543210","national_id_masked":"********3210","profile":null,"reconciliation":null}"""
+                        )
+                        3 -> MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"status":"NEEDS_RECONCILIATION","cccd_ref":"ref-003","national_id":null,"national_id_masked":"********9999","profile":null,"reconciliation":{"reason":"HOLD_OPEN","hold_id":"22222222-3333-4444-8555-666666666601","hold_reason":"Trùng CCCD chưa đối soát","unmapped_entry_count":2}}"""
+                        )
+                        else -> MockResponse().setResponseCode(503).setBody("""{"ok":false,"code":"SERVICE_UNAVAILABLE"}""")
+                    }
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        val repo = createRepository()
+        val service = repo.directEntryService
+
+        val existing = service.lookupWorkerProfile(leadingZeroCccd)
+        assertEquals("EXISTING_PROFILE", existing.status)
+        assertEquals(leadingZeroCccd, existing.nationalId)
+        assertEquals("NLD-2026-000101", existing.profile?.workerCode)
+        assertEquals("OTHER", existing.profile?.gender)
+        assertTrue(recordedBodies[0].contains("\"national_id\":\"$leadingZeroCccd\""))
+        assertEquals(1, JSONObject(recordedBodies[0]).length())
+
+        val notFound = service.lookupWorkerProfile("009876543210")
+        assertEquals("NOT_FOUND", notFound.status)
+        assertNull(notFound.profile)
+
+        val recon = service.lookupWorkerProfile("001122339999")
+        assertEquals("NEEDS_RECONCILIATION", recon.status)
+        assertEquals("HOLD_OPEN", recon.reconciliation?.reason)
+        assertEquals(2, recon.reconciliation?.unmappedEntryCount)
+
+        // 503 throws SERVER_UNAVAILABLE (never NOT_FOUND!)
+        val err503 = runCatching { service.lookupWorkerProfile("001122334455") }.exceptionOrNull() as? BackendApiException
+        assertNotNull(err503)
+        assertEquals(BackendFailureKind.SERVER_UNAVAILABLE, err503!!.kind)
+    }
+
+    @Test
+    fun `worker identity phase 4 - Step 1 create, Step 1b PATCH, Step 2 attach flat payloads, CTV separation and 2-device race`() = runBlocking {
+        val workerId = "33333333-4444-4555-8666-777777777701"
+        val entryId = "44444444-5555-4666-8777-888888888801"
+        val recruiterId = "55555555-6666-4777-8888-999999999901"
+
+        val draft = NewWorkerEntryDraft(
+            localId = "row-1",
+            projectId = "PRJ_B",
+            projectDisplay = "Dự án B",
+            providerType = "hrp",
+            sourceMode = WorkerSourceMode.CTV,
+            recruiterId = recruiterId,
+            collaboratorId = "CTV_009",
+            collaboratorDisplayName = "CTV Minh",
+            laborTypeKey = "TEMPORARY",
+            laborTypeDisplay = "Thời vụ",
+            firstWorkDateUi = "08/12/2026",
+            employmentStatusUi = "Đang làm",
+            fullName = "Trần Thị Bình",
+            genderUi = "Khác",
+            phone = "0912345678",
+            cccd = "001234567890",
+            birthDateUi = "15/05/1995",
+            cccdIssueDateUi = "20/08/2021",
+            cccdIssuePlace = "Cục CS QLHC",
+            address = "Hà Nội",
+            lookupState = WorkerLookupState.NOT_FOUND
+        )
+
+        // Step 1 flat scalar payload verification
+        val createJson = DirectEntryContract.buildCreateWorkerProfilePayload(draft)
+        assertEquals("001234567890", createJson.getString("national_id"))
+        assertEquals("Trần Thị Bình", createJson.getString("display_name"))
+        assertEquals("1995-05-15", createJson.getString("date_of_birth"))
+        assertEquals("2021-08-20", createJson.getString("national_id_issued_at"))
+        assertEquals("OTHER", createJson.getString("gender"))
+        assertFalse(createJson.has("worker"))
+
+        // Step 1b PATCH payload NEVER contains national_id
+        val editedDraft = draft.copy(
+            lookupState = WorkerLookupState.EXISTING_PROFILE,
+            workerId = workerId,
+            workerProfileVersion = 2,
+            lookupBaselineFullName = "Trần Thị Cũ",
+            lookupBaselineGenderUi = "Khác",
+            lookupBaselineBirthDateUi = "15/05/1995",
+            lookupBaselinePhone = "0912345678",
+            lookupBaselineAddress = "Hà Nội",
+            lookupBaselineIssueDateUi = "20/08/2021",
+            lookupBaselineIssuePlace = "Cục CS QLHC"
+        )
+        val patchEnvelope = DirectEntryContract.buildIntakePatchWorkerProfilePayload(2, editedDraft)
+        assertNotNull(patchEnvelope)
+        assertEquals(2, patchEnvelope!!.length())
+        assertEquals(2, patchEnvelope.getInt("expected_version"))
+        val patchObj = patchEnvelope.getJSONObject("patch")
+        assertEquals("Trần Thị Bình", patchObj.getString("display_name"))
+        assertFalse(patchObj.has("national_id"))
+
+        // Step 2 attach flat payload: CTV provider_type + separate recruiter_id & collaborator_id, NO payment when empty, NO stage ids
+        val attachJson = DirectEntryContract.buildAttachProjectPayload(draft)
+        assertEquals("PRJ_B", attachJson.getString("project_id"))
+        assertEquals("2026-12-08", attachJson.getString("first_work_date"))
+        assertEquals(recruiterId, attachJson.getString("recruiter_id"))
+        assertEquals("ctv", attachJson.getString("provider_type"))
+        assertEquals("CTV_009", attachJson.getString("collaborator_id"))
+        assertEquals("ON", attachJson.getString("employment_status"))
+        assertFalse(attachJson.has("payment"))
+        assertFalse(attachJson.has("portrait_stage_id"))
+        assertFalse(attachJson.has("document_stage_ids"))
+
+        // Verify HTTP wire headers (Idempotency-Key in header ONLY) + 2-device race 200 EXISTING_PROFILE
+        val seenIdemKeys = mutableListOf<String?>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                seenIdemKeys.add(request.getHeader("Idempotency-Key"))
+                return when {
+                    request.path == "/api/direct-entry/worker-profiles" && request.method == "POST" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "outcome": "EXISTING_PROFILE",
+                              "created": false,
+                              "replayed": false,
+                              "profile": {
+                                "worker_id": "$workerId",
+                                "worker_code": "NLD-2026-000202",
+                                "identity_status": "ACTIVE",
+                                "display_name": "Trần Thị Bình",
+                                "version": 1,
+                                "cccd_locked": false
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    request.path == "/api/direct-entry/worker-profiles/$workerId/projects" && request.method == "POST" ->
+                        MockResponse().setResponseCode(201).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "outcome": "CREATED",
+                              "created": true,
+                              "replayed": false,
+                              "worker_id": "$workerId",
+                              "worker_code": "NLD-2026-000202",
+                              "entry_id": "$entryId",
+                              "employee_code": "hrp-2026-000333",
+                              "project_id": "PRJ_B",
+                              "first_work_date": "2026-12-08",
+                              "visible": true,
+                              "intake_confirmation_status": "PENDING",
+                              "transfer_source_entry_id": "99999999-8888-4777-8666-555555555501"
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val repo = createRepository()
+        val createRes = repo.directEntryService.createWorkerProfile(draft, "sticky-create-key-01")
+        assertEquals("EXISTING_PROFILE", createRes.outcome)
+        assertEquals(workerId, createRes.profile.workerId)
+
+        val attachRes = repo.directEntryService.attachWorkerToProject(workerId, draft, "sticky-attach-key-01")
+        assertEquals("CREATED", attachRes.outcome)
+        assertEquals("NLD-2026-000202", attachRes.workerCode)
+        assertEquals("hrp-2026-000333", attachRes.employeeCode)
+        assertEquals("PENDING", attachRes.intakeConfirmationStatus)
+        assertEquals(listOf("sticky-create-key-01", "sticky-attach-key-01"), seenIdemKeys)
+    }
+
+    @Test
+    fun `worker identity phase 4 - zero CCCD in GET URL, NLD vs hrp parsing, ON+PENDING separation and Room MIGRATION_7_8`() = runBlocking {
+        val workerId = "66666666-7777-4888-8999-aaaaaaaaaa01"
+        val entryId = "77777777-8888-4999-8aaa-bbbbbbbbbb01"
+        val cccd = "001234567890"
+        val recordedUrls = mutableListOf<String>()
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                recordedUrls.add("${request.method} ${request.path}")
+                return when {
+                    request.path == "/api/direct-entry/worker-profiles/search" && request.method == "POST" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "items": [{
+                                "worker_id": "$workerId",
+                                "worker_code": "NLD-2026-000011",
+                                "display_name": "Lê Văn Cường",
+                                "national_id": "$cccd",
+                                "national_id_masked": "********7890",
+                                "version": 2,
+                                "cccd_locked": true,
+                                "episode_count": 1,
+                                "matched_via": "CCCD",
+                                "matched_entry_id": "$entryId"
+                              }],
+                              "total": 1,
+                              "page_size": 25,
+                              "offset": 0
+                            }
+                            """.trimIndent()
+                        )
+                    request.path?.startsWith("/api/direct-entry/workers") == true ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "scope": "all",
+                              "page_size": 25,
+                              "has_more": false,
+                              "next_cursor": null,
+                              "authorization_date": "2026-12-08",
+                              "items": [{
+                                "entry_id": "$entryId",
+                                "entry_version": 2,
+                                "submission_state": "SUBMITTED",
+                                "worker_id": "$workerId",
+                                "worker_code": "NLD-2026-000011",
+                                "worker_profile_version": 2,
+                                "employee_code": "hrp-1026-000123",
+                                "display_name": "Lê Văn Cường",
+                                "project_id": "PRJ_B",
+                                "project_display": "Dự án B",
+                                "first_work_date": "2026-12-08",
+                                "labor_type": "TEMPORARY",
+                                "labor_type_display": "Thời vụ",
+                                "employment_status": "ON",
+                                "intake_confirmation_status": "PENDING",
+                                "intake_confirmed_at": null,
+                                "transfer_source_entry_id": "88888888-9999-4aaa-8bbb-cccccccccc01",
+                                "can_self_withdraw": true,
+                                "recruiter_id": "55555555-6666-4777-8888-999999999901",
+                                "recruiter_display": "Nguyễn Recruiter",
+                                "provider_type": "hrp",
+                                "is_project_manager": false,
+                                "allowed_actions": {"view": true, "direct_edit": true}
+                              }]
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val repo = createRepository()
+        assertTrue(DirectEntryContract.isNumericCccdOrCmndQuery(cccd))
+        assertTrue(DirectEntryContract.isNumericCccdOrCmndQuery("123456789"))
+        assertFalse(DirectEntryContract.isNumericCccdOrCmndQuery("NLD-2026-000011"))
+
+        val searchRes = repo.directEntryService.searchWorkerProfiles(nationalId = cccd)
+        assertEquals(1, searchRes.items.size)
+        assertEquals(workerId, searchRes.items.first().workerId)
+
+        val dirPage = repo.directEntryService.listWorkers(
+            scope = "all",
+            workerId = searchRes.items.first().workerId,
+            intakeConfirmationStatus = "PENDING"
+        )
+        assertEquals(1, dirPage.items.size)
+        val row = dirPage.items.first()
+        assertEquals("NLD-2026-000011", row.workerCode)
+        assertEquals("hrp-1026-000123", row.employeeCode)
+        assertEquals("ON", row.employmentStatus)
+        assertEquals("PENDING", row.intakeConfirmationStatus)
+        assertEquals("Chờ xác nhận", DirectEntryContract.intakeConfirmationUiLabel(row.intakeConfirmationStatus))
+        assertEquals("Đã xác nhận", DirectEntryContract.intakeConfirmationUiLabel("CONFIRMED"))
+        assertTrue(row.canSelfWithdraw)
+
+        // ZERO CCCD digits in any GET URL query!
+        assertTrue(recordedUrls.filter { it.startsWith("GET ") }.none { it.contains(cccd) })
+        assertTrue(recordedUrls.any { it.contains("worker_id=$workerId") && it.contains("intake_confirmation_status=PENDING") })
+
+        // Room MIGRATION_7_8 verification on real SQLite table schema v7 -> v8
+        val sqliteDb = android.database.sqlite.SQLiteDatabase.create(null)
+        sqliteDb.execSQL(
+            """
+            CREATE TABLE cached_worker_directory_rows (
+                cacheKey TEXT NOT NULL PRIMARY KEY,
+                scopeKey TEXT NOT NULL,
+                entryId TEXT NOT NULL,
+                entryVersion INTEGER NOT NULL,
+                submissionState TEXT NOT NULL,
+                employeeCode TEXT NOT NULL,
+                displayName TEXT NOT NULL,
+                projectId TEXT NOT NULL,
+                projectDisplay TEXT NOT NULL,
+                firstWorkDate TEXT NOT NULL,
+                laborType TEXT NOT NULL,
+                laborTypeDisplay TEXT NOT NULL,
+                employmentStatus TEXT NOT NULL,
+                recruiterId TEXT NOT NULL,
+                recruiterDisplay TEXT NOT NULL,
+                paymentSummary TEXT NOT NULL,
+                pendingRequestSummary TEXT NOT NULL,
+                lastDecisionSummary TEXT NOT NULL,
+                isProjectManager INTEGER NOT NULL,
+                canView INTEGER NOT NULL,
+                canViewPii INTEGER NOT NULL,
+                canViewPayment INTEGER NOT NULL,
+                canProposeChange INTEGER NOT NULL,
+                proposeChangeCode TEXT,
+                canDirectEdit INTEGER NOT NULL,
+                providerType TEXT NOT NULL DEFAULT 'hrp',
+                collaboratorId TEXT,
+                collaboratorDisplayName TEXT
+            )
+            """.trimIndent()
+        )
+        val supportDb = object : androidx.sqlite.db.SupportSQLiteDatabase by androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(null)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE cached_worker_directory_rows (
+                                    cacheKey TEXT NOT NULL PRIMARY KEY,
+                                    scopeKey TEXT NOT NULL,
+                                    entryId TEXT NOT NULL,
+                                    entryVersion INTEGER NOT NULL,
+                                    submissionState TEXT NOT NULL,
+                                    employeeCode TEXT NOT NULL,
+                                    displayName TEXT NOT NULL,
+                                    projectId TEXT NOT NULL,
+                                    projectDisplay TEXT NOT NULL,
+                                    firstWorkDate TEXT NOT NULL,
+                                    laborType TEXT NOT NULL,
+                                    laborTypeDisplay TEXT NOT NULL,
+                                    employmentStatus TEXT NOT NULL,
+                                    recruiterId TEXT NOT NULL,
+                                    recruiterDisplay TEXT NOT NULL,
+                                    paymentSummary TEXT NOT NULL,
+                                    pendingRequestSummary TEXT NOT NULL,
+                                    lastDecisionSummary TEXT NOT NULL,
+                                    isProjectManager INTEGER NOT NULL,
+                                    canView INTEGER NOT NULL,
+                                    canViewPii INTEGER NOT NULL,
+                                    canViewPayment INTEGER NOT NULL,
+                                    canProposeChange INTEGER NOT NULL,
+                                    proposeChangeCode TEXT,
+                                    canDirectEdit INTEGER NOT NULL,
+                                    providerType TEXT NOT NULL DEFAULT 'hrp',
+                                    collaboratorId TEXT,
+                                    collaboratorDisplayName TEXT
+                                )
+                                """.trimIndent()
+                            )
+                        }
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    }).build()
+            ).writableDatabase {}
+        MiniBiDatabase.MIGRATION_7_8.migrate(supportDb)
+        val cursor = supportDb.query("PRAGMA table_info(cached_worker_directory_rows)")
+        val cols = mutableSetOf<String>()
+        while (cursor.moveToNext()) {
+            cols.add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+        }
+        cursor.close()
+        supportDb.close()
+        sqliteDb.close()
+        assertTrue(cols.containsAll(setOf(
+            "workerId",
+            "workerCode",
+            "workerProfileVersion",
+            "intakeConfirmationStatus",
+            "intakeConfirmedAt",
+            "transferSourceEntryId",
+            "canSelfWithdraw"
+        )))
+    }
+
+    @Test
+    fun `worker identity phase 4 - transfer notifications, 1-key mark-read, PM_B 403 and Prod 404 HTML fallback`() = runBlocking {
+        val notifId = "99999999-1111-4222-8333-444444444401"
+        val srcEntryId = "99999999-1111-4222-8333-444444444402"
+        val workerId = "99999999-1111-4222-8333-444444444403"
+        val recordedBodies = mutableListOf<String>()
+        var prodMode = false
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                if (prodMode) {
+                    return MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<!DOCTYPE html><html><body>404 Not Found</body></html>")
+                }
+                return when {
+                    request.path?.startsWith("/api/direct-entry/worker-profiles/notifications") == true && request.method == "GET" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "unread_count": 1,
+                              "items": [{
+                                "notification_id": "$notifId",
+                                "event_key": "TRANSFER_PENDING",
+                                "worker_id": "$workerId",
+                                "worker_display_name": "Phạm Văn Dũng",
+                                "source_entry_id": "$srcEntryId",
+                                "source_project_id": "PRJ_A",
+                                "source_project_name": "Dự án A",
+                                "action_summary": "NLĐ đã chuyển sang Dự án B — cần chốt nghỉ ở Dự án A",
+                                "deep_link_path": "/direct-entry/workers?scope=managed&project_id=PRJ_A&entry_id=$srcEntryId",
+                                "read_at": null,
+                                "created_at": "2026-12-08T03:00:00Z"
+                              }]
+                            }
+                            """.trimIndent()
+                        )
+                    request.path == "/api/direct-entry/worker-profiles/notifications" && request.method == "POST" -> {
+                        recordedBodies.add(request.body.readUtf8())
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"updated_count":1}""")
+                    }
+                    request.path == "/api/direct-entry/entries/$srcEntryId" ->
+                        MockResponse().setResponseCode(403).setBody("""{"ok":false,"code":"WORKER_DIRECTORY_DENIED"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val repo = createRepository()
+        val page = repo.directEntryService.fetchTransferNotifications()
+        assertEquals(1, page.unreadCount)
+        assertEquals(1, page.items.size)
+        assertEquals(srcEntryId, page.items.first().sourceEntryId)
+        assertEquals("PRJ_A", page.items.first().sourceProjectId)
+
+        // Strict 1-key mark-read payloads
+        val singleCount = repo.directEntryService.markTransferNotificationRead(notificationId = notifId)
+        assertEquals(1, singleCount)
+        assertEquals(1, JSONObject(recordedBodies[0]).length())
+        assertEquals(notifId, JSONObject(recordedBodies[0]).getString("notification_id"))
+
+        val allCount = repo.directEntryService.markTransferNotificationRead(markAll = true)
+        assertEquals(1, allCount)
+        assertEquals(1, JSONObject(recordedBodies[1]).length())
+        assertTrue(JSONObject(recordedBodies[1]).getBoolean("mark_all"))
+
+        // PM_B 403 maps cleanly to FORBIDDEN WORKER_DIRECTORY_DENIED
+        val pmBErr = runCatching { repo.directEntryService.getEntryDetail(srcEntryId) }.exceptionOrNull() as? BackendApiException
+        assertNotNull(pmBErr)
+        assertEquals(BackendFailureKind.FORBIDDEN, pmBErr!!.kind)
+        assertEquals("WORKER_DIRECTORY_DENIED", pmBErr.backendCode)
+
+        // Prod 404 text/html on /lookup and /notifications returns clean NOT_FOUND (statusCode=404, NOT CONTRACT_INVALID)
+        prodMode = true
+        val lookup404 = runCatching { repo.directEntryService.lookupWorkerProfile("001234567890") }.exceptionOrNull() as? BackendApiException
+        assertNotNull(lookup404)
+        assertEquals(404, lookup404!!.statusCode)
+        assertEquals(BackendFailureKind.NOT_FOUND, lookup404.kind)
+
+        val notif404 = runCatching { repo.directEntryService.fetchTransferNotifications() }.exceptionOrNull() as? BackendApiException
+        assertNotNull(notif404)
+        assertEquals(404, notif404!!.statusCode)
+        assertEquals(BackendFailureKind.NOT_FOUND, notif404.kind)
+    }
+
+    @Test
+    fun `worker identity phase 4 - privileged CCCD edit, error codes, session holds flag, draft store and dd MM yyyy formatters`() = runBlocking {
+        // 1. All Phase 4 error codes map to Vietnamese (never Attendance "bấm Chấm công"!)
+        val idemConflict = BackendHttpClient.mapHttpError(409, "IDEMPOTENCY_CONFLICT")
+        assertFalse(idemConflict.message.contains("Chấm công"))
+        assertEquals(BackendFailureKind.FORBIDDEN, BackendHttpClient.mapHttpError(403, "WORKER_CCCD_IMMUTABLE_IN_INTAKE").kind)
+        assertTrue(BackendHttpClient.mapHttpError(409, "WORKER_CCCD_LOCKED_BY_ACCOUNT").message.contains("CCCD"))
+        assertTrue(BackendHttpClient.mapHttpError(409, "WORKER_DUPLICATE_EPISODE").message.contains("trùng"))
+        assertTrue(BackendHttpClient.mapHttpError(409, "WORKER_IDENTITY_REVIEW_REQUIRED").message.contains("đối soát"))
+        assertTrue(BackendHttpClient.mapHttpError(403, "WORKER_PROFILE_MULTI_EPISODE_EDIT_DENIED").message.contains("nhiều đợt"))
+
+        // 2. can_manage_worker_review_holds parsing (true for Admin, false default for Prod)
+        val userId = "12121212-3434-4565-8787-909090909001"
+        val adminSessionJson = JSONObject("""{"ok":true,"actor":{"app_user_id":"$userId","can_manage_worker_review_holds":true}}""")
+        val prodSessionJson = JSONObject("""{"ok":true,"actor":{"app_user_id":"$userId"}}""")
+        assertTrue(ActorContractParser.parseDirectEntrySessionCanManageWorkerReviewHolds(adminSessionJson, userId))
+        assertFalse(ActorContractParser.parseDirectEntrySessionCanManageWorkerReviewHolds(prodSessionJson, userId))
+
+        // 3. Privileged CCCD edit requires non-empty reason
+        val repo = createRepository()
+        val missingReasonErr = runCatching {
+            repo.directEntryService.privilegedEditWorkerProfile(
+                workerId = userId,
+                expectedVersion = 1,
+                patch = JSONObject().put("national_id", "001234567891"),
+                reason = "   ",
+                idempotencyKey = "priv-key-01"
+            )
+        }.exceptionOrNull() as? BackendApiException
+        assertNotNull(missingReasonErr)
+        assertEquals("WORKER_EDIT_REASON_REQUIRED", missingReasonErr!!.backendCode)
+
+        // 4. EncryptedDirectEntryDraftStore persists drafts + sticky idempotency keys and isolates by user
+        val draftFile = File(context.cacheDir, "test_direct_entry_drafts_${System.nanoTime()}.enc")
+        val passthroughCipher = object : CookieCipher {
+            override fun encrypt(plaintext: ByteArray): ByteArray = plaintext
+            override fun decrypt(ciphertext: ByteArray): ByteArray = ciphertext
+        }
+        val store = EncryptedDirectEntryDraftStore(draftFile, passthroughCipher)
+        val savedRow = NewWorkerEntryDraft(
+            localId = "draft-persist-1",
+            cccd = "001234567890",
+            fullName = "Nguyễn Lưu Nháp",
+            workerId = userId,
+            workerCode = "NLD-2026-000555",
+            workerProfileVersion = 4,
+            cccdLocked = true,
+            lookupState = WorkerLookupState.EXISTING_PROFILE,
+            attachIdempotencyKey = "sticky-attach-99",
+            attachPayloadFingerprint = "fp-99"
+        )
+        store.saveDrafts(userId, "https://bi.x-ai.click", listOf(savedRow))
+        val loaded = store.loadDrafts(userId, "https://bi.x-ai.click")
+        assertEquals(1, loaded.size)
+        assertEquals("001234567890", loaded.first().cccd)
+        assertEquals("sticky-attach-99", loaded.first().attachIdempotencyKey)
+        assertEquals("NLD-2026-000555", loaded.first().workerCode)
+        // User isolation: different user gets emptyList
+        assertTrue(store.loadDrafts("99999999-3434-4565-8787-909090909099", "https://bi.x-ai.click").isEmpty())
+        store.clearAll()
+
+        // 5. App-wide dd/MM/yyyy formatters
+        assertEquals("08/12/2026", HrpBulletinContract.formatIsoToDisplayDate("2026-12-08T09:15:00Z"))
+        assertEquals("08/12/2026", PartnerFinanceContract.formatDateVi("2026-12-08"))
+        assertEquals("08/12/2026", DirectEntryContract.isoDateToUiDate("2026-12-08"))
+        assertEquals("2026-12-08", DirectEntryContract.uiDateToIsoDate("08/12/2026"))
+        val statusDateErr = runCatching {
+            DirectEntryContract.buildWorkStatusChangeProposal(
+                status = "OFF",
+                effectiveDateUiOrIso = "01/12/2026",
+                leaveReason = "Nghỉ",
+                baselineEffectiveDateIso = "2026-12-05"
+            )
+        }.exceptionOrNull() as? BackendApiException
+        assertNotNull(statusDateErr)
+        assertTrue(statusDateErr!!.message.contains("05/12/2026"))
+        assertFalse(statusDateErr.message.contains("2026-12-05"))
+    }
+
+    @Test
+    fun `worker identity phase 4 - ViewModel stale lookup cancel, PATCH VERSION_CONFLICT preserves edits and transition 409 not misclassified`() = runBlocking {
+        val workerId = "77777777-1111-4222-8333-444444444401"
+        val subId = "88888888-1111-4222-8333-444444444401"
+        val recruiterId = "55555555-6666-4777-8888-999999999901"
+        val actorId = "10000000-0000-4000-8000-000000000055"
+        var patchCalls = 0
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/direct-entry/worker-profiles/lookup" -> {
+                        val body = request.body.readUtf8()
+                        if (body.contains("001111111111")) {
+                            // Slow first request that should be cancelled/ignored as stale
+                            Thread.sleep(250)
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"status":"EXISTING_PROFILE","national_id":"001111111111","profile":{"worker_id":"$workerId","worker_code":"NLD-OLD","display_name":"Stale Name","version":1,"cccd_locked":true}}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"status":"NOT_FOUND","cccd_ref":"ref-new","national_id":"002222222222","national_id_masked":"********2222","profile":null,"reconciliation":null}"""
+                            )
+                        }
+                    }
+                    path == "/api/direct-entry/worker-profiles/$workerId" && request.method == "PATCH" -> {
+                        patchCalls++
+                        MockResponse().setResponseCode(409).setBody("""{"ok":false,"code":"VERSION_CONFLICT"}""")
+                    }
+                    path.startsWith("/api/direct-entry/worker-profiles/$workerId") && request.method == "GET" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"profile":{"worker_id":"$workerId","worker_code":"NLD-2026-000501","display_name":"Tên Trên Server","version":5,"cccd_locked":true}}"""
+                        )
+                    path == "/api/direct-entry/submissions/$subId/duplicate-cccd-preflight" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"submission_id":"$subId","version":1,"fingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","conflict_count":0,"conflicts":[]}"""
+                        )
+                    path == "/api/direct-entry/submissions/$subId/transition" ->
+                        MockResponse().setResponseCode(409).setBody(
+                            """{"ok":false,"code":"WORKER_IDENTITY_REVIEW_REQUIRED","message":"Review hold open"}"""
+                        )
+                    path == "/api/direct-entry/submissions" || path.startsWith("/api/direct-entry/submissions?") ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                }
+            }
+        }
+
+        val repo = createRepository()
+        val vm = MiniBiViewModel(context.applicationContext as android.app.Application, repo)
+        val intakeActor = AppActor(
+            appUserId = actorId,
+            displayName = "Recruiter Test",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(com.example.data.ActorScope("own", "", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterId,
+            allowedWorkerTabs = listOf("recruited"),
+            canManageWorkerReviewHolds = false
+        )
+
+        // 1. Stale lookup cancellation: fire 001111111111 then rapidly replace with 002222222222
+        val draft1 = NewWorkerEntryDraft(localId = "stale-row", cccd = "001111111111")
+        vm.newWorkerDraftRows.clear()
+        vm.newWorkerDraftRows.add(draft1)
+        vm.scheduleWorkerProfileLookup("stale-row", "001111111111", immediate = true, actorOverride = intakeActor)
+        kotlinx.coroutines.delay(40)
+        vm.updateDraftRow("stale-row") { it.copy(cccd = "002222222222") }
+        vm.scheduleWorkerProfileLookup("stale-row", "002222222222", immediate = true, actorOverride = intakeActor)
+        val deadline1 = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline1) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (vm.newWorkerDraftRows.first().lookupState == WorkerLookupState.NOT_FOUND) break
+            kotlinx.coroutines.delay(30)
+        }
+        kotlinx.coroutines.delay(300)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        // Stale response MUST NOT overwrite NOT_FOUND with "Stale Name"
+        assertEquals(WorkerLookupState.NOT_FOUND, vm.newWorkerDraftRows.first().lookupState)
+        assertNull(vm.newWorkerDraftRows.first().workerId)
+
+        // 2. PATCH 409 VERSION_CONFLICT refreshes version (2 -> 5) while PRESERVING user's edited fullName
+        val editedRow = NewWorkerEntryDraft(
+            localId = "patch-row",
+            projectId = "PRJ_A",
+            projectDisplay = "Dự án A",
+            providerType = "hrp",
+            sourceMode = WorkerSourceMode.HRP_DIRECT,
+            recruiterId = recruiterId,
+            laborTypeKey = "TEMPORARY",
+            firstWorkDateUi = "08/12/2026",
+            employmentStatusUi = "Đang làm",
+            fullName = "Tên User Đã Sửa",
+            cccd = "001234567890",
+            workerId = workerId,
+            workerCode = "NLD-2026-000501",
+            workerProfileVersion = 2,
+            cccdLocked = true,
+            lookupState = WorkerLookupState.EXISTING_PROFILE,
+            editingExistingPersonalInfo = true,
+            lookupBaselineFullName = "Tên Ban Đầu"
+        )
+        vm.newWorkerDraftRows.clear()
+        vm.newWorkerDraftRows.add(editedRow)
+        vm.submitFullProfileDrafts(listOf(editedRow), onDraftsSaved = {})
+        val deadline2 = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline2) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (!vm.workerMutationBusy.value && patchCalls > 0) break
+            kotlinx.coroutines.delay(30)
+        }
+        assertEquals(1, patchCalls)
+        assertEquals(5, vm.newWorkerDraftRows.first().workerProfileVersion)
+        assertEquals("Tên User Đã Sửa", vm.newWorkerDraftRows.first().fullName)
+
+        // 3. Legacy transition 409 WORKER_IDENTITY_REVIEW_REQUIRED MUST NOT open duplicate-CCCD modal or claim version conflict
+        vm.submitExistingDraftSubmission(
+            com.example.data.OwnSubmissionItem(
+                submissionId = subId,
+                state = "DRAFT",
+                version = 1,
+                entryCount = 1,
+                createdAt = "2026-12-08T01:00:00Z",
+                updatedAt = "2026-12-08T01:00:00Z",
+                submittedAt = null,
+                allowedTransitions = listOf("SUBMITTED"),
+                projectScoped = true
+            )
+        )
+        val deadline3 = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline3) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (!vm.workerMutationBusy.value && vm.workerMutationError.value != null) break
+            kotlinx.coroutines.delay(30)
+        }
+        assertNull(vm.pendingDuplicateCccdSubmission.value)
+        val errText = vm.workerMutationError.value.orEmpty()
+        assertTrue("Expected reconciliation guidance, got=$errText", errText.contains("đối soát"))
+        assertFalse("Must NOT misclassify as version conflict, got=$errText", errText.contains("thay đổi phiên bản"))
     }
 }

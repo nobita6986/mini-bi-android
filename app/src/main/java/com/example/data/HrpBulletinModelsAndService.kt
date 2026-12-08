@@ -166,7 +166,7 @@ object HrpBulletinContract {
             val mm = cleaned.substring(5, 7)
             val dd = cleaned.substring(8, 10)
             if (yyyy.all { it.isDigit() } && mm.all { it.isDigit() } && dd.all { it.isDigit() }) {
-                return "$dd-$mm-$yyyy"
+                return "$dd/$mm/$yyyy"
             }
         }
         return fallback.ifBlank { cleaned }

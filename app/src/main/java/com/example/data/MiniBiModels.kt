@@ -32,7 +32,8 @@ data class AppActor(
     val displayIdentifier: String? = null, // Non-authoritative display-only login identifier
     val allowedWorkerTabs: List<String> = emptyList(),
     val effectiveReportReviewScopes: List<String> = emptyList(),
-    val partnerAccount: PartnerAccount? = null
+    val partnerAccount: PartnerAccount? = null,
+    val canManageWorkerReviewHolds: Boolean = false
 ) {
     val isPartner: Boolean get() = partnerAccount != null
     val isVendor: Boolean get() = partnerAccount?.partnerKind == "VENDOR"
@@ -176,7 +177,8 @@ data class GeneralOverviewSnapshot(
     val periodNewEpisodes: Int? = null,
     val periodOnInflow: Int? = null,
     val periodOffInflow: Int? = null,
-    val periodNetOnChange: Int? = null
+    val periodNetOnChange: Int? = null,
+    val hiredInPeriodCount: Int? = null
 )
 
 data class ReportingOverviewResult(
@@ -401,6 +403,185 @@ data class PendingEntryAttachmentTask(
     val sourceImagePaths: List<String> = emptyList()
 )
 
+enum class WorkerLookupState {
+    IDLE,
+    LOADING,
+    EXISTING_PROFILE,
+    NOT_FOUND,
+    NEEDS_RECONCILIATION,
+    NETWORK_ERROR
+}
+
+data class WorkerProfileAllowedActions(
+    val canIntakeEdit: Boolean = false,
+    val canPrivilegedEdit: Boolean = false,
+    val canPrivilegedEditCccd: Boolean = false,
+    val canAttachProject: Boolean = false
+)
+
+data class WorkerEpisodeSummary(
+    val entryId: String,
+    val employeeCode: String,
+    val projectId: String,
+    val projectName: String? = null,
+    val firstWorkDate: String,
+    val submissionId: String? = null,
+    val submissionState: String? = null,
+    val employmentStatus: String,
+    val laborType: String? = null,
+    val providerType: String? = null,
+    val recruiterId: String? = null,
+    val teamId: String? = null,
+    val version: Int = 1,
+    val createdAt: String? = null
+)
+
+data class WorkerProfileRevisionItem(
+    val revisionId: String,
+    val version: Int,
+    val source: String,
+    val changedFields: List<String> = emptyList(),
+    val reasonNote: String? = null,
+    val actorDisplayName: String? = null,
+    val createdAt: String
+)
+
+data class WorkerProfileSummary(
+    val workerId: String,
+    val workerCode: String,
+    val identityStatus: String = "ACTIVE",
+    val displayName: String,
+    val dateOfBirth: String? = null,
+    val gender: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    val nationalId: String? = null,
+    val nationalIdMasked: String? = null,
+    val nationalIdIssuedAt: String? = null,
+    val nationalIdIssuedPlace: String? = null,
+    val version: Int = 1,
+    val cccdLocked: Boolean = false,
+    val allowedActions: WorkerProfileAllowedActions = WorkerProfileAllowedActions(),
+    val episodeCount: Int = 0,
+    val activeEpisodes: List<WorkerEpisodeSummary> = emptyList(),
+    val episodes: List<WorkerEpisodeSummary> = emptyList(),
+    val revisions: List<WorkerProfileRevisionItem> = emptyList()
+)
+
+data class WorkerReconciliationInfo(
+    val reason: String, // "HOLD_OPEN" | "UNMAPPED_LEGACY_ENTRIES"
+    val holdId: String? = null,
+    val holdReason: String? = null,
+    val unmappedEntryCount: Int = 0
+)
+
+data class WorkerProfileLookupResult(
+    val status: String, // "EXISTING_PROFILE" | "NOT_FOUND" | "NEEDS_RECONCILIATION"
+    val cccdRef: String? = null,
+    val nationalId: String? = null,
+    val nationalIdMasked: String? = null,
+    val profile: WorkerProfileSummary? = null,
+    val reconciliation: WorkerReconciliationInfo? = null
+)
+
+data class WorkerProfileCreateResult(
+    val outcome: String, // "CREATED" | "EXISTING_PROFILE"
+    val created: Boolean,
+    val replayed: Boolean,
+    val profile: WorkerProfileSummary
+)
+
+data class WorkerProfilePatchResult(
+    val workerId: String,
+    val version: Int,
+    val changedFields: List<String>,
+    val replayed: Boolean,
+    val profile: WorkerProfileSummary
+)
+
+data class WorkerProfilePrivilegedEditResult(
+    val workerId: String,
+    val version: Int,
+    val changedFields: List<String>,
+    val syncedEntryCount: Int,
+    val replayed: Boolean,
+    val profile: WorkerProfileSummary
+)
+
+data class WorkerConflictingEpisode(
+    val entryId: String,
+    val projectId: String,
+    val projectName: String? = null
+)
+
+data class WorkerAttachProjectResult(
+    val outcome: String, // "CREATED" | "EXISTING_EPISODE"
+    val created: Boolean,
+    val replayed: Boolean,
+    val workerId: String,
+    val workerCode: String,
+    val entryId: String,
+    val employeeCode: String,
+    val submissionId: String? = null,
+    val submissionState: String? = null,
+    val projectId: String,
+    val firstWorkDate: String,
+    val visible: Boolean = true,
+    val intakeConfirmationStatus: String? = null,
+    val intakeConfirmedAt: String? = null,
+    val transferSourceEntryId: String? = null,
+    val conflictingEpisode: WorkerConflictingEpisode? = null,
+    val reconciliationHoldId: String? = null
+)
+
+data class WorkerProfileSearchItem(
+    val workerId: String,
+    val workerCode: String,
+    val displayName: String,
+    val nationalId: String? = null,
+    val nationalIdMasked: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    val version: Int = 1,
+    val cccdLocked: Boolean = false,
+    val episodeCount: Int = 0,
+    val activeEpisodeCount: Int? = null,
+    val offEpisodeCount: Int? = null,
+    val matchedVia: String = "LIST",
+    val matchedEntryId: String? = null
+)
+
+data class WorkerProfileSearchPage(
+    val items: List<WorkerProfileSearchItem>,
+    val total: Int,
+    val pageSize: Int,
+    val offset: Int
+)
+
+data class WorkerTransferNotificationItem(
+    val notificationId: String,
+    val eventKey: String,
+    val workerId: String,
+    val workerDisplayName: String,
+    val sourceEntryId: String,
+    val sourceProjectId: String? = null,
+    val sourceProjectName: String? = null,
+    val targetEntryId: String? = null,
+    val targetProjectId: String? = null,
+    val actionSummary: String,
+    val deepLinkPath: String? = null,
+    val channelState: String? = null,
+    val readAt: String? = null,
+    val resolvedAt: String? = null,
+    val resolutionReason: String? = null,
+    val createdAt: String
+)
+
+data class WorkerTransferNotificationsPage(
+    val unreadCount: Int,
+    val items: List<WorkerTransferNotificationItem>
+)
+
 data class NewWorkerEntryDraft(
     val localId: String,
     val projectId: String = "",
@@ -413,7 +594,7 @@ data class NewWorkerEntryDraft(
     val firstWorkDateUi: String = "", // DD/MM/YYYY
     val employmentStatusUi: String = "Đang làm", // "Đang làm" | "Đang chờ việc"
     val fullName: String = "",
-    val genderUi: String = "", // "" (chưa chọn) | "Nam" | "Nữ"
+    val genderUi: String = "", // "" (chưa chọn) | "Nam" | "Nữ" | "Khác"
     val phone: String = "",
     val cccd: String = "",
     val cccdIssuePlace: String = "",
@@ -427,14 +608,38 @@ data class NewWorkerEntryDraft(
     val bankAccountHolder: String = "",
     val bankName: String = "",
     val note: String = "",
-    val birthDateUi: String = "", // Free text <= 10 chars (e.g. DD/MM/YYYY)
-    val cccdIssueDateUi: String = "", // Free text <= 10 chars (e.g. DD/MM/YYYY)
+    val birthDateUi: String = "", // DD/MM/YYYY
+    val cccdIssueDateUi: String = "", // DD/MM/YYYY
     val address: String = "",
     val isExpanded: Boolean = true,
     val showOptionalSection: Boolean = false,
     val sourceMode: WorkerSourceMode? = null,
     val collaboratorId: String = "",
-    val collaboratorDisplayName: String = ""
+    val collaboratorDisplayName: String = "",
+    val lookupState: WorkerLookupState = WorkerLookupState.IDLE,
+    val lookupMessage: String? = null,
+    val lookupCccdRef: String? = null,
+    val lookupNationalIdMasked: String? = null,
+    val lookupReconciliation: WorkerReconciliationInfo? = null,
+    val workerId: String? = null,
+    val workerCode: String? = null,
+    val workerProfileVersion: Int? = null,
+    val cccdLocked: Boolean = false,
+    val editingExistingPersonalInfo: Boolean = false,
+    val lookupBaselineFullName: String? = null,
+    val lookupBaselineGenderUi: String? = null,
+    val lookupBaselineBirthDateUi: String? = null,
+    val lookupBaselinePhone: String? = null,
+    val lookupBaselineAddress: String? = null,
+    val lookupBaselineIssueDateUi: String? = null,
+    val lookupBaselineIssuePlace: String? = null,
+    val lookupActiveEpisodes: List<WorkerEpisodeSummary> = emptyList(),
+    val createIdempotencyKey: String? = null,
+    val patchIdempotencyKey: String? = null,
+    val attachIdempotencyKey: String? = null,
+    val createPayloadFingerprint: String? = null,
+    val patchPayloadFingerprint: String? = null,
+    val attachPayloadFingerprint: String? = null
 ) {
     val effectiveSourceMode: WorkerSourceMode?
         get() {
@@ -460,7 +665,7 @@ data class NewWorkerEntryDraft(
                 DirectEntryContract.isValidUiOrIsoDate(firstWorkDateUi) &&
                 fullName.length <= 256 &&
                 !DirectEntryContract.isFormulaLikeCell(fullName) &&
-                (genderUi.isBlank() || genderUi.trim() in setOf("Nam", "Nữ", "MALE", "FEMALE")) &&
+                (genderUi.isBlank() || genderUi.trim() in setOf("Nam", "Nữ", "Khác", "MALE", "FEMALE", "OTHER")) &&
                 DirectEntryContract.isValidCccd12(cccd) &&
                 DirectEntryContract.isValidFreeDateText(birthDateUi) &&
                 DirectEntryContract.isValidFreeDateText(cccdIssueDateUi) &&
@@ -475,6 +680,26 @@ data class NewWorkerEntryDraft(
                 !DirectEntryContract.hasControlCharacter(bankName) &&
                 uploadingSlot == null
         }
+
+    fun isValidForIntake(workerIdentitySupported: Boolean): Boolean {
+        if (!isValid) return false
+        if (!workerIdentitySupported) return true
+        if (lookupState == WorkerLookupState.LOADING ||
+            lookupState == WorkerLookupState.NEEDS_RECONCILIATION ||
+            lookupState == WorkerLookupState.NETWORK_ERROR ||
+            lookupState == WorkerLookupState.IDLE
+        ) {
+            return false
+        }
+        val cleanName = fullName.trim()
+        if (cleanName.isEmpty()) return false
+        if (lookupState == WorkerLookupState.EXISTING_PROFILE && workerId.isNullOrBlank()) return false
+        if (lookupState == WorkerLookupState.NOT_FOUND || editingExistingPersonalInfo) {
+            if (birthDateUi.trim().isNotEmpty() && !DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) return false
+            if (cccdIssueDateUi.trim().isNotEmpty() && !DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi)) return false
+        }
+        return true
+    }
 
     val isStarted: Boolean
         get() = projectId.isNotBlank() ||
@@ -582,7 +807,8 @@ data class EntryDocumentItem(
     val scanStatus: String,
     val validationStatus: String,
     val previewPath: String?,
-    val downloadPath: String?
+    val downloadPath: String?,
+    val inheritedFromEntryId: String? = null
 )
 
 data class WorkerEntryDetail(
@@ -624,7 +850,14 @@ data class WorkerEntryDetail(
     val fileVersions: Map<String, Int> = emptyMap(),
     val collaboratorId: String? = null,
     val collaboratorDisplayName: String? = null,
-    val recruiterDisplay: String? = null
+    val recruiterDisplay: String? = null,
+    val workerId: String? = null,
+    val workerCode: String? = null,
+    val workerProfileVersion: Int? = null,
+    val intakeConfirmationStatus: String? = null,
+    val intakeConfirmedAt: String? = null,
+    val transferSourceEntryId: String? = null,
+    val canSelfWithdraw: Boolean = false
 )
 
 data class VietQrBankCatalogDefinition(
@@ -1000,7 +1233,14 @@ data class WorkerProfileEntity(
     val canDirectEdit: Boolean = false,
     val providerType: String = "hrp",
     val collaboratorId: String? = null,
-    val collaboratorDisplayName: String? = null
+    val collaboratorDisplayName: String? = null,
+    val workerId: String? = null,
+    val workerCode: String? = null,
+    val workerProfileVersion: Int? = null,
+    val intakeConfirmationStatus: String? = null,
+    val intakeConfirmedAt: String? = null,
+    val transferSourceEntryId: String? = null,
+    val canSelfWithdraw: Boolean = false
 ) {
     val allowedActions: WorkerAllowedActions
         get() = WorkerAllowedActions(
@@ -1079,7 +1319,7 @@ interface MiniBiDao {
         WorkReportObligationEntity::class,
         WorkerProfileEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class MiniBiDatabase : RoomDatabase() {
@@ -1113,6 +1353,18 @@ abstract class MiniBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN workerId TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN workerCode TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN workerProfileVersion INTEGER")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN intakeConfirmationStatus TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN intakeConfirmedAt TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN transferSourceEntryId TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN canSelfWithdraw INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniBiDatabase? = null
 
@@ -1123,7 +1375,7 @@ abstract class MiniBiDatabase : RoomDatabase() {
                     MiniBiDatabase::class.java,
                     "mini_bi_hrpartner.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

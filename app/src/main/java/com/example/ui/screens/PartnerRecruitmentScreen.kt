@@ -35,6 +35,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DirectEntryContract
+import com.example.data.PartnerFinanceContract
+import com.example.data.WorkReportsContract
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpCompactFilterChipRow
 import com.example.ui.components.HrpDesignTokens
@@ -62,9 +65,15 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
         nextGroupBy: String = groupBy,
         nextProjectId: String? = selectedProjectId
     ) {
+        val fromIso = fromDate.trim().takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrDefault(raw)
+        }
+        val toIso = toDate.trim().takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrDefault(raw)
+        }
         viewModel.loadPartnerRecruitmentSummary(
-            fromDate = fromDate.trim().ifBlank { null },
-            toDate = toDate.trim().ifBlank { null },
+            fromDate = fromIso,
+            toDate = toIso,
             projectId = nextProjectId,
             groupBy = nextGroupBy
         )
@@ -161,7 +170,7 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                         value = fromDate,
                         onValueChange = { fromDate = it.take(10) },
                         label = { Text("Từ ngày") },
-                        placeholder = { Text("YYYY-MM-DD") },
+                        placeholder = { Text("DD/MM/YYYY") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -169,7 +178,7 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                         value = toDate,
                         onValueChange = { toDate = it.take(10) },
                         label = { Text("Đến ngày") },
-                        placeholder = { Text("YYYY-MM-DD") },
+                        placeholder = { Text("DD/MM/YYYY") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -244,9 +253,10 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
 
         summary?.let { data ->
             val rangeLabel = when {
-                data.dateFrom.isNotBlank() && data.dateTo.isNotBlank() -> "${data.dateFrom} → ${data.dateTo}"
-                data.dateFrom.isNotBlank() -> "Từ ${data.dateFrom}"
-                data.dateTo.isNotBlank() -> "Đến ${data.dateTo}"
+                data.dateFrom.isNotBlank() && data.dateTo.isNotBlank() ->
+                    "${PartnerFinanceContract.formatDateVi(data.dateFrom)} → ${PartnerFinanceContract.formatDateVi(data.dateTo)}"
+                data.dateFrom.isNotBlank() -> "Từ ${PartnerFinanceContract.formatDateVi(data.dateFrom)}"
+                data.dateTo.isNotBlank() -> "Đến ${PartnerFinanceContract.formatDateVi(data.dateTo)}"
                 else -> "Tất cả thời gian"
             }
             item {
@@ -351,7 +361,7 @@ fun PartnerRecruitmentScreen(viewModel: MiniBiViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = period.periodKey,
+                                text = WorkReportsContract.formatPeriodKeyVi(period.periodKey),
                                 style = MaterialTheme.typography.labelLarge.tabularNums(),
                                 fontFamily = JetBrainsMono,
                                 fontWeight = FontWeight.Bold,
