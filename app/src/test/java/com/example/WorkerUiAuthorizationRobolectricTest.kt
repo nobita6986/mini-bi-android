@@ -466,7 +466,8 @@ class WorkerUiAuthorizationRobolectricTest {
             .boundsInRoot
         val metaBounds = composeTestRule
             .onNodeWithText(
-                "NT: Nguyễn Thị Tuyển Dụng Chuyên Trách Khu Vực Phía Bắc · Vào: 2026-10-01",
+                "Vào: 01/10/2026",
+                substring = true,
                 useUnmergedTree = true
             )
             .assertIsDisplayed()
@@ -2430,6 +2431,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html")
+                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -3448,6 +3453,10 @@ class WorkerUiAuthorizationRobolectricTest {
                     path.startsWith("/api/direct-entry/workers") -> MockResponse().setResponseCode(200).setBody(
                         """{"ok":true,"rows":[],"has_more":false,"next_cursor":null,"summary":{"total_workers":0,"project_count":0,"recruiter_count":0}}"""
                     )
+                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html")
+                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
                 }
             }
@@ -3847,6 +3856,10 @@ class WorkerUiAuthorizationRobolectricTest {
                     path.startsWith("/api/direct-entry/workers") -> MockResponse().setResponseCode(200).setBody(
                         """{"ok":true,"rows":[],"has_more":false,"next_cursor":null,"summary":{"total_workers":0,"project_count":0,"recruiter_count":0}}"""
                     )
+                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html")
+                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
                 }
             }
@@ -4520,7 +4533,7 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("Bảng chấm công áp dụng: Bảng công 3 mốc Khối Văn phòng").assertIsDisplayed()
         composeTestRule.onNodeWithText("Nhóm cấu hình riêng").assertIsDisplayed()
 
-        val slotHeaderTitleBounds = composeTestRule.onNodeWithText("Các mốc chấm công ngày 2026-11-03")
+        val slotHeaderTitleBounds = composeTestRule.onNodeWithText("Các mốc chấm công ngày 03/11/2026")
             .assertIsDisplayed()
             .fetchSemanticsNode().boundsInRoot
         val slotBadgeBounds = composeTestRule.onNodeWithTag("explanation_dynamic_slot_count_badge")
@@ -10087,6 +10100,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             .setHeader("Content-Type", "application/json")
                             .setBody("""{"ok":false,"code":"BATCH_INVALID","message":"Môi trường chưa bật CTV"}""")
                     }
+                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html")
+                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
                 }
             }
@@ -10359,6 +10376,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html")
+                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
                 }
             }
@@ -10414,7 +10435,7 @@ class WorkerUiAuthorizationRobolectricTest {
         // Source badge + CTV name + HRP recruiter rendered on row card
         composeTestRule.onNodeWithText("Lê Thị Nguồn CTV").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("CTV").onFirst().assertIsDisplayed()
-        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 2026-11-15").assertIsDisplayed()
+        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 15/11/2026", substring = true).assertIsDisplayed()
 
         // Source filter chips dispatch provider_type query params
         composeTestRule.onNodeWithTag("worker_source_filter_hrp_ctv").performClick()

@@ -684,21 +684,25 @@ data class NewWorkerEntryDraft(
     fun isValidForIntake(workerIdentitySupported: Boolean): Boolean {
         if (!isValid) return false
         if (!workerIdentitySupported) return true
-        if (lookupState == WorkerLookupState.LOADING ||
-            lookupState == WorkerLookupState.NEEDS_RECONCILIATION ||
-            lookupState == WorkerLookupState.NETWORK_ERROR ||
-            lookupState == WorkerLookupState.IDLE
-        ) {
-            return false
+        return when (lookupState) {
+            WorkerLookupState.LOADING,
+            WorkerLookupState.NEEDS_RECONCILIATION,
+            WorkerLookupState.NETWORK_ERROR -> false
+            WorkerLookupState.NOT_FOUND -> {
+                fullName.trim().isNotEmpty() &&
+                    (birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
+                    (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))
+            }
+            WorkerLookupState.EXISTING_PROFILE -> {
+                !workerId.isNullOrBlank() &&
+                    fullName.trim().isNotEmpty() &&
+                    (!editingExistingPersonalInfo ||
+                        ((birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
+                            (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))))
+            }
+            // IDLE before debounce finishes or before host capability probe: submitFullProfileDrafts runs lookup first.
+            WorkerLookupState.IDLE -> true
         }
-        val cleanName = fullName.trim()
-        if (cleanName.isEmpty()) return false
-        if (lookupState == WorkerLookupState.EXISTING_PROFILE && workerId.isNullOrBlank()) return false
-        if (lookupState == WorkerLookupState.NOT_FOUND || editingExistingPersonalInfo) {
-            if (birthDateUi.trim().isNotEmpty() && !DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) return false
-            if (cccdIssueDateUi.trim().isNotEmpty() && !DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi)) return false
-        }
-        return true
     }
 
     val isStarted: Boolean
