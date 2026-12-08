@@ -85,8 +85,8 @@ object DirectEntryContract {
         "WORK_STATUS"
     )
 
-    /** Synchronized with App BI `DIRECT_ENTRY_GENDER_OPTIONS` (only Nam / Nữ selectable in UI). */
-    val DIRECT_ENTRY_GENDER_OPTIONS = listOf("Nam", "Nữ")
+    /** Synchronized with App BI `DIRECT_ENTRY_GENDER_OPTIONS` (Nam / Nữ / Khác). */
+    val DIRECT_ENTRY_GENDER_OPTIONS = listOf("Nam", "Nữ", "Khác")
 
     /** Synchronized with App BI `DIRECT_EDIT_DOCUMENT_TYPES` (`worker-operations-model.ts`). */
     val DIRECT_EDIT_DOCUMENT_TYPES = listOf(
@@ -364,18 +364,38 @@ object DirectEntryContract {
     }
 
     fun mapGender(genderUi: String): JSONObject {
-        val trimmed = genderUi.trim()
-        if (trimmed.isEmpty()) {
-            return JSONObject().put("state", "omitted")
-        }
-        val canonical = when (trimmed) {
-            "Nam", "MALE" -> "MALE"
-            "Nữ", "FEMALE" -> "FEMALE"
-            else -> throw invalid("GENDER_VOCABULARY_INVALID", "Giới tính chỉ hỗ trợ Nam hoặc Nữ (theo hợp đồng App BI).")
-        }
+        val canonical = mapFlatGender(genderUi) ?: return JSONObject().put("state", "omitted")
         return JSONObject()
             .put("state", "provided")
             .put("value", canonical)
+    }
+
+    fun mapFlatGender(genderUi: String): String? {
+        val trimmed = genderUi.trim()
+        if (trimmed.isEmpty()) return null
+        return when (trimmed.uppercase(Locale.ROOT)) {
+            "NAM", "MALE" -> "MALE"
+            "NỮ", "NU", "FEMALE" -> "FEMALE"
+            "KHÁC", "KHAC", "OTHER" -> "OTHER"
+            else -> throw invalid("WORKER_GENDER_INVALID", "Giới tính chỉ hỗ trợ Nam, Nữ hoặc Khác.")
+        }
+    }
+
+    fun isValidIdempotencyKey128(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.isNotEmpty() && trimmed.length <= 128 && !hasControlCharacter(trimmed)
+    }
+
+    fun isNumericCccdOrCmndQuery(raw: String): Boolean {
+        return CANONICAL_NATIONAL_ID_REGEX.matches(raw.trim())
+    }
+
+    fun intakeConfirmationUiLabel(status: String?): String? {
+        return when (status?.trim()?.uppercase(Locale.ROOT)) {
+            "PENDING" -> "Chờ xác nhận"
+            "CONFIRMED" -> "Đã xác nhận"
+            else -> null
+        }
     }
 
     fun mapInitialEmploymentStatus(statusUi: String): JSONObject {
@@ -743,7 +763,10 @@ object DirectEntryContract {
         }
         val isoDate = uiDateToIsoDate(effectiveDateUiOrIso)
         if (!baselineEffectiveDateIso.isNullOrBlank() && isoDate < baselineEffectiveDateIso) {
-            throw invalid("STATUS_DATE_INVALID", "Ngày hiệu lực không được nhỏ hơn ngày hiệu lực hiện tại ($baselineEffectiveDateIso).")
+            throw invalid(
+                "STATUS_DATE_INVALID",
+                "Ngày hiệu lực không được nhỏ hơn ngày hiệu lực hiện tại (${isoDateToUiDate(baselineEffectiveDateIso)})."
+            )
         }
         return if (status == "OFF") {
             val reasonText = leaveReason?.trim().orEmpty()
@@ -1520,7 +1543,7 @@ object DirectEntryContract {
             if (!EMPLOYEE_CODE_REGEX.matches(cleanEmployeeCode)) {
                 throw invalid(
                     "WORKER_INVALID",
-                    "Mã người lao động phải đúng định dạng hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ hrp-2026-001456)."
+                    "Mã đợt phải đúng định dạng hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ hrp-2026-001456)."
                 )
             }
             patch.put("employee_code", cleanEmployeeCode)
@@ -1621,7 +1644,7 @@ object DirectEntryContract {
         val cleanEmployeeCode = form.employeeCode.trim()
         if (cleanEmployeeCode != baseline.employeeCode.trim() && !EMPLOYEE_CODE_REGEX.matches(cleanEmployeeCode)) {
             errors["employee_code"] =
-                "Mã NLĐ sai định dạng. Hãy nhập theo mẫu hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ: hrp-2026-001456)."
+                "Mã đợt sai định dạng. Hãy nhập theo mẫu hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ: hrp-2026-001456)."
         }
 
         val cleanProjectId = form.projectId.trim()
@@ -1755,7 +1778,7 @@ object DirectEntryContract {
         val hints = mutableListOf<String>()
         if ("employee_code" in keys) {
             val codeVal = patch.optString("employee_code", "")
-            hints.add("• Mã NLĐ (\"$codeVal\"): Phải đúng định dạng hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ hrp-2026-001456).")
+            hints.add("• Mã đợt (\"$codeVal\"): Phải đúng định dạng hrp-XXXX-XXXXXX (4 chữ số và 6 chữ số, ví dụ hrp-2026-001456).")
         }
         if ("first_work_date" in keys || "project_id" in keys || "recruiter_id" in keys || "collaborator_id" in keys || "labor_type" in keys) {
             hints.add(
@@ -2132,7 +2155,16 @@ object DirectEntryContract {
                         canDirectEdit = actionsObj.optBoolean("direct_edit", false),
                         providerType = item.optString("provider_type", "hrp").trim().lowercase(Locale.ROOT).ifEmpty { "hrp" },
                         collaboratorId = item.optNullableString("collaborator_id"),
-                        collaboratorDisplayName = item.optNullableString("collaborator_display_name")
+                        collaboratorDisplayName = item.optNullableString("collaborator_display_name"),
+                        workerId = item.optNullableString("worker_id"),
+                        workerCode = item.optNullableString("worker_code"),
+                        workerProfileVersion = if (item.has("worker_profile_version") && !item.isNull("worker_profile_version")) {
+                            item.optInt("worker_profile_version", 0).takeIf { it > 0 }
+                        } else null,
+                        intakeConfirmationStatus = item.optNullableString("intake_confirmation_status"),
+                        intakeConfirmedAt = item.optNullableString("intake_confirmed_at"),
+                        transferSourceEntryId = item.optNullableString("transfer_source_entry_id"),
+                        canSelfWithdraw = item.optBoolean("can_self_withdraw", false)
                     )
                 )
             }
@@ -2297,7 +2329,8 @@ object DirectEntryContract {
                         scanStatus = doc.optString("scan_status", ""),
                         validationStatus = doc.optString("validation_status", ""),
                         previewPath = previewPath,
-                        downloadPath = downloadPath
+                        downloadPath = downloadPath,
+                        inheritedFromEntryId = doc.optNullableString("inherited_from_entry_id")
                     )
                 )
             }
@@ -2354,7 +2387,16 @@ object DirectEntryContract {
             fileVersions = fileVersions,
             collaboratorId = entry.optNullableString("collaborator_id"),
             collaboratorDisplayName = entry.optNullableString("collaborator_display_name"),
-            recruiterDisplay = entry.optNullableString("recruiter_display")
+            recruiterDisplay = entry.optNullableString("recruiter_display"),
+            workerId = entry.optNullableString("worker_id"),
+            workerCode = entry.optNullableString("worker_code"),
+            workerProfileVersion = if (entry.has("worker_profile_version") && !entry.isNull("worker_profile_version")) {
+                entry.optInt("worker_profile_version", 0).takeIf { it > 0 }
+            } else null,
+            intakeConfirmationStatus = entry.optNullableString("intake_confirmation_status"),
+            intakeConfirmedAt = entry.optNullableString("intake_confirmed_at"),
+            transferSourceEntryId = entry.optNullableString("transfer_source_entry_id"),
+            canSelfWithdraw = entry.optBoolean("can_self_withdraw", false)
         )
     }
 
@@ -2730,6 +2772,645 @@ object DirectEntryContract {
             frontQrStatus = frontQrStatus,
             backQrStatus = backQrStatus,
             autoFilledFields = autoFilled
+        )
+    }
+
+    // =========================================================================
+    // Worker Identity Phase 4 Builders & Parsers (fd6633e2 Contract)
+    // =========================================================================
+
+    fun buildWorkerProfileLookupPayload(nationalId: String): JSONObject {
+        val clean = nationalId.trim()
+        if (!isValidCccd12(clean)) {
+            throw invalid(
+                "WORKER_NATIONAL_ID_INVALID",
+                "Số CCCD bắt buộc gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+            )
+        }
+        return JSONObject().put("national_id", clean)
+    }
+
+    fun buildCreateWorkerProfilePayload(draft: NewWorkerEntryDraft): JSONObject {
+        val cccd = draft.cccd.trim()
+        if (!isValidCccd12(cccd)) {
+            throw invalid(
+                "WORKER_NATIONAL_ID_INVALID",
+                "Số CCCD bắt buộc gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+            )
+        }
+        val displayName = draft.fullName.trim()
+        if (displayName.isEmpty() || displayName.length > 256 || isFormulaLikeCell(displayName) || hasControlCharacter(displayName)) {
+            throw invalid(
+                "WORKER_DISPLAY_NAME_INVALID",
+                "Họ và tên người lao động là bắt buộc khi tạo hồ sơ định danh mới (tối đa 256 ký tự)."
+            )
+        }
+        val payload = JSONObject()
+            .put("national_id", cccd)
+            .put("display_name", displayName)
+
+        val dobRaw = draft.birthDateUi.trim()
+        if (dobRaw.isNotEmpty()) {
+            payload.put("date_of_birth", uiDateToIsoDate(dobRaw))
+        }
+        mapFlatGender(draft.genderUi)?.let { payload.put("gender", it) }
+
+        val phone = draft.phone.trim()
+        if (phone.isNotEmpty()) {
+            if (phone.length > 64 || hasControlCharacter(phone)) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
+            }
+            payload.put("phone", phone)
+        }
+        val address = draft.address.trim()
+        if (address.isNotEmpty()) {
+            if (address.length > 1024 || hasControlCharacter(address)) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Địa chỉ không hợp lệ.")
+            }
+            payload.put("address", address)
+        }
+        val issuedAtRaw = draft.cccdIssueDateUi.trim()
+        if (issuedAtRaw.isNotEmpty()) {
+            payload.put("national_id_issued_at", uiDateToIsoDate(issuedAtRaw))
+        }
+        val issuedPlace = draft.cccdIssuePlace.trim()
+        if (issuedPlace.isNotEmpty()) {
+            if (issuedPlace.length > 256 || hasControlCharacter(issuedPlace)) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Nơi cấp CCCD không hợp lệ.")
+            }
+            payload.put("national_id_issued_place", issuedPlace)
+        }
+        return payload
+    }
+
+    /**
+     * Builds exact 2-key payload `{ expected_version, patch }` for `PATCH /api/direct-entry/worker-profiles/{workerId}`.
+     * NEVER includes `national_id` (immutable in intake). Returns `null` when no personal field changed.
+     */
+    fun buildIntakePatchWorkerProfilePayload(
+        expectedVersion: Int,
+        draft: NewWorkerEntryDraft
+    ): JSONObject? {
+        if (expectedVersion < 1) {
+            throw invalid("VERSION_REQUIRED", "Phiên bản hồ sơ định danh không hợp lệ.")
+        }
+        val patch = JSONObject()
+
+        val nextName = draft.fullName.trim()
+        val baseName = draft.lookupBaselineFullName?.trim().orEmpty()
+        if (nextName != baseName) {
+            if (nextName.isEmpty() || nextName.length > 256 || isFormulaLikeCell(nextName) || hasControlCharacter(nextName)) {
+                throw invalid("WORKER_DISPLAY_NAME_INVALID", "Họ và tên không được để trống (tối đa 256 ký tự).")
+            }
+            patch.put("display_name", nextName)
+        }
+
+        val nextGender = mapFlatGender(draft.genderUi)
+        val baseGender = runCatching { mapFlatGender(draft.lookupBaselineGenderUi.orEmpty()) }.getOrNull()
+        if (nextGender != baseGender) {
+            patch.put("gender", nextGender ?: JSONObject.NULL)
+        }
+
+        val nextDob = draft.birthDateUi.trim().takeIf { it.isNotEmpty() }?.let { uiDateToIsoDate(it) }
+        val baseDob = draft.lookupBaselineBirthDateUi?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { uiDateToIsoDate(it) }.getOrNull()
+        }
+        if (nextDob != baseDob) {
+            patch.put("date_of_birth", nextDob ?: JSONObject.NULL)
+        }
+
+        val nextPhone = draft.phone.trim().ifEmpty { null }
+        val basePhone = draft.lookupBaselinePhone?.trim()?.ifEmpty { null }
+        if (nextPhone != basePhone) {
+            if (nextPhone != null && (nextPhone.length > 64 || hasControlCharacter(nextPhone))) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
+            }
+            patch.put("phone", nextPhone ?: JSONObject.NULL)
+        }
+
+        val nextAddress = draft.address.trim().ifEmpty { null }
+        val baseAddress = draft.lookupBaselineAddress?.trim()?.ifEmpty { null }
+        if (nextAddress != baseAddress) {
+            if (nextAddress != null && (nextAddress.length > 1024 || hasControlCharacter(nextAddress))) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Địa chỉ không hợp lệ.")
+            }
+            patch.put("address", nextAddress ?: JSONObject.NULL)
+        }
+
+        val nextIssuedAt = draft.cccdIssueDateUi.trim().takeIf { it.isNotEmpty() }?.let { uiDateToIsoDate(it) }
+        val baseIssuedAt = draft.lookupBaselineIssueDateUi?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { uiDateToIsoDate(it) }.getOrNull()
+        }
+        if (nextIssuedAt != baseIssuedAt) {
+            patch.put("national_id_issued_at", nextIssuedAt ?: JSONObject.NULL)
+        }
+
+        val nextIssuedPlace = draft.cccdIssuePlace.trim().ifEmpty { null }
+        val baseIssuedPlace = draft.lookupBaselineIssuePlace?.trim()?.ifEmpty { null }
+        if (nextIssuedPlace != baseIssuedPlace) {
+            if (nextIssuedPlace != null && (nextIssuedPlace.length > 256 || hasControlCharacter(nextIssuedPlace))) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Nơi cấp CCCD không hợp lệ.")
+            }
+            patch.put("national_id_issued_place", nextIssuedPlace ?: JSONObject.NULL)
+        }
+
+        if (patch.length() == 0) return null
+        return JSONObject()
+            .put("expected_version", expectedVersion)
+            .put("patch", patch)
+    }
+
+    /**
+     * Builds flat-scalar root profile `patch` for `POST /api/direct-entry/worker-profiles/{workerId}/privileged-edit`
+     * (including `national_id` when changed). Returns `null` when no root identity field changed.
+     */
+    fun buildPrivilegedWorkerProfilePatch(
+        baseline: WorkerEntryDetail,
+        form: DirectEditFormInput
+    ): JSONObject? {
+        val patch = JSONObject()
+
+        val nextCccd = form.nationalId.trim()
+        val baseCccd = baseline.nationalId?.trim().orEmpty()
+        if (nextCccd != baseCccd) {
+            if (!isValidCccd12(nextCccd)) {
+                throw invalid(
+                    "WORKER_NATIONAL_ID_INVALID",
+                    "Số CCCD định danh bắt buộc gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+                )
+            }
+            patch.put("national_id", nextCccd)
+        }
+
+        val nextName = form.displayName.trim()
+        if (nextName != baseline.displayName.trim()) {
+            if (nextName.isEmpty() || nextName.length > 256 || isFormulaLikeCell(nextName) || hasControlCharacter(nextName)) {
+                throw invalid("WORKER_DISPLAY_NAME_INVALID", "Họ và tên không được để trống (tối đa 256 ký tự).")
+            }
+            patch.put("display_name", nextName)
+        }
+
+        val nextGender = mapFlatGender(form.gender)
+        val baseGender = runCatching { mapFlatGender(baseline.gender.orEmpty()) }.getOrNull()
+        if (nextGender != baseGender) {
+            patch.put("gender", nextGender ?: JSONObject.NULL)
+        }
+
+        val nextDob = form.dateOfBirth.trim().takeIf { it.isNotEmpty() }?.let { uiDateToIsoDate(it) }
+        val baseDob = toDirectEditDateInputValue(baseline.dateOfBirth).takeIf { it.isNotEmpty() }?.let {
+            runCatching { uiDateToIsoDate(it) }.getOrNull()
+        }
+        if (nextDob != baseDob) {
+            patch.put("date_of_birth", nextDob ?: JSONObject.NULL)
+        }
+
+        val nextPhone = form.phone.trim().ifEmpty { null }
+        val basePhone = baseline.phone?.trim()?.ifEmpty { null }
+        if (nextPhone != basePhone) {
+            patch.put("phone", nextPhone ?: JSONObject.NULL)
+        }
+
+        val nextAddress = form.address.trim().ifEmpty { null }
+        val baseAddress = baseline.address?.trim()?.ifEmpty { null }
+        if (nextAddress != baseAddress) {
+            patch.put("address", nextAddress ?: JSONObject.NULL)
+        }
+
+        val nextIssuedAt = form.nationalIdIssuedAt.trim().takeIf { it.isNotEmpty() }?.let { uiDateToIsoDate(it) }
+        val baseIssuedAt = toDirectEditDateInputValue(baseline.nationalIdIssuedAt).takeIf { it.isNotEmpty() }?.let {
+            runCatching { uiDateToIsoDate(it) }.getOrNull()
+        }
+        if (nextIssuedAt != baseIssuedAt) {
+            patch.put("national_id_issued_at", nextIssuedAt ?: JSONObject.NULL)
+        }
+
+        val nextIssuedPlace = form.nationalIdIssuedPlace.trim().ifEmpty { null }
+        val baseIssuedPlace = baseline.nationalIdIssuedPlace?.trim()?.ifEmpty { null }
+        if (nextIssuedPlace != baseIssuedPlace) {
+            patch.put("national_id_issued_place", nextIssuedPlace ?: JSONObject.NULL)
+        }
+
+        return if (patch.length() > 0) patch else null
+    }
+
+    /**
+     * Builds flat payload for Step 2 `POST /api/direct-entry/worker-profiles/{workerId}/projects`.
+     * Enforces:
+     * - flat `employment_status` (`ON` | `UNCONFIRMED` | `OFF`)
+     * - `provider_type = "ctv"` + `collaborator_id` when CTV selected (`recruiter_id` stays managing HRP recruiter UUID)
+     * - `payment` omits bank fields when not provided (passed as `null` or omitted)
+     * - NEVER includes `portrait_stage_id` or `document_stage_ids` (upload docs post-attach)
+     */
+    fun buildAttachProjectPayload(
+        draft: NewWorkerEntryDraft,
+        submissionState: String = "SUBMITTED"
+    ): JSONObject {
+        val projectId = draft.projectId.trim()
+        val recruiterId = draft.recruiterId.trim()
+        val laborType = draft.laborTypeKey.trim()
+        val sourceMode = draft.effectiveSourceMode
+            ?: throw invalid("ATTACH_PAYLOAD_INVALID", "Nguồn tuyển dụng phải là HRP trực tiếp, Vendor hoặc CTV.")
+        val collaboratorId = draft.collaboratorId.trim()
+
+        if (!SAFE_CATALOG_ID_REGEX.matches(projectId) ||
+            !UUID_REGEX.matches(recruiterId) ||
+            laborType.isEmpty()
+        ) {
+            throw invalid("ATTACH_PAYLOAD_INVALID", "Vui lòng chọn đầy đủ Dự án, Người tuyển và Loại hình LĐ hợp lệ.")
+        }
+        if (sourceMode == WorkerSourceMode.CTV && !isValidSafeCatalogId(collaboratorId)) {
+            throw invalid("COLLABORATOR_REQUIRED", "Khi chọn nguồn CTV, vui lòng chọn Cộng tác viên hợp lệ từ danh mục.")
+        }
+        val flatStatus = when (draft.employmentStatusUi.trim()) {
+            "Đang làm", "ON" -> "ON"
+            "Đang chờ việc", "UNCONFIRMED" -> "UNCONFIRMED"
+            "Đã nghỉ", "OFF" -> "OFF"
+            else -> throw invalid("ATTACH_PAYLOAD_INVALID", "Trạng thái làm việc không hợp lệ.")
+        }
+        val wireProvider = when (sourceMode) {
+            WorkerSourceMode.HRP_DIRECT -> "hrp"
+            WorkerSourceMode.VENDOR -> "vendor"
+            WorkerSourceMode.CTV -> "ctv"
+        }
+        val cleanSubmissionState = submissionState.trim().uppercase(Locale.ROOT).let {
+            if (it in setOf("SUBMITTED", "DRAFT")) it else "SUBMITTED"
+        }
+
+        val payload = JSONObject()
+            .put("project_id", projectId)
+            .put("first_work_date", uiDateToIsoDate(draft.firstWorkDateUi))
+            .put("recruiter_id", recruiterId)
+            .put("labor_type", laborType)
+            .put("provider_type", wireProvider)
+            .put("employment_status", flatStatus)
+            .put("submission_state", cleanSubmissionState)
+
+        if (sourceMode == WorkerSourceMode.CTV) {
+            payload.put("collaborator_id", collaboratorId)
+        }
+        val note = draft.note.trim()
+        if (note.isNotEmpty()) {
+            if (note.length > 4000) {
+                throw invalid("ATTACH_PAYLOAD_INVALID", "Ghi chú vượt quá 4000 ký tự.")
+            }
+            payload.put("general_note", note)
+        }
+        val paymentObj = buildAccountMetadataPayment(
+            accountNumber = draft.bankAccountNumber,
+            bankName = draft.bankName,
+            accountHolderName = draft.bankAccountHolder
+        )
+        if (paymentObj is JSONObject) {
+            payload.put("payment", paymentObj)
+        }
+        return payload
+    }
+
+    fun buildWorkerProfileSearchPayload(
+        query: String? = null,
+        nationalId: String? = null,
+        code: String? = null,
+        onlyUnattached: Boolean = false,
+        pageSize: Int = 25,
+        offset: Int = 0
+    ): JSONObject {
+        val obj = JSONObject()
+            .put("page_size", pageSize.coerceIn(1, 50))
+            .put("offset", offset.coerceIn(0, 5000))
+        if (onlyUnattached) {
+            obj.put("only_unattached", true)
+        }
+        nationalId?.trim()?.takeIf { it.isNotEmpty() }?.let { nid ->
+            if (!isValidCccd12(nid)) {
+                throw invalid("WORKER_NATIONAL_ID_INVALID", "Số CCCD tìm kiếm phải gồm đúng 12 chữ số hợp lệ.")
+            }
+            obj.put("national_id", nid)
+        }
+        code?.trim()?.takeIf { it.isNotEmpty() }?.let { obj.put("code", it) }
+        query?.trim()?.takeIf { it.isNotEmpty() }?.let { obj.put("query", it) }
+        return obj
+    }
+
+    fun buildMarkTransferNotificationReadPayload(
+        notificationId: String? = null,
+        markAll: Boolean = false
+    ): JSONObject {
+        if (markAll) {
+            return JSONObject().put("mark_all", true)
+        }
+        val cleanId = notificationId?.trim().orEmpty()
+        if (!UUID_REGEX.matches(cleanId)) {
+            throw invalid("WORKER_NOTIFICATION_PAYLOAD_INVALID", "Mã thông báo không hợp lệ.")
+        }
+        return JSONObject().put("notification_id", cleanId)
+    }
+
+    private fun parseWorkerEpisodeSummary(obj: JSONObject): WorkerEpisodeSummary? {
+        val entryId = obj.optString("entry_id", "").trim()
+        if (!UUID_REGEX.matches(entryId)) return null
+        return WorkerEpisodeSummary(
+            entryId = entryId,
+            employeeCode = obj.optString("employee_code", "").trim(),
+            projectId = obj.optString("project_id", "").trim(),
+            projectName = obj.optNullableString("project_name") ?: obj.optNullableString("project_display"),
+            firstWorkDate = obj.optString("first_work_date", "").trim(),
+            submissionId = obj.optNullableString("submission_id"),
+            submissionState = obj.optNullableString("submission_state"),
+            employmentStatus = obj.optString("employment_status", "").trim(),
+            laborType = obj.optNullableString("labor_type"),
+            providerType = obj.optNullableString("provider_type"),
+            recruiterId = obj.optNullableString("recruiter_id"),
+            teamId = obj.optNullableString("team_id"),
+            version = obj.optInt("version", 1).coerceAtLeast(1),
+            createdAt = obj.optNullableString("created_at")
+        )
+    }
+
+    private fun parseWorkerProfileSummaryObject(
+        obj: JSONObject,
+        topNationalId: String? = null,
+        topNationalIdMasked: String? = null
+    ): WorkerProfileSummary {
+        val workerId = obj.optString("worker_id", "").trim()
+        val workerCode = obj.optString("worker_code", "").trim()
+        if (!UUID_REGEX.matches(workerId) || workerCode.isEmpty()) {
+            throw contractInvalid("WORKER_PROFILE_RESPONSE_INVALID")
+        }
+        val actionsObj = obj.optJSONObject("allowed_actions")
+        val actions = WorkerProfileAllowedActions(
+            canIntakeEdit = actionsObj?.optBoolean("can_intake_edit", false) ?: false,
+            canPrivilegedEdit = actionsObj?.optBoolean("can_privileged_edit", false) ?: false,
+            canPrivilegedEditCccd = actionsObj?.optBoolean("can_privileged_edit_cccd", false) ?: false,
+            canAttachProject = actionsObj?.optBoolean("can_attach_project", false) ?: false
+        )
+        val activeArr = obj.optJSONArray("active_episodes") ?: JSONArray()
+        val activeEpisodes = buildList {
+            for (i in 0 until activeArr.length()) {
+                activeArr.optJSONObject(i)?.let { parseWorkerEpisodeSummary(it)?.let { ep -> add(ep) } }
+            }
+        }
+        val episodesArr = obj.optJSONArray("episodes") ?: JSONArray()
+        val episodes = buildList {
+            for (i in 0 until episodesArr.length()) {
+                episodesArr.optJSONObject(i)?.let { parseWorkerEpisodeSummary(it)?.let { ep -> add(ep) } }
+            }
+        }
+        val revisionsArr = obj.optJSONArray("revisions") ?: JSONArray()
+        val revisions = buildList {
+            for (i in 0 until revisionsArr.length()) {
+                val r = revisionsArr.optJSONObject(i) ?: continue
+                val changedArr = r.optJSONArray("changed_fields") ?: JSONArray()
+                val changed = buildList {
+                    for (j in 0 until changedArr.length()) {
+                        val f = changedArr.optString(j, "").trim()
+                        if (f.isNotEmpty()) add(f)
+                    }
+                }
+                add(
+                    WorkerProfileRevisionItem(
+                        revisionId = r.optString("revision_id", "").ifBlank { "rev_$i" },
+                        version = r.optInt("version", r.optInt("profile_version", 1)).coerceAtLeast(1),
+                        source = r.optString("source", r.optString("change_source", "")).trim(),
+                        changedFields = changed,
+                        reasonNote = r.optNullableString("reason_note") ?: r.optNullableString("reason"),
+                        actorDisplayName = r.optNullableString("actor_display_name") ?: r.optNullableString("changed_by_name"),
+                        createdAt = r.optString("created_at", "").trim()
+                    )
+                )
+            }
+        }
+        return WorkerProfileSummary(
+            workerId = workerId,
+            workerCode = workerCode,
+            identityStatus = obj.optString("identity_status", "ACTIVE").trim(),
+            displayName = obj.optString("display_name", "").trim(),
+            dateOfBirth = obj.optNullableString("date_of_birth"),
+            gender = obj.optNullableString("gender"),
+            phone = obj.optNullableString("phone"),
+            address = obj.optNullableString("address"),
+            nationalId = obj.optNullableString("national_id") ?: topNationalId,
+            nationalIdMasked = obj.optNullableString("national_id_masked") ?: topNationalIdMasked,
+            nationalIdIssuedAt = obj.optNullableString("national_id_issued_at"),
+            nationalIdIssuedPlace = obj.optNullableString("national_id_issued_place"),
+            version = obj.optInt("version", 1).coerceAtLeast(1),
+            cccdLocked = obj.optBoolean("cccd_locked", false),
+            allowedActions = actions,
+            episodeCount = obj.optInt("episode_count", episodes.size.coerceAtLeast(activeEpisodes.size)),
+            activeEpisodes = activeEpisodes,
+            episodes = episodes,
+            revisions = revisions
+        )
+    }
+
+    fun parseWorkerProfileLookupResponse(json: JSONObject): WorkerProfileLookupResult {
+        val status = json.optString("status", "").trim().uppercase(Locale.ROOT)
+        if (status !in setOf("EXISTING_PROFILE", "NOT_FOUND", "NEEDS_RECONCILIATION")) {
+            throw contractInvalid("WORKER_LOOKUP_STATUS_INVALID")
+        }
+        val topNationalId = json.optNullableString("national_id")
+        val topMasked = json.optNullableString("national_id_masked")
+        val profileObj = json.optJSONObject("profile")
+        val profile = profileObj?.let {
+            parseWorkerProfileSummaryObject(it, topNationalId = topNationalId, topNationalIdMasked = topMasked)
+        }
+        if (status == "EXISTING_PROFILE" && profile == null) {
+            throw contractInvalid("WORKER_LOOKUP_PROFILE_MISSING")
+        }
+        val reconObj = json.optJSONObject("reconciliation")
+        val reconciliation = reconObj?.let {
+            WorkerReconciliationInfo(
+                reason = it.optString("reason", "HOLD_OPEN").trim(),
+                holdId = it.optNullableString("hold_id"),
+                holdReason = it.optNullableString("hold_reason"),
+                unmappedEntryCount = it.optInt("unmapped_entry_count", 0)
+            )
+        }
+        return WorkerProfileLookupResult(
+            status = status,
+            cccdRef = json.optNullableString("cccd_ref"),
+            nationalId = topNationalId,
+            nationalIdMasked = topMasked,
+            profile = profile,
+            reconciliation = reconciliation
+        )
+    }
+
+    fun parseWorkerProfileCreateResponse(json: JSONObject): WorkerProfileCreateResult {
+        val outcome = json.optString("outcome", "").trim().uppercase(Locale.ROOT)
+        if (outcome !in setOf("CREATED", "EXISTING_PROFILE")) {
+            throw contractInvalid("WORKER_CREATE_OUTCOME_INVALID")
+        }
+        val profileObj = json.optJSONObject("profile")
+            ?: throw contractInvalid("WORKER_CREATE_PROFILE_MISSING")
+        return WorkerProfileCreateResult(
+            outcome = outcome,
+            created = json.optBoolean("created", outcome == "CREATED"),
+            replayed = json.optBoolean("replayed", false),
+            profile = parseWorkerProfileSummaryObject(profileObj)
+        )
+    }
+
+    fun parseWorkerProfilePatchResponse(json: JSONObject): WorkerProfilePatchResult {
+        val profileObj = json.optJSONObject("profile")
+            ?: throw contractInvalid("WORKER_PATCH_PROFILE_MISSING")
+        val profile = parseWorkerProfileSummaryObject(profileObj)
+        val changedArr = json.optJSONArray("changed_fields") ?: JSONArray()
+        val changed = buildList {
+            for (i in 0 until changedArr.length()) {
+                val f = changedArr.optString(i, "").trim()
+                if (f.isNotEmpty()) add(f)
+            }
+        }
+        return WorkerProfilePatchResult(
+            workerId = json.optNullableString("worker_id") ?: profile.workerId,
+            version = json.optInt("version", profile.version).coerceAtLeast(1),
+            changedFields = changed,
+            replayed = json.optBoolean("replayed", false),
+            profile = profile
+        )
+    }
+
+    fun parseWorkerProfileDetailResponse(json: JSONObject): WorkerProfileSummary {
+        val profileObj = json.optJSONObject("profile")
+            ?: throw contractInvalid("WORKER_PROFILE_DETAIL_MISSING")
+        return parseWorkerProfileSummaryObject(profileObj)
+    }
+
+    fun parseWorkerProfilePrivilegedEditResponse(json: JSONObject): WorkerProfilePrivilegedEditResult {
+        val profileObj = json.optJSONObject("profile")
+            ?: throw contractInvalid("WORKER_PRIVILEGED_EDIT_PROFILE_MISSING")
+        val profile = parseWorkerProfileSummaryObject(profileObj)
+        val changedArr = json.optJSONArray("changed_fields") ?: JSONArray()
+        val changed = buildList {
+            for (i in 0 until changedArr.length()) {
+                val f = changedArr.optString(i, "").trim()
+                if (f.isNotEmpty()) add(f)
+            }
+        }
+        return WorkerProfilePrivilegedEditResult(
+            workerId = json.optNullableString("worker_id") ?: profile.workerId,
+            version = json.optInt("version", profile.version).coerceAtLeast(1),
+            changedFields = changed,
+            syncedEntryCount = json.optInt("synced_entry_count", 0).coerceAtLeast(0),
+            replayed = json.optBoolean("replayed", false),
+            profile = profile
+        )
+    }
+
+    fun parseAttachProjectResponse(json: JSONObject): WorkerAttachProjectResult {
+        val outcome = json.optString("outcome", "CREATED").trim().uppercase(Locale.ROOT)
+        if (outcome !in setOf("CREATED", "EXISTING_EPISODE")) {
+            throw contractInvalid("ATTACH_OUTCOME_INVALID")
+        }
+        val workerId = json.optString("worker_id", "").trim()
+        val entryId = json.optString("entry_id", "").trim()
+        if (!UUID_REGEX.matches(workerId) || !UUID_REGEX.matches(entryId)) {
+            throw contractInvalid("ATTACH_IDS_INVALID")
+        }
+        val conflictObj = json.optJSONObject("conflicting_episode")
+        val conflict = conflictObj?.let {
+            val cEntryId = it.optString("entry_id", "").trim()
+            if (cEntryId.isNotEmpty()) {
+                WorkerConflictingEpisode(
+                    entryId = cEntryId,
+                    projectId = it.optString("project_id", "").trim(),
+                    projectName = it.optNullableString("project_name")
+                )
+            } else null
+        }
+        return WorkerAttachProjectResult(
+            outcome = outcome,
+            created = json.optBoolean("created", outcome == "CREATED"),
+            replayed = json.optBoolean("replayed", false),
+            workerId = workerId,
+            workerCode = json.optString("worker_code", "").trim(),
+            entryId = entryId,
+            employeeCode = json.optString("employee_code", "").trim(),
+            submissionId = json.optNullableString("submission_id"),
+            submissionState = json.optNullableString("submission_state"),
+            projectId = json.optString("project_id", "").trim(),
+            firstWorkDate = json.optString("first_work_date", "").trim(),
+            visible = json.optBoolean("visible", true),
+            intakeConfirmationStatus = json.optNullableString("intake_confirmation_status"),
+            intakeConfirmedAt = json.optNullableString("intake_confirmed_at"),
+            transferSourceEntryId = json.optNullableString("transfer_source_entry_id"),
+            conflictingEpisode = conflict,
+            reconciliationHoldId = json.optNullableString("reconciliation_hold_id")
+        )
+    }
+
+    fun parseWorkerProfileSearchResponse(json: JSONObject): WorkerProfileSearchPage {
+        val itemsArr = json.optJSONArray("items") ?: throw contractInvalid("WORKER_SEARCH_ITEMS_MISSING")
+        val items = buildList {
+            for (i in 0 until itemsArr.length()) {
+                val it = itemsArr.optJSONObject(i) ?: continue
+                val wid = it.optString("worker_id", "").trim()
+                if (!UUID_REGEX.matches(wid)) continue
+                add(
+                    WorkerProfileSearchItem(
+                        workerId = wid,
+                        workerCode = it.optString("worker_code", "").trim(),
+                        displayName = it.optString("display_name", "").trim(),
+                        nationalId = it.optNullableString("national_id"),
+                        nationalIdMasked = it.optNullableString("national_id_masked"),
+                        phone = it.optNullableString("phone"),
+                        address = it.optNullableString("address"),
+                        version = it.optInt("version", 1).coerceAtLeast(1),
+                        cccdLocked = it.optBoolean("cccd_locked", false),
+                        episodeCount = it.optInt("episode_count", 0),
+                        activeEpisodeCount = if (it.has("active_episode_count") && !it.isNull("active_episode_count")) {
+                            it.optInt("active_episode_count", 0)
+                        } else null,
+                        offEpisodeCount = if (it.has("off_episode_count") && !it.isNull("off_episode_count")) {
+                            it.optInt("off_episode_count", 0)
+                        } else null,
+                        matchedVia = it.optString("matched_via", "LIST").trim(),
+                        matchedEntryId = it.optNullableString("matched_entry_id")
+                    )
+                )
+            }
+        }
+        return WorkerProfileSearchPage(
+            items = items,
+            total = json.optInt("total", items.size),
+            pageSize = json.optInt("page_size", 25),
+            offset = json.optInt("offset", 0)
+        )
+    }
+
+    fun parseTransferNotificationsResponse(json: JSONObject): WorkerTransferNotificationsPage {
+        val itemsArr = json.optJSONArray("items") ?: JSONArray()
+        val items = buildList {
+            for (i in 0 until itemsArr.length()) {
+                val it = itemsArr.optJSONObject(i) ?: continue
+                val notifId = it.optString("notification_id", "").trim()
+                val sourceEntryId = it.optString("source_entry_id", "").trim()
+                if (!UUID_REGEX.matches(notifId) || !UUID_REGEX.matches(sourceEntryId)) continue
+                add(
+                    WorkerTransferNotificationItem(
+                        notificationId = notifId,
+                        eventKey = it.optString("event_key", "").trim(),
+                        workerId = it.optString("worker_id", "").trim(),
+                        workerDisplayName = it.optString("worker_display_name", "").trim(),
+                        sourceEntryId = sourceEntryId,
+                        sourceProjectId = it.optNullableString("source_project_id"),
+                        sourceProjectName = it.optNullableString("source_project_name"),
+                        targetEntryId = it.optNullableString("target_entry_id"),
+                        targetProjectId = it.optNullableString("target_project_id"),
+                        actionSummary = it.optString("action_summary", "").trim(),
+                        deepLinkPath = it.optNullableString("deep_link_path"),
+                        channelState = it.optNullableString("channel_state"),
+                        readAt = it.optNullableString("read_at"),
+                        resolvedAt = it.optNullableString("resolved_at"),
+                        resolutionReason = it.optNullableString("resolution_reason"),
+                        createdAt = it.optString("created_at", "").trim()
+                    )
+                )
+            }
+        }
+        return WorkerTransferNotificationsPage(
+            unreadCount = json.optInt("unread_count", items.count { it.readAt == null }).coerceAtLeast(0),
+            items = items
         )
     }
 
@@ -3747,7 +4428,10 @@ class DirectEntryService(
         employmentStatus: String? = null,
         providerType: String? = null,
         firstWorkDateFrom: String? = null,
-        firstWorkDateTo: String? = null
+        firstWorkDateTo: String? = null,
+        workerId: String? = null,
+        entryId: String? = null,
+        intakeConfirmationStatus: String? = null
     ): WorkerDirectoryPageResult = withContext(Dispatchers.IO) {
         if (scope !in DirectEntryContract.ALLOWED_WORKER_SCOPES) {
             throw BackendApiException(
@@ -3792,6 +4476,14 @@ class DirectEntryService(
         normalizedProviderType?.let { urlBuilder.addQueryParameter("provider_type", it) }
         normalizedDateFrom?.let { urlBuilder.addQueryParameter("first_work_date_from", it) }
         normalizedDateTo?.let { urlBuilder.addQueryParameter("first_work_date_to", it) }
+        val normalizedWorkerId = workerId?.trim()?.takeIf { DirectEntryContract.isUuid(it) }
+        normalizedWorkerId?.let { urlBuilder.addQueryParameter("worker_id", it) }
+        val normalizedEntryId = entryId?.trim()?.takeIf { DirectEntryContract.isUuid(it) }
+        normalizedEntryId?.let { urlBuilder.addQueryParameter("entry_id", it) }
+        val normalizedConfirmation = intakeConfirmationStatus?.trim()?.uppercase(Locale.ROOT)?.takeIf {
+            it in setOf("PENDING", "CONFIRMED")
+        }
+        normalizedConfirmation?.let { urlBuilder.addQueryParameter("intake_confirmation_status", it) }
 
         val built = urlBuilder.build()
         val pathWithQuery = built.encodedPath + (built.encodedQuery?.let { "?$it" } ?: "")
@@ -3807,7 +4499,10 @@ class DirectEntryService(
             employmentStatus.isNullOrBlank() &&
             normalizedProviderType == null &&
             normalizedDateFrom == null &&
-            normalizedDateTo == null
+            normalizedDateTo == null &&
+            normalizedWorkerId == null &&
+            normalizedEntryId == null &&
+            normalizedConfirmation == null
         ) {
             dao.clearCachedWorkersByScope(scope)
             if (page.items.isNotEmpty()) {
@@ -4473,5 +5168,257 @@ class DirectEntryService(
         } finally {
             deleteLocalAttachment(prepared.localFilePath)
         }
+    }
+
+    // =========================================================================
+    // Worker Identity Phase 4 HTTP Client Methods
+    // =========================================================================
+
+    suspend fun lookupWorkerProfile(nationalId: String): WorkerProfileLookupResult = withContext(Dispatchers.IO) {
+        val payload = DirectEntryContract.buildWorkerProfileLookupPayload(nationalId)
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles/lookup",
+            bodyJson = payload,
+            idempotencyKey = null,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfileLookupResponse(json)
+    }
+
+    suspend fun createWorkerProfile(
+        draft: NewWorkerEntryDraft,
+        idempotencyKey: String
+    ): WorkerProfileCreateResult = withContext(Dispatchers.IO) {
+        val cleanKey = idempotencyKey.trim()
+        if (!DirectEntryContract.isValidIdempotencyKey128(cleanKey)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "IDEMPOTENCY_KEY_INVALID",
+                message = "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ."
+            )
+        }
+        val payload = DirectEntryContract.buildCreateWorkerProfilePayload(draft)
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles",
+            bodyJson = payload,
+            idempotencyKey = cleanKey,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfileCreateResponse(json)
+    }
+
+    suspend fun getWorkerProfile(
+        workerId: String,
+        includeRevisions: Boolean = false
+    ): WorkerProfileSummary = withContext(Dispatchers.IO) {
+        val cleanId = workerId.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_PROFILE_ID_REQUIRED",
+                message = "Mã hồ sơ định danh người lao động không hợp lệ."
+            )
+        }
+        val query = if (includeRevisions) "?include_revisions=true" else "?include_revisions=false"
+        val json = httpClient.getJson(
+            pathWithQuery = "/api/direct-entry/worker-profiles/$cleanId$query",
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfileDetailResponse(json)
+    }
+
+    suspend fun patchWorkerProfile(
+        workerId: String,
+        expectedVersion: Int,
+        patch: JSONObject,
+        idempotencyKey: String
+    ): WorkerProfilePatchResult = withContext(Dispatchers.IO) {
+        val cleanId = workerId.trim()
+        val cleanKey = idempotencyKey.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_PROFILE_ID_REQUIRED",
+                message = "Mã hồ sơ định danh người lao động không hợp lệ."
+            )
+        }
+        if (expectedVersion < 1) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "VERSION_REQUIRED",
+                message = "Thiếu phiên bản đối chiếu (expected_version)."
+            )
+        }
+        if (!DirectEntryContract.isValidIdempotencyKey128(cleanKey)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "IDEMPOTENCY_KEY_INVALID",
+                message = "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ."
+            )
+        }
+        val body = JSONObject()
+            .put("expected_version", expectedVersion)
+            .put("patch", patch)
+        val json = httpClient.patchJson(
+            path = "/api/direct-entry/worker-profiles/$cleanId",
+            bodyJson = body,
+            idempotencyKey = cleanKey,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfilePatchResponse(json)
+    }
+
+    suspend fun privilegedEditWorkerProfile(
+        workerId: String,
+        expectedVersion: Int,
+        patch: JSONObject,
+        reason: String,
+        idempotencyKey: String
+    ): WorkerProfilePrivilegedEditResult = withContext(Dispatchers.IO) {
+        val cleanId = workerId.trim()
+        val cleanKey = idempotencyKey.trim()
+        val cleanReason = reason.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_PROFILE_ID_REQUIRED",
+                message = "Mã hồ sơ định danh người lao động không hợp lệ."
+            )
+        }
+        if (expectedVersion < 1) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "VERSION_REQUIRED",
+                message = "Thiếu phiên bản đối chiếu (expected_version)."
+            )
+        }
+        if (cleanReason.isEmpty() || cleanReason.length > 4000) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_EDIT_REASON_REQUIRED",
+                message = "Bắt buộc nhập lý do chỉnh sửa định danh người lao động (1–4000 ký tự)."
+            )
+        }
+        if (!DirectEntryContract.isValidIdempotencyKey128(cleanKey)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "IDEMPOTENCY_KEY_INVALID",
+                message = "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ."
+            )
+        }
+        val body = JSONObject()
+            .put("expected_version", expectedVersion)
+            .put("patch", patch)
+            .put("reason", cleanReason)
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles/$cleanId/privileged-edit",
+            bodyJson = body,
+            idempotencyKey = cleanKey,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfilePrivilegedEditResponse(json)
+    }
+
+    suspend fun attachWorkerToProject(
+        workerId: String,
+        draft: NewWorkerEntryDraft,
+        idempotencyKey: String,
+        submissionState: String = "SUBMITTED"
+    ): WorkerAttachProjectResult = withContext(Dispatchers.IO) {
+        val cleanId = workerId.trim()
+        val cleanKey = idempotencyKey.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_PROFILE_ID_REQUIRED",
+                message = "Mã hồ sơ định danh người lao động không hợp lệ."
+            )
+        }
+        if (!DirectEntryContract.isValidIdempotencyKey128(cleanKey)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "IDEMPOTENCY_KEY_INVALID",
+                message = "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ."
+            )
+        }
+        val payload = DirectEntryContract.buildAttachProjectPayload(
+            draft = draft,
+            submissionState = submissionState
+        )
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles/$cleanId/projects",
+            bodyJson = payload,
+            idempotencyKey = cleanKey,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseAttachProjectResponse(json)
+    }
+
+    suspend fun searchWorkerProfiles(
+        query: String? = null,
+        nationalId: String? = null,
+        code: String? = null,
+        onlyUnattached: Boolean = false,
+        pageSize: Int = 25,
+        offset: Int = 0
+    ): WorkerProfileSearchPage = withContext(Dispatchers.IO) {
+        val payload = DirectEntryContract.buildWorkerProfileSearchPayload(
+            query = query,
+            nationalId = nationalId,
+            code = code,
+            onlyUnattached = onlyUnattached,
+            pageSize = pageSize,
+            offset = offset
+        )
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles/search",
+            bodyJson = payload,
+            idempotencyKey = null,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseWorkerProfileSearchResponse(json)
+    }
+
+    suspend fun fetchTransferNotifications(
+        includeResolved: Boolean = false,
+        limit: Int = 30,
+        clearSessionOn401: Boolean = false
+    ): WorkerTransferNotificationsPage = withContext(Dispatchers.IO) {
+        val safeLimit = limit.coerceIn(1, 100)
+        val path = "/api/direct-entry/worker-profiles/notifications?include_resolved=$includeResolved&limit=$safeLimit"
+        val json = httpClient.getJson(
+            pathWithQuery = path,
+            requireOkTrue = true,
+            clearSessionOn401 = clearSessionOn401
+        )
+        DirectEntryContract.parseTransferNotificationsResponse(json)
+    }
+
+    suspend fun markTransferNotificationRead(
+        notificationId: String? = null,
+        markAll: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        val payload = DirectEntryContract.buildMarkTransferNotificationReadPayload(
+            notificationId = notificationId,
+            markAll = markAll
+        )
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/worker-profiles/notifications",
+            bodyJson = payload,
+            idempotencyKey = null,
+            requireOkTrue = true
+        )
+        json.optInt("updated_count", 0).coerceAtLeast(0)
     }
 }

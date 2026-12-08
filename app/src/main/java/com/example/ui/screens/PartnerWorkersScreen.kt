@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DirectEntryContract
+import com.example.data.PartnerFinanceContract
 import com.example.data.PartnerWorkerItem
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
@@ -65,13 +67,19 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
     var toDate by remember { mutableStateOf("") }
 
     fun fetchPage(page: Int, proj: String? = selectedProjectId) {
+        val fromIso = fromDate.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrDefault(raw)
+        }
+        val toIso = toDate.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrDefault(raw)
+        }
         viewModel.loadPartnerWorkers(
             page = page,
             pageSize = 20,
             search = searchQuery.trim().ifEmpty { null },
             projectId = proj,
-            fromDate = fromDate.trim().ifEmpty { null },
-            toDate = toDate.trim().ifEmpty { null }
+            fromDate = fromIso,
+            toDate = toIso
         )
     }
 
@@ -140,7 +148,7 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
                         value = fromDate,
                         onValueChange = { fromDate = it.take(10) },
                         label = { Text("Từ ngày") },
-                        placeholder = { Text("YYYY-MM-DD") },
+                        placeholder = { Text("DD/MM/YYYY") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -148,7 +156,7 @@ fun PartnerWorkersScreen(viewModel: MiniBiViewModel) {
                         value = toDate,
                         onValueChange = { toDate = it.take(10) },
                         label = { Text("Đến ngày") },
-                        placeholder = { Text("YYYY-MM-DD") },
+                        placeholder = { Text("DD/MM/YYYY") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -360,7 +368,7 @@ private fun PartnerWorkerRowCard(item: PartnerWorkerItem) {
             Text(
                 text = listOfNotNull(
                     item.projectName.takeIf { it.isNotBlank() },
-                    item.firstWorkDate.takeIf { it.isNotBlank() }?.let { "Vào: $it" }
+                    item.firstWorkDate.takeIf { it.isNotBlank() }?.let { "Vào: ${PartnerFinanceContract.formatDateVi(it)}" }
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall.tabularNums(),
                 color = SemanticColors.TextSecondary,

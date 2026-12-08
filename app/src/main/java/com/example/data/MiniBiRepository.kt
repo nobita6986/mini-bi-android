@@ -268,6 +268,34 @@ object ActorContractParser {
         return parseEffectiveReportReviewScopes(rawReviewScopes)
     }
 
+    fun parseDirectEntrySessionCanManageWorkerReviewHolds(
+        json: JSONObject,
+        expectedAppUserId: String
+    ): Boolean {
+        val cleanExpectedId = expectedAppUserId.trim()
+        if (!UUID_REGEX.matches(cleanExpectedId)) return false
+        if (!json.optBoolean("ok", false)) return false
+
+        val container = json.optJSONObject("actor")
+            ?: json.optJSONObject("session")
+            ?: json.optJSONObject("data")
+            ?: json
+
+        val sessionUserId = container.optString("app_user_id", "").trim()
+            .ifEmpty { json.optString("app_user_id", "").trim() }
+        if (!UUID_REGEX.matches(sessionUserId) || !sessionUserId.equals(cleanExpectedId, ignoreCase = true)) {
+            return false
+        }
+
+        return when {
+            container.has("can_manage_worker_review_holds") && !container.isNull("can_manage_worker_review_holds") ->
+                container.optBoolean("can_manage_worker_review_holds", false)
+            json.has("can_manage_worker_review_holds") && !json.isNull("can_manage_worker_review_holds") ->
+                json.optBoolean("can_manage_worker_review_holds", false)
+            else -> false
+        }
+    }
+
     fun parseEnvelopeActor(json: JSONObject, displayIdentifier: String? = null): AppActor {
         if (!json.optBoolean("ok", false)) {
             throw BackendApiException(
@@ -414,6 +442,15 @@ object ActorContractParser {
             null
         }
 
+        val canManageWorkerReviewHolds = if (
+            actorObj.has("can_manage_worker_review_holds") &&
+            !actorObj.isNull("can_manage_worker_review_holds")
+        ) {
+            actorObj.optBoolean("can_manage_worker_review_holds", false)
+        } else {
+            false
+        }
+
         return AppActor(
             appUserId = appUserId,
             displayName = displayName,
@@ -423,7 +460,8 @@ object ActorContractParser {
             displayIdentifier = displayIdentifier?.trim()?.ifBlank { null },
             allowedWorkerTabs = allowedWorkerTabs,
             effectiveReportReviewScopes = effectiveReviewScopes,
-            partnerAccount = partnerAccount
+            partnerAccount = partnerAccount,
+            canManageWorkerReviewHolds = canManageWorkerReviewHolds
         )
     }
 
@@ -450,6 +488,7 @@ object ActorContractParser {
             put("self_recruiter_suggestion", actor.selfRecruiterSuggestion ?: JSONObject.NULL)
             put("allowed_worker_tabs", JSONArray(actor.safeAllowedWorkerTabs))
             put("effective_report_review_scopes", JSONArray(actor.effectiveReportReviewScopes))
+            put("can_manage_worker_review_holds", actor.canManageWorkerReviewHolds)
             if (!actor.displayIdentifier.isNullOrBlank()) {
                 put("display_identifier", actor.displayIdentifier)
             }
@@ -469,6 +508,253 @@ object ActorContractParser {
     }
 }
 
+/**
+ * Encrypted local persistence for Direct Entry drafts and sticky per-step `Idempotency-Key`s.
+ * Scoped by `(appUserId, serverBaseUrl)` so drafts survive offline/OS kill without ever leaking
+ * across user switches or logging plaintext PII.
+ */
+class EncryptedDirectEntryDraftStore(
+    private val storageFile: File,
+    private val cipher: CookieCipher = AndroidKeystoreAesGcmCipher()
+) {
+    private val lock = Any()
+
+    fun saveDrafts(appUserId: String, serverBaseUrl: String, drafts: List<NewWorkerEntryDraft>) {
+        synchronized(lock) {
+            val cleanUser = appUserId.trim().lowercase(Locale.ROOT)
+            val cleanHost = serverBaseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+            if (cleanUser.isEmpty() || drafts.isEmpty() || drafts.none { it.isStarted }) {
+                runCatching { storageFile.delete() }
+                return
+            }
+            val root = JSONObject().apply {
+                put("version", 1)
+                put("app_user_id", cleanUser)
+                put("server_url", cleanHost)
+                put("rows", JSONArray().apply {
+                    drafts.forEach { put(serializeDraft(it)) }
+                })
+            }
+            runCatching {
+                storageFile.parentFile?.mkdirs()
+                val encrypted = cipher.encrypt(root.toString().toByteArray(Charsets.UTF_8))
+                val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+                tmp.writeBytes(encrypted)
+                if (!tmp.renameTo(storageFile)) {
+                    storageFile.writeBytes(encrypted)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    fun loadDrafts(appUserId: String, serverBaseUrl: String): List<NewWorkerEntryDraft> {
+        synchronized(lock) {
+            if (!storageFile.exists() || !storageFile.isFile || storageFile.length() <= 0L) {
+                return emptyList()
+            }
+            val cleanUser = appUserId.trim().lowercase(Locale.ROOT)
+            val cleanHost = serverBaseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+            return runCatching {
+                val plain = cipher.decrypt(storageFile.readBytes()).toString(Charsets.UTF_8)
+                val root = JSONObject(plain)
+                if (root.optString("app_user_id", "").trim().lowercase(Locale.ROOT) != cleanUser) {
+                    return emptyList()
+                }
+                val savedHost = root.optString("server_url", "").trim().trimEnd('/').lowercase(Locale.ROOT)
+                if (savedHost.isNotEmpty() && cleanHost.isNotEmpty() && savedHost != cleanHost) {
+                    return emptyList()
+                }
+                val arr = root.optJSONArray("rows") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        deserializeDraft(obj)?.let { add(it) }
+                    }
+                }
+            }.getOrElse {
+                runCatching { storageFile.delete() }
+                emptyList()
+            }
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            runCatching { storageFile.delete() }
+        }
+    }
+
+    private fun serializeStage(stage: StagedDocumentRef?): Any {
+        if (stage == null) return JSONObject.NULL
+        return JSONObject().apply {
+            put("stage_id", stage.stageId)
+            put("document_type", stage.documentType)
+            put("file_name", stage.fileName)
+            put("mime_type", stage.mimeType)
+            put("size_bytes", stage.sizeBytes)
+            put("local_file_path", stage.localFilePath ?: JSONObject.NULL)
+            put("page_count", stage.pageCount)
+            put("source_image_paths", JSONArray(stage.sourceImagePaths))
+        }
+    }
+
+    private fun deserializeStage(obj: JSONObject?): StagedDocumentRef? {
+        if (obj == null) return null
+        val localPath = if (obj.isNull("local_file_path")) null else obj.optString("local_file_path", "").ifBlank { null }
+        val stageId = obj.optString("stage_id", "")
+        if (stageId.isBlank() && (localPath == null || !File(localPath).exists())) {
+            return null
+        }
+        val pathsArr = obj.optJSONArray("source_image_paths")
+        val paths = buildList {
+            if (pathsArr != null) {
+                for (i in 0 until pathsArr.length()) {
+                    val p = pathsArr.optString(i, "").trim()
+                    if (p.isNotEmpty()) add(p)
+                }
+            }
+        }
+        return StagedDocumentRef(
+            stageId = stageId,
+            documentType = obj.optString("document_type", ""),
+            fileName = obj.optString("file_name", ""),
+            mimeType = obj.optString("mime_type", ""),
+            sizeBytes = obj.optLong("size_bytes", 0L),
+            localFilePath = localPath,
+            pageCount = obj.optInt("page_count", 1).coerceAtLeast(1),
+            sourceImagePaths = paths
+        )
+    }
+
+    private fun serializeDraft(d: NewWorkerEntryDraft): JSONObject = JSONObject().apply {
+        put("local_id", d.localId)
+        put("project_id", d.projectId)
+        put("project_display", d.projectDisplay)
+        put("provider_type", d.providerType)
+        put("recruiter_id", d.recruiterId)
+        put("recruiter_display", d.recruiterDisplay)
+        put("labor_type_key", d.laborTypeKey)
+        put("labor_type_display", d.laborTypeDisplay)
+        put("first_work_date_ui", d.firstWorkDateUi)
+        put("employment_status_ui", d.employmentStatusUi)
+        put("full_name", d.fullName)
+        put("gender_ui", d.genderUi)
+        put("phone", d.phone)
+        put("cccd", d.cccd)
+        put("cccd_issue_place", d.cccdIssuePlace)
+        put("portrait_stage", serializeStage(d.portraitStage))
+        put("cccd_front_stage", serializeStage(d.cccdFrontStage))
+        put("cccd_back_stage", serializeStage(d.cccdBackStage))
+        put("contract_stage", serializeStage(d.contractStage))
+        put("bank_account_number", d.bankAccountNumber)
+        put("bank_account_holder", d.bankAccountHolder)
+        put("bank_name", d.bankName)
+        put("note", d.note)
+        put("birth_date_ui", d.birthDateUi)
+        put("cccd_issue_date_ui", d.cccdIssueDateUi)
+        put("address", d.address)
+        put("is_expanded", d.isExpanded)
+        put("show_optional_section", d.showOptionalSection)
+        put("source_mode", d.sourceMode?.name ?: JSONObject.NULL)
+        put("collaborator_id", d.collaboratorId)
+        put("collaborator_display_name", d.collaboratorDisplayName)
+        val persistedLookup = if (d.lookupState == WorkerLookupState.LOADING) WorkerLookupState.IDLE else d.lookupState
+        put("lookup_state", persistedLookup.name)
+        put("lookup_message", d.lookupMessage ?: JSONObject.NULL)
+        put("lookup_cccd_ref", d.lookupCccdRef ?: JSONObject.NULL)
+        put("lookup_national_id_masked", d.lookupNationalIdMasked ?: JSONObject.NULL)
+        put("worker_id", d.workerId ?: JSONObject.NULL)
+        put("worker_code", d.workerCode ?: JSONObject.NULL)
+        put("worker_profile_version", d.workerProfileVersion ?: JSONObject.NULL)
+        put("cccd_locked", d.cccdLocked)
+        put("editing_existing_personal_info", d.editingExistingPersonalInfo)
+        put("lookup_baseline_full_name", d.lookupBaselineFullName ?: JSONObject.NULL)
+        put("lookup_baseline_gender_ui", d.lookupBaselineGenderUi ?: JSONObject.NULL)
+        put("lookup_baseline_birth_date_ui", d.lookupBaselineBirthDateUi ?: JSONObject.NULL)
+        put("lookup_baseline_phone", d.lookupBaselinePhone ?: JSONObject.NULL)
+        put("lookup_baseline_address", d.lookupBaselineAddress ?: JSONObject.NULL)
+        put("lookup_baseline_issue_date_ui", d.lookupBaselineIssueDateUi ?: JSONObject.NULL)
+        put("lookup_baseline_issue_place", d.lookupBaselineIssuePlace ?: JSONObject.NULL)
+        put("create_idempotency_key", d.createIdempotencyKey ?: JSONObject.NULL)
+        put("patch_idempotency_key", d.patchIdempotencyKey ?: JSONObject.NULL)
+        put("attach_idempotency_key", d.attachIdempotencyKey ?: JSONObject.NULL)
+        put("create_payload_fingerprint", d.createPayloadFingerprint ?: JSONObject.NULL)
+        put("patch_payload_fingerprint", d.patchPayloadFingerprint ?: JSONObject.NULL)
+        put("attach_payload_fingerprint", d.attachPayloadFingerprint ?: JSONObject.NULL)
+    }
+
+    private fun deserializeDraft(obj: JSONObject): NewWorkerEntryDraft? {
+        val localId = obj.optString("local_id", "").trim()
+        if (localId.isEmpty()) return null
+        fun optNullStr(key: String): String? = if (obj.isNull(key)) null else obj.optString(key, "").ifBlank { null }
+        val sourceMode = optNullStr("source_mode")?.let { raw ->
+            runCatching { WorkerSourceMode.valueOf(raw) }.getOrNull()
+        }
+        val lookupState = optNullStr("lookup_state")?.let { raw ->
+            runCatching { WorkerLookupState.valueOf(raw) }.getOrNull()
+        } ?: WorkerLookupState.IDLE
+        val versionVal = if (obj.has("worker_profile_version") && !obj.isNull("worker_profile_version")) {
+            obj.optInt("worker_profile_version", 0).takeIf { it > 0 }
+        } else null
+        return NewWorkerEntryDraft(
+            localId = localId,
+            projectId = obj.optString("project_id", ""),
+            projectDisplay = obj.optString("project_display", ""),
+            providerType = obj.optString("provider_type", ""),
+            recruiterId = obj.optString("recruiter_id", ""),
+            recruiterDisplay = obj.optString("recruiter_display", ""),
+            laborTypeKey = obj.optString("labor_type_key", ""),
+            laborTypeDisplay = obj.optString("labor_type_display", ""),
+            firstWorkDateUi = obj.optString("first_work_date_ui", ""),
+            employmentStatusUi = obj.optString("employment_status_ui", "Đang làm"),
+            fullName = obj.optString("full_name", ""),
+            genderUi = obj.optString("gender_ui", ""),
+            phone = obj.optString("phone", ""),
+            cccd = obj.optString("cccd", ""),
+            cccdIssuePlace = obj.optString("cccd_issue_place", ""),
+            portraitStage = deserializeStage(obj.optJSONObject("portrait_stage")),
+            cccdFrontStage = deserializeStage(obj.optJSONObject("cccd_front_stage")),
+            cccdBackStage = deserializeStage(obj.optJSONObject("cccd_back_stage")),
+            contractStage = deserializeStage(obj.optJSONObject("contract_stage")),
+            bankAccountNumber = obj.optString("bank_account_number", ""),
+            bankAccountHolder = obj.optString("bank_account_holder", ""),
+            bankName = obj.optString("bank_name", ""),
+            note = obj.optString("note", ""),
+            birthDateUi = obj.optString("birth_date_ui", ""),
+            cccdIssueDateUi = obj.optString("cccd_issue_date_ui", ""),
+            address = obj.optString("address", ""),
+            isExpanded = obj.optBoolean("is_expanded", true),
+            showOptionalSection = obj.optBoolean("show_optional_section", false),
+            sourceMode = sourceMode,
+            collaboratorId = obj.optString("collaborator_id", ""),
+            collaboratorDisplayName = obj.optString("collaborator_display_name", ""),
+            lookupState = lookupState,
+            lookupMessage = optNullStr("lookup_message"),
+            lookupCccdRef = optNullStr("lookup_cccd_ref"),
+            lookupNationalIdMasked = optNullStr("lookup_national_id_masked"),
+            workerId = optNullStr("worker_id"),
+            workerCode = optNullStr("worker_code"),
+            workerProfileVersion = versionVal,
+            cccdLocked = obj.optBoolean("cccd_locked", false),
+            editingExistingPersonalInfo = obj.optBoolean("editing_existing_personal_info", false),
+            lookupBaselineFullName = optNullStr("lookup_baseline_full_name"),
+            lookupBaselineGenderUi = optNullStr("lookup_baseline_gender_ui"),
+            lookupBaselineBirthDateUi = optNullStr("lookup_baseline_birth_date_ui"),
+            lookupBaselinePhone = optNullStr("lookup_baseline_phone"),
+            lookupBaselineAddress = optNullStr("lookup_baseline_address"),
+            lookupBaselineIssueDateUi = optNullStr("lookup_baseline_issue_date_ui"),
+            lookupBaselineIssuePlace = optNullStr("lookup_baseline_issue_place"),
+            createIdempotencyKey = optNullStr("create_idempotency_key"),
+            patchIdempotencyKey = optNullStr("patch_idempotency_key"),
+            attachIdempotencyKey = optNullStr("attach_idempotency_key"),
+            createPayloadFingerprint = optNullStr("create_payload_fingerprint"),
+            patchPayloadFingerprint = optNullStr("patch_payload_fingerprint"),
+            attachPayloadFingerprint = optNullStr("attach_payload_fingerprint")
+        )
+    }
+}
+
 class MiniBiRepository(
     private val context: Context,
     database: MiniBiDatabase = MiniBiDatabase.getInstance(context),
@@ -477,6 +763,7 @@ class MiniBiRepository(
     cookieStorageFile: File = File(context.noBackupFilesDir, "session_cookies.enc"),
     timeAnchorStorageFile: File = File(context.noBackupFilesDir, "attendance_time_anchor.enc"),
     savedCredentialsStorageFile: File = File(context.noBackupFilesDir, "saved_login_accounts.enc"),
+    directEntryDraftsStorageFile: File = File(context.noBackupFilesDir, "direct_entry_drafts.enc"),
     preferencesStorageFile: File? = null,
     cookieCipher: CookieCipher = AndroidKeystoreAesGcmCipher(),
     nowMillis: () -> Long = { System.currentTimeMillis() }
@@ -557,6 +844,11 @@ class MiniBiRepository(
         storageFile = savedCredentialsStorageFile,
         cipher = cookieCipher,
         nowMillis = nowMillis
+    )
+
+    val directEntryDraftStore = EncryptedDirectEntryDraftStore(
+        storageFile = directEntryDraftsStorageFile,
+        cipher = cookieCipher
     )
 
     private val _savedAccounts = MutableStateFlow(savedCredentialsStore.loadAll())
@@ -1001,6 +1293,7 @@ class MiniBiRepository(
         val startEpoch = authSessionEpoch.get()
         var sessionCapabilities: List<String> = emptyList()
         var sessionReviewScopes: List<String> = emptyList()
+        var canManageReviewHolds = baseActor.canManageWorkerReviewHolds
         val resolvedTabs = try {
             val json = directEntryService.fetchDirectEntrySession()
             sessionCapabilities = ActorContractParser.parseDirectEntrySessionCapabilities(
@@ -1008,6 +1301,10 @@ class MiniBiRepository(
                 expectedAppUserId = baseActor.appUserId
             )
             sessionReviewScopes = ActorContractParser.parseDirectEntrySessionEffectiveReportReviewScopes(
+                json = json,
+                expectedAppUserId = baseActor.appUserId
+            )
+            canManageReviewHolds = ActorContractParser.parseDirectEntrySessionCanManageWorkerReviewHolds(
                 json = json,
                 expectedAppUserId = baseActor.appUserId
             )
@@ -1031,7 +1328,8 @@ class MiniBiRepository(
         val updated = baseActor.copy(
             allowedWorkerTabs = resolvedTabs,
             capabilities = mergedCapabilities,
-            effectiveReportReviewScopes = mergedReviewScopes
+            effectiveReportReviewScopes = mergedReviewScopes,
+            canManageWorkerReviewHolds = canManageReviewHolds
         )
         _activeActor.value = updated
         updated
@@ -1046,6 +1344,7 @@ class MiniBiRepository(
         authSessionEpoch.incrementAndGet()
         _activeActor.value = null
         attendanceTimeAnchorManager.clearAnchor()
+        directEntryDraftStore.clearAll()
         cookieJar.clearAll()
         runCatching {
             dao.clearWorkReportsCache()

@@ -605,7 +605,7 @@ internal fun GeneralOverviewSection(snapshot: GeneralOverviewSnapshot) {
                             .weight(1f)
                             .fillMaxHeight(),
                         label = "TUYỂN MỚI TRONG KỲ",
-                        value = "${snapshot.totalProfiles}",
+                        value = "${snapshot.hiredInPeriodCount ?: snapshot.totalProfiles}",
                         unit = "NLĐ",
                         hint = profileHint,
                         accentColor = palette.lightPrimary

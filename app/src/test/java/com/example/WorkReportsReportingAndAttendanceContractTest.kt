@@ -2662,7 +2662,7 @@ class WorkReportsReportingAndAttendanceContractTest {
         assertEquals("bul-pinned-older", parsedList.items[0].bulletinId)
         assertEquals(com.example.data.HrpBulletinCategory.HR_NEWS, parsedList.items[0].category)
         assertEquals("Mới", parsedList.items[0].badgeText)
-        assertEquals("12-11-2026", parsedList.items[0].publishedDateDisplay)
+        assertEquals("12/11/2026", parsedList.items[0].publishedDateDisplay)
 
         // Unknown category falls back safely to GENERAL ("Thông báo chung")
         assertEquals("bul-unpinned-newer", parsedList.items[1].bulletinId)

@@ -824,7 +824,7 @@ object LeaveContract {
         }
 
         if (hasInvalidRow) {
-            blockingErrors.add("Vui lòng chọn đầy đủ ngày nghỉ (YYYY-MM-DD), buổi nghỉ và loại nghỉ hợp lệ.")
+            blockingErrors.add("Vui lòng chọn đầy đủ ngày nghỉ (DD/MM/YYYY), buổi nghỉ và loại nghỉ hợp lệ.")
         }
         if (duplicateDates.isNotEmpty()) {
             blockingErrors.add(
@@ -944,7 +944,7 @@ object LeaveContract {
             if (it in SESSION_CODES) it else "FULL"
         }
         if (!isValidIsoDate(cleanStart) || !isValidIsoDate(cleanEnd)) {
-            return emptyList<LeaveDraftDayInput>() to "Định dạng ngày không hợp lệ (YYYY-MM-DD)."
+            return emptyList<LeaveDraftDayInput>() to "Định dạng ngày không hợp lệ (DD/MM/YYYY)."
         }
         if (cleanEnd < cleanStart) {
             return emptyList<LeaveDraftDayInput>() to "Đến ngày phải lớn hơn hoặc bằng Từ ngày."
