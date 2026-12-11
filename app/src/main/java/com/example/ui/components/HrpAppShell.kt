@@ -32,10 +32,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Close
@@ -110,7 +112,7 @@ fun HrpShellTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -132,7 +134,7 @@ fun HrpShellTopBar(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 HrpTopBarBrandIdentity(
                     subtitle = displayName,
@@ -147,7 +149,7 @@ fun HrpShellTopBar(
                     subtitleTestTag = subtitleTestTag
                 )
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 trailingActions()
             }
@@ -408,143 +410,160 @@ fun <T> HrpShellDrawerSheet(
         }
 
         HorizontalDivider(color = SemanticColors.SurfaceBorder)
-        Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = "DANH MỤC CHỨC NĂNG",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-        )
-
-        items.forEach { item ->
-            val selected = selectedId == item.id
-            NavigationDrawerItem(
-                label = {
-                    Text(
-                        text = item.label,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                selected = selected,
-                onClick = {
-                    HrpHaptics.tick(hapticFeedback)
-                    onSelectItem(item.id)
-                },
-                shape = RoundedCornerShape(12.dp),
-                icon = { Icon(item.selectedIcon, contentDescription = null) },
-                colors = NavigationDrawerItemDefaults.colors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                    .testTag("${drawerItemTestTagPrefix}${item.route}")
-            )
-        }
-
-        HorizontalDivider(
-            color = SemanticColors.SurfaceBorder,
-            modifier = Modifier.padding(vertical = 12.dp)
-        )
-
-        Text(
-            text = "CHỦ ĐỀ MÀU SẮC",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-
-        Row(
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .verticalScroll(rememberScrollState())
+                .testTag("drawer_nav_scroll_container")
         ) {
-            MiniBiThemes.forEach { themePalette ->
-                val selected = themePalette.id == themeId
-                Box(
-                    modifier = Modifier
-                        .size(if (selected) 30.dp else 26.dp)
-                        .clip(CircleShape)
-                        .background(themePalette.lightPrimary)
-                        .then(
-                            if (selected) {
-                                Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                            } else {
-                                Modifier
-                            }
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "DANH MỤC CHỨC NĂNG",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+
+            items.forEach { item ->
+                val selected = selectedId == item.id
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = item.label,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
-                        .clickable { onSelectTheme(themePalette.id) }
-                        .testTag("drawer_theme_${themePalette.id}")
+                    },
+                    selected = selected,
+                    onClick = {
+                        HrpHaptics.tick(hapticFeedback)
+                        onSelectItem(item.id)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    icon = { Icon(item.selectedIcon, contentDescription = null) },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .height(48.dp)
+                        .testTag("${drawerItemTestTagPrefix}${item.route}")
                 )
             }
+
+            HorizontalDivider(
+                color = SemanticColors.SurfaceBorder,
+                modifier = Modifier.padding(vertical = 10.dp)
+            )
+
+            Text(
+                text = "CHỦ ĐỀ MÀU SẮC",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MiniBiThemes.forEach { themePalette ->
+                    val selected = themePalette.id == themeId
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 30.dp else 26.dp)
+                            .clip(CircleShape)
+                            .background(themePalette.lightPrimary)
+                            .then(
+                                if (selected) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable { onSelectTheme(themePalette.id) }
+                            .testTag("drawer_theme_${themePalette.id}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .testTag("drawer_sticky_footer")
+        ) {
+            HorizontalDivider(color = SemanticColors.SurfaceBorder)
 
-        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+            if (onChangePassword != null) {
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = "Đổi mật khẩu",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    selected = false,
+                    onClick = {
+                        HrpHaptics.tick(hapticFeedback)
+                        onChangePassword()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Đổi mật khẩu",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .height(48.dp)
+                        .testTag(changePasswordTestTag)
+                )
+            }
 
-        if (onChangePassword != null) {
             NavigationDrawerItem(
                 label = {
                     Text(
-                        text = "Đổi mật khẩu",
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = "Đăng xuất",
+                        color = SemanticColors.ErrorText,
                         fontWeight = FontWeight.SemiBold
                     )
                 },
                 selected = false,
                 onClick = {
                     HrpHaptics.tick(hapticFeedback)
-                    onChangePassword()
+                    onLogout()
                 },
                 shape = RoundedCornerShape(12.dp),
+                colors = NavigationDrawerItemDefaults.colors(
+                    unselectedContainerColor = SemanticColors.ErrorBg.copy(alpha = 0.45f)
+                ),
                 icon = {
                     Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Đổi mật khẩu",
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = "Đăng xuất",
+                        tint = SemanticColors.ErrorText
                     )
                 },
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag(changePasswordTestTag)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .height(48.dp)
+                    .testTag(logoutTestTag)
             )
         }
-
-        NavigationDrawerItem(
-            label = {
-                Text(
-                    text = "Đăng xuất",
-                    color = SemanticColors.ErrorText,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            selected = false,
-            onClick = {
-                HrpHaptics.tick(hapticFeedback)
-                onLogout()
-            },
-            shape = RoundedCornerShape(12.dp),
-            colors = NavigationDrawerItemDefaults.colors(
-                unselectedContainerColor = SemanticColors.ErrorBg.copy(alpha = 0.45f)
-            ),
-            icon = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                    contentDescription = "Đăng xuất",
-                    tint = SemanticColors.ErrorText
-                )
-            },
-            modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 8.dp)
-                .testTag(logoutTestTag)
-        )
     }
 }
 

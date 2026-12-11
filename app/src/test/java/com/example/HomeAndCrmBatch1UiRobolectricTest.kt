@@ -244,6 +244,9 @@ class HomeAndCrmBatch1UiRobolectricTest {
             ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value && vm.crmAccess.value?.canAccess == true
         }
+        // Cold-start MUST land on Công & Phép (ATTENDANCE) by default
+        assertEquals(MainDestination.ATTENDANCE, vm.currentDestination.value)
+
         composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
@@ -251,12 +254,19 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. Verify 5-Slot Bottom Bar (`[Tổng quan, CRM, NLĐ, Công & Phép, Thêm]`)
-        composeTestRule.onNodeWithTag("bottom_nav_dashboard").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("bottom_nav_crm").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("bottom_nav_workers").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("bottom_nav_attendance").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("bottom_nav_more").assertIsDisplayed()
+        // 1. Verify 5-Slot Bottom Bar (`[Tổng quan, CRM, Công & Phép, NLĐ, Thêm]`) with Công & Phép at Slot #3 (DEAD CENTER!)
+        val dashBounds = composeTestRule.onNodeWithTag("bottom_nav_dashboard").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val crmBounds = composeTestRule.onNodeWithTag("bottom_nav_crm").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val attBounds = composeTestRule.onNodeWithTag("bottom_nav_attendance").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val workersBounds = composeTestRule.onNodeWithTag("bottom_nav_workers").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val moreBounds = composeTestRule.onNodeWithTag("bottom_nav_more").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected bottom bar left-to-right order [DASHBOARD, CRM, ATTENDANCE (Slot #3 center), WORKERS, MORE]",
+            dashBounds.left < crmBounds.left &&
+                crmBounds.left < attBounds.left &&
+                attBounds.left < workersBounds.left &&
+                workersBounds.left < moreBounds.left
+        )
         composeTestRule.onNodeWithTag("bottom_nav_work_reports").assertDoesNotExist()
         composeTestRule.onNodeWithTag("bottom_nav_recruitment").assertDoesNotExist()
         assertEquals("Công & Phép", MainDestination.ATTENDANCE.label)
@@ -667,12 +677,44 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. CRM_AGENT hides `Quản lý` tab, hides `Kho Lead chung`, hides Vendor name, and hides `Gọi` on masked phone!
+        // 1. CRM_AGENT decluttered Hồ sơ: single search + Bộ lọc + (...) + FAB + 3-chip triage; no stacked Stage/Schedule/Tag rows
         composeTestRule.onNodeWithTag("crm_hub_tab_management").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_pool_chip_COMMON_POOL").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_leads_unified_action_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_leads_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_open_filter_sheet_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_more_actions_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_open_new_lead_sheet_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_agent_triage_ALL").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_agent_triage_OVERDUE").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_agent_triage_TODAY").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_schedule_chip_TOMORROW").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_stage_chip_NEW").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_lead_call_$maskedCycleId").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_lead_call_$activeCycleId").assertIsDisplayed()
         assertFalse(vm.beginPendingCrmDial(maskedCycleId, "Ứng viên Ẩn Số", "09****4567", phoneMasked = true))
+
+        // Verify Bộ lọc CRM bottom sheet opens, applies filter with orange badge + summary strip, and clears cleanly
+        composeTestRule.onNodeWithTag("crm_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_filter_bottom_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_schedule_chip_TOMORROW").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_stage_chip_CONTACTING").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("crm_filter_apply_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_active_filter_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_active_filter_strip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_clear_filters_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_active_filter_badge", useUnmergedTree = true).assertDoesNotExist()
+
+        // Verify (...) dropdown contains Khiếu nại ghi công & Bộ lọc đã lưu
+        composeTestRule.onNodeWithTag("crm_more_actions_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_open_disputes_sheet_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_open_presets_sheet_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_leads_refresh_button").performClick()
+        composeTestRule.waitForIdle()
 
         val agentScreenText = collectAllRenderedStrings(composeTestRule.onRoot())
         listOf("Kho chờ", "Tự nhận việc", "Kho Lead chung", "Nguồn Vendor", "Công ty Vendor Bí Mật", "Tầng 1", "(DNC)").forEach { forbidden ->
@@ -788,5 +830,87 @@ class HomeAndCrmBatch1UiRobolectricTest {
         assertFalse("BoD UI must never display 'CCCD'", bodText.contains("CCCD"))
         assertFalse("BoD UI must never leak phone numbers", Regex("\\b0\\d{8,10}\\b").containsMatchIn(bodText))
         assertFalse("BoD UI must never leak 12-digit CCCD", Regex("\\b\\d{12}\\b").containsMatchIn(bodText))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xxhdpi")
+    fun `compact640dpDrawer pinsLogoutAlwaysVisibleAndClickable with6Modules andLoginHidesPartnerPortal`() {
+        val adminId = "11111111-2222-4333-8444-555555555588"
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "$adminId",
+                                "display_name": "Nguyễn Quản Trị",
+                                "capabilities": ["entry_read", "entry_create", "submission_create", "report_view"],
+                                "scopes": [{"kind": "all", "reference": "all", "valid_from": "2026-01-01", "valid_to": null}],
+                                "allowed_worker_tabs": ["managed", "recruited", "all"]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":true,"roles":["CRM_ADMIN"],"can_operate_leads":true,"can_self_claim_queue":true,"can_manage_crm":true,"can_admin_crm":true,"can_view_bod_analytics":true}}"""
+                        )
+                    path == "/api/auth/logout" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    else ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0,"items":[]}}""")
+                }
+            }
+        }
+
+        val (vm, _, _) = setupTestEnv(dispatcher)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(viewModel = vm)
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.crmAccess.value?.canAccess == true
+        }
+        composeTestRule.waitForIdle()
+
+        // Default landing is Công & Phép
+        assertEquals(MainDestination.ATTENDANCE, vm.currentDestination.value)
+
+        // Open drawer on compact 360dp x 640dp viewport with all 6 navigation destinations
+        composeTestRule.onNodeWithTag("open_drawer_menu_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val rootBounds = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot
+        composeTestRule.onNodeWithTag("drawer_nav_scroll_container").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_sticky_footer").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_change_password_button").assertIsDisplayed()
+        val logoutBounds = composeTestRule.onNodeWithTag("drawer_logout_button")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertTrue(
+            "Đăng xuất button bottom (${logoutBounds.bottom}) must stay visible inside compact 640dp viewport (${rootBounds.bottom})",
+            logoutBounds.bottom <= rootBounds.bottom + 1.5f
+        )
+
+        // Click Đăng xuất -> lands on HRP-only LoginScreen with NO Partner portal toggle
+        composeTestRule.onNodeWithTag("drawer_logout_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.currentActor.value == null
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("login_account_type_row").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Vendor / CTV").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Đối tác", substring = true).assertDoesNotExist()
     }
 }

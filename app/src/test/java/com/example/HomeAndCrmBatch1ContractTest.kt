@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendHttpClient
 import com.example.data.CrmContract
@@ -22,7 +23,12 @@ import com.example.data.MiniBiRepository
 import com.example.data.QuickLaunchSlotSource
 import com.example.data.QuickLaunchStoredState
 import com.example.data.isEndpointUnavailable404
+import com.example.ui.BottomBarSlot
+import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
+import com.example.ui.resolveBottomBarSlots
+import com.example.ui.resolveDefaultLandingDestination
+import com.example.ui.resolveMainNavigationDestinations
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -850,5 +856,99 @@ class HomeAndCrmBatch1ContractTest {
             "RecruitmentPostsScreen must display exact counts and NEVER '10+'",
             recFile.readText().contains("\"10+\"")
         )
+    }
+
+    @Test
+    fun `bottomBarSlots alwaysCenterAttendanceAtSlot3 and defaultLandingIsAttendance`() {
+        val fullActor = AppActor(
+            appUserId = "u1",
+            displayName = "Admin",
+            capabilities = listOf("entry_read", "report_view"),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = listOf("all")
+        )
+        val noWorkersActor = AppActor(
+            appUserId = "u2",
+            displayName = "CRM Agent",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = emptyList()
+        )
+        val noDashboardNoWorkersActor = AppActor(
+            appUserId = "u3",
+            displayName = "Staff",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = emptyList()
+        )
+
+        // 1. 6 destinations (Admin/Manager with CRM): Drawer order & 5-slot BottomBar with ATTENDANCE at Slot #3 (index 2)
+        val allowed6 = resolveMainNavigationDestinations(fullActor, canAccessCrm = true, isHomeSummaryAvailable = true)
+        assertEquals(
+            listOf(
+                MainDestination.DASHBOARD,
+                MainDestination.CRM,
+                MainDestination.ATTENDANCE,
+                MainDestination.WORKERS,
+                MainDestination.WORK_REPORTS,
+                MainDestination.RECRUITMENT
+            ),
+            allowed6
+        )
+        val (slots6, overflow6) = resolveBottomBarSlots(allowed6)
+        assertEquals(
+            listOf(
+                BottomBarSlot.Destination(MainDestination.DASHBOARD),
+                BottomBarSlot.Destination(MainDestination.CRM),
+                BottomBarSlot.Destination(MainDestination.ATTENDANCE),
+                BottomBarSlot.Destination(MainDestination.WORKERS),
+                BottomBarSlot.More
+            ),
+            slots6
+        )
+        assertEquals(BottomBarSlot.Destination(MainDestination.ATTENDANCE), slots6[2])
+        assertEquals(listOf(MainDestination.WORK_REPORTS, MainDestination.RECRUITMENT), overflow6)
+
+        // 2. 5 destinations without CRM: ATTENDANCE at Slot #3 (index 2)
+        val allowed5NoCrm = resolveMainNavigationDestinations(fullActor, canAccessCrm = false, isHomeSummaryAvailable = true)
+        val (slots5NoCrm, overflow5NoCrm) = resolveBottomBarSlots(allowed5NoCrm)
+        assertEquals(5, slots5NoCrm.size)
+        assertEquals(BottomBarSlot.Destination(MainDestination.ATTENDANCE), slots5NoCrm[2])
+        assertTrue(overflow5NoCrm.isEmpty())
+
+        // 3. 5 destinations with CRM, without Workers: ATTENDANCE at Slot #3 (index 2)
+        val allowed5Agent = resolveMainNavigationDestinations(noWorkersActor, canAccessCrm = true, isHomeSummaryAvailable = true)
+        val (slots5Agent, overflow5Agent) = resolveBottomBarSlots(allowed5Agent)
+        assertEquals(5, slots5Agent.size)
+        assertEquals(BottomBarSlot.Destination(MainDestination.ATTENDANCE), slots5Agent[2])
+        assertTrue(overflow5Agent.isEmpty())
+
+        // 4. 5 destinations with CRM, without Dashboard: ATTENDANCE still centered at Slot #3 (index 2)
+        val noDashWithWorkers = AppActor(
+            appUserId = "u4",
+            displayName = "Ops",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = listOf("managed")
+        )
+        val allowed5NoDash = resolveMainNavigationDestinations(noDashWithWorkers, canAccessCrm = true, isHomeSummaryAvailable = false)
+        val (slots5NoDash, _) = resolveBottomBarSlots(allowed5NoDash)
+        assertEquals(5, slots5NoDash.size)
+        assertEquals(BottomBarSlot.Destination(MainDestination.ATTENDANCE), slots5NoDash[2])
+
+        // 5. 3 destinations: ATTENDANCE centered at index 1
+        val allowed3 = resolveMainNavigationDestinations(noDashboardNoWorkersActor, canAccessCrm = false, isHomeSummaryAvailable = false)
+        val (slots3, _) = resolveBottomBarSlots(allowed3)
+        assertEquals(3, slots3.size)
+        assertEquals(BottomBarSlot.Destination(MainDestination.ATTENDANCE), slots3[1])
+
+        // 6. Default landing is ALWAYS ATTENDANCE (Công & Phép)
+        assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(fullActor))
+        assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(noWorkersActor))
+        assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(noDashboardNoWorkersActor))
     }
 }

@@ -183,11 +183,16 @@ fun resolveMainNavigationDestinations(
         }
         if (canAccessCrm) {
             add(MainDestination.CRM)
+            add(MainDestination.ATTENDANCE)
+            if (canAccessWorkersDestination(actor)) {
+                add(MainDestination.WORKERS)
+            }
+        } else {
+            if (canAccessWorkersDestination(actor)) {
+                add(MainDestination.WORKERS)
+            }
+            add(MainDestination.ATTENDANCE)
         }
-        if (canAccessWorkersDestination(actor)) {
-            add(MainDestination.WORKERS)
-        }
-        add(MainDestination.ATTENDANCE)
         add(MainDestination.WORK_REPORTS)
         add(MainDestination.RECRUITMENT)
     }
@@ -196,13 +201,25 @@ fun resolveMainNavigationDestinations(
 fun resolveBottomBarSlots(
     allowedDestinations: List<MainDestination>
 ): Pair<List<BottomBarSlot>, List<MainDestination>> {
-    return if (allowedDestinations.size <= 5) {
-        allowedDestinations.map { BottomBarSlot.Destination(it) } to emptyList()
-    } else {
-        val primaryFour = allowedDestinations.take(4).map { BottomBarSlot.Destination(it) }
-        val overflow = allowedDestinations.drop(4)
-        (primaryFour + BottomBarSlot.More) to overflow
+    // Keep Công & Phép (ATTENDANCE) dead-center (Slot #3 / index 2 on 5-slot bars, or centered on 3-4 slot bars).
+    if (allowedDestinations.size <= 5) {
+        val ordered = if (MainDestination.ATTENDANCE in allowedDestinations && allowedDestinations.size >= 3) {
+            val others = allowedDestinations.filterNot { it == MainDestination.ATTENDANCE }
+            val centerIndex = if (allowedDestinations.size == 3) 1 else 2
+            others.take(centerIndex) + MainDestination.ATTENDANCE + others.drop(centerIndex)
+        } else {
+            allowedDestinations
+        }
+        return ordered.map { BottomBarSlot.Destination(it) } to emptyList()
     }
+    val primaryFour = if (MainDestination.ATTENDANCE in allowedDestinations) {
+        val others = allowedDestinations.filterNot { it == MainDestination.ATTENDANCE }
+        others.take(2) + MainDestination.ATTENDANCE + others.drop(2).take(1)
+    } else {
+        allowedDestinations.take(4)
+    }
+    val overflow = allowedDestinations.filterNot { it in primaryFour }
+    return (primaryFour.map { BottomBarSlot.Destination(it) } + BottomBarSlot.More) to overflow
 }
 
 fun resolveDefaultLandingDestination(actor: AppActor?): MainDestination {

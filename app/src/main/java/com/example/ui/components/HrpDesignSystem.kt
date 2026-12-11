@@ -394,11 +394,11 @@ fun HrpTopBarBrandIdentity(
         modifier = modifier
     ) {
         val logoModifier = Modifier
-            .size(40.dp)
+            .size(34.dp)
             .let { base -> if (onLogoClick != null) base.clickable(onClick = onLogoClick) else base }
             .testTag(logoTestTag)
         Surface(
-            shape = RoundedCornerShape(11.dp),
+            shape = RoundedCornerShape(10.dp),
             color = SemanticColors.SurfaceLight,
             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = logoModifier
@@ -409,23 +409,27 @@ fun HrpTopBarBrandIdentity(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(4.dp)
+                    .padding(3.dp)
             )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(6.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = "HRPartner",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        letterSpacing = (-0.3).sp
+                    ),
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -436,12 +440,12 @@ fun HrpTopBarBrandIdentity(
                 ) {
                     Text(
                         text = brandBadgeLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
             }

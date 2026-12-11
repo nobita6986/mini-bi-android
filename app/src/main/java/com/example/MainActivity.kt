@@ -112,7 +112,6 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
 import com.example.ui.screens.HrpChangePasswordDialog
-import com.example.ui.screens.LoginAccountType
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.PublicJobsPortalContent
@@ -312,12 +311,12 @@ fun MiniBiAppRoot(
             onRemoveSavedAccountForType = { id, type ->
                 viewModel.removeSavedAccount(id, type.storageAccountType)
             },
-            onLoginSubmit = { identifier, password, rememberAccount, accountType ->
+            onLoginSubmit = { identifier, password, rememberAccount, _ ->
                 viewModel.login(
                     identifier = identifier,
                     password = password,
                     rememberAccount = rememberAccount,
-                    loginMode = if (accountType == LoginAccountType.PARTNER) "partner" else null
+                    loginMode = null
                 )
             }
         )
@@ -555,7 +554,7 @@ fun MiniBiAppRoot(
                                     transferNotifDialogOpen = true
                                 }
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                         }
 
                         HrpTopBarBadgedActionButton(
@@ -571,7 +570,7 @@ fun MiniBiAppRoot(
                             }
                         )
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
 
                         HrpTopBarBadgedActionButton(
                             icon = Icons.Default.AccessAlarm,
