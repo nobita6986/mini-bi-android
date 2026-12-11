@@ -111,14 +111,21 @@ fun DashboardScreen(
     val hrpProfileDetail by viewModel.hrpProfileDetail.collectAsStateWithLifecycle()
     val hrpProfileLoading by viewModel.hrpProfileLoading.collectAsStateWithLifecycle()
     val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
+    val generalOverview by viewModel.generalOverview.collectAsStateWithLifecycle()
+    val generalOverviewLoading by viewModel.generalOverviewLoading.collectAsStateWithLifecycle()
+    val generalOverviewError by viewModel.generalOverviewError.collectAsStateWithLifecycle()
 
-    LaunchedEffect(actor.appUserId, homeSummaryUnavailable) {
+    LaunchedEffect(actor.appUserId, homeSummaryUnavailable, serverUrl) {
         if (!homeSummaryUnavailable && homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null) {
             viewModel.loadHomeSummary(fresh = false, actorOverride = actor)
         }
     }
 
-    if (homeSummaryUnavailable) {
+    val fallbackToDirectReporting = homeSummaryUnavailable ||
+        (homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null &&
+            (generalOverview != null || generalOverviewLoading || generalOverviewError != null))
+
+    if (fallbackToDirectReporting) {
         DeepReportingDashboardContent(
             actor = actor,
             viewModel = viewModel,

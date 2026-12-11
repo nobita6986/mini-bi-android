@@ -3,11 +3,10 @@ package com.example.data
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 data class CrmAccess(
@@ -628,19 +627,43 @@ object CrmContract {
         return "$yyyy-$mm-$dd"
     }
 
-    fun buildCallbackPresetIso(presetKey: String, nowInstant: Instant = Instant.now()): String {
-        val hcmZone = ZoneId.of("Asia/Ho_Chi_Minh")
-        val nowVn = ZonedDateTime.ofInstant(nowInstant, hcmZone)
-        val target = when (presetKey) {
-            "PLUS_2H" -> nowVn.plusHours(2)
+    fun buildCallbackPresetIso(presetKey: String, nowMs: Long = System.currentTimeMillis()): String {
+        val hcmZone = TimeZone.getTimeZone("GMT+07:00")
+        val cal = GregorianCalendar(hcmZone).apply { timeInMillis = nowMs }
+        when (presetKey) {
+            "PLUS_2H" -> cal.add(Calendar.HOUR_OF_DAY, 2)
             "TODAY_15H" -> {
-                val today15 = nowVn.withHour(15).withMinute(0).withSecond(0).withNano(0)
-                if (nowVn.isAfter(today15)) today15.plusDays(1) else today15
+                val today15 = GregorianCalendar(hcmZone).apply {
+                    timeInMillis = nowMs
+                    set(Calendar.HOUR_OF_DAY, 15)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                if (cal.timeInMillis > today15.timeInMillis) {
+                    today15.add(Calendar.DAY_OF_MONTH, 1)
+                }
+                cal.timeInMillis = today15.timeInMillis
             }
-            "TOMORROW_9H" -> nowVn.plusDays(1).withHour(9).withMinute(0).withSecond(0).withNano(0)
-            else -> nowVn.plusHours(2)
+            "TOMORROW_9H" -> {
+                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 9)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+            }
+            else -> cal.add(Calendar.HOUR_OF_DAY, 2)
         }
-        return target.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02dT%02d:%02d:%02d+07:00",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+            cal.get(Calendar.SECOND)
+        )
     }
 
     fun formatPriorityProtectionBadgeVi(
@@ -649,7 +672,7 @@ object CrmContract {
         nowMs: Long = System.currentTimeMillis()
     ): Pair<String, Boolean>? {
         val dueIso = priorityReclaimDueAt?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val dueMs = runCatching { Instant.parse(dueIso).toEpochMilli() }.getOrNull() ?: return null
+        val dueMs = HomeContract.parseIsoInstantMillisOrNull(dueIso) ?: return null
         val originLabel = when (assignmentOrigin) {
             "PRIORITY_OFFBOARDING_RECRUITER" -> "Bảo hộ NLĐ nghỉ"
             "PRIORITY_WEB_PROJECT_PM" -> "Bảo hộ đơn Web"

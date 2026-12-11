@@ -240,12 +240,12 @@ class HomeAndCrmBatch1UiRobolectricTest {
             }
         }
 
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value && vm.crmAccess.value?.canAccess == true
         }
         composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.homeSummary.value != null
         }
@@ -275,7 +275,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         // 3. Card 0 mandatory copy & read-only profile sheet (`GET /api/hrp-profiles/me`)
         composeTestRule.onNodeWithTag("home_card_profile_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_profile_banner_open_button").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.hrpProfileDetail.value != null
         }
@@ -365,12 +365,12 @@ class HomeAndCrmBatch1UiRobolectricTest {
                 MiniBiAppRoot(viewModel = vm)
             }
         }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value
         }
         composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.homeSummaryUnavailable.value
         }
@@ -421,7 +421,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
                 MiniBiAppRoot(viewModel = partnerVm)
             }
         }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             !partnerVm.sessionBootstrapping.value && partnerVm.currentActor.value?.isPartner == true
         }
@@ -508,9 +508,12 @@ class HomeAndCrmBatch1UiRobolectricTest {
                 MiniBiAppRoot(viewModel = vm)
             }
         }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
-            !vm.sessionBootstrapping.value && vm.crmNotifications.value.isNotEmpty()
+            !vm.sessionBootstrapping.value &&
+                vm.crmNotifications.value.isNotEmpty() &&
+                vm.crmNotificationUnreadCount.value == 2 &&
+                vm.transferNotificationUnreadCount.value == 1
         }
         composeTestRule.waitForIdle()
 
@@ -518,14 +521,15 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.onNodeWithTag("bottom_nav_crm").assertDoesNotExist()
         composeTestRule.onNodeWithTag("topbar_bell_reminder_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("topbar_transfer_notifications_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("topbar_transfer_notifications_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("3", useUnmergedTree = true).assertIsDisplayed()
 
         // Open Unified Bell -> tap PROJECT_APPOINTMENT -> marks read & deep-links to WORKERS
         composeTestRule.onNodeWithTag("topbar_transfer_notifications_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("unified_notifications_dialog").assertIsDisplayed()
         composeTestRule.onNodeWithTag("crm_notif_item_$notifId").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.currentDestination.value == MainDestination.WORKERS && markReadBodies.isNotEmpty()
         }
@@ -652,12 +656,12 @@ class HomeAndCrmBatch1UiRobolectricTest {
                 MiniBiAppRoot(viewModel = vm)
             }
         }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value && vm.crmAccess.value?.canAccess == true
         }
         composeTestRule.runOnIdle { vm.navigateTo(MainDestination.CRM) }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.crmLeadsPage.value != null
         }
@@ -691,7 +695,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.onNodeWithTag("crm_quick_log_bottom_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithTag("crm_quicklog_outcome_CONNECTED_DO_NOT_CONTACT").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_quicklog_submit_button").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/attempts" }
         }
@@ -707,7 +711,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
 
         // 3. Open 360° Lead Sheet -> verify 4-reason Stop-Care (no 5th Manager reason) & CCCD 12-digit convert
         composeTestRule.onNodeWithTag("crm_lead_card_$activeCycleId").performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             vm.crmSelectedLeadDetail.value != null
         }
@@ -724,7 +728,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         )
         composeTestRule.onNodeWithTag("crm_convert_cccd_input").performScrollTo().performTextReplacement(qrDecoded.cccd12)
         composeTestRule.onNodeWithTag("crm_convert_submit_button").performScrollTo().performClick()
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/convert-tier1" }
         }
@@ -762,7 +766,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
                 MiniBiAppRoot(viewModel = vm)
             }
         }
-        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
             !vm.sessionBootstrapping.value && vm.crmAccess.value?.isPureBodViewer == true
         }

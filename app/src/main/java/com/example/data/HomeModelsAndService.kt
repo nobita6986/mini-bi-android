@@ -3,8 +3,10 @@ package com.example.data
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.NumberFormat
-import java.time.Instant
+import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
@@ -1226,9 +1228,42 @@ object HomeContract {
         return root.toString()
     }
 
+    private val ISO_INSTANT_REGEX = Regex(
+        "^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun parseIsoInstantMillisOrNull(iso: String?): Long? {
+        val m = ISO_INSTANT_REGEX.matchEntire(iso?.trim().orEmpty()) ?: return null
+        return runCatching {
+            val year = m.groupValues[1].toInt()
+            val month = m.groupValues[2].toInt() - 1
+            val day = m.groupValues[3].toInt()
+            val hour = m.groupValues[4].toInt()
+            val min = m.groupValues[5].toInt()
+            val sec = m.groupValues[6].toInt()
+            val frac = m.groupValues[7].padEnd(3, '0').take(3).toIntOrNull() ?: 0
+            val tzRaw = m.groupValues[8].uppercase(Locale.ROOT)
+            val offsetMs = if (tzRaw == "Z") {
+                0
+            } else {
+                val sign = if (tzRaw.startsWith("-")) -1 else 1
+                val digits = tzRaw.drop(1).replace(":", "")
+                val oh = digits.take(2).toInt()
+                val om = digits.drop(2).take(2).toInt()
+                sign * ((oh * 60 + om) * 60_000)
+            }
+            val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+                isLenient = false
+                set(year, month, day, hour, min, sec)
+                set(Calendar.MILLISECOND, frac)
+            }
+            cal.timeInMillis - offsetMs
+        }.getOrNull()
+    }
+
     fun parseIsoInstantMillisOrNow(iso: String?, fallbackNowMs: Long = System.currentTimeMillis()): Long {
-        if (iso.isNullOrBlank()) return fallbackNowMs
-        return runCatching { Instant.parse(iso.trim()).toEpochMilli() }.getOrDefault(fallbackNowMs)
+        return parseIsoInstantMillisOrNull(iso) ?: fallbackNowMs
     }
 
     /**

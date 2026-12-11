@@ -711,7 +711,11 @@ class DashboardOverviewOptimizationAndContractTest {
 
         assertEquals(
             listOf("/api/reporting/overview"),
-            recorded.filterNot { it.startsWith("/api/auth/") || it.startsWith("/api/direct-entry/session") }
+            recorded.filterNot {
+                it.startsWith("/api/auth/") ||
+                    it.startsWith("/api/direct-entry/session") ||
+                    it.startsWith("/api/home/summary")
+            }
         )
         assertEquals("overview_api", vm.dashboardDebugTelemetry.value?.dataSource)
         assertEquals(1, vm.dashboardDebugTelemetry.value?.httpRequestCount)
@@ -728,7 +732,11 @@ class DashboardOverviewOptimizationAndContractTest {
         assertNull(vm.generalOverview.value)
         assertEquals(
             listOf("/api/reporting/overview"),
-            recorded.filterNot { it.startsWith("/api/auth/") || it.startsWith("/api/direct-entry/session") }
+            recorded.filterNot {
+                it.startsWith("/api/auth/") ||
+                    it.startsWith("/api/direct-entry/session") ||
+                    it.startsWith("/api/home/summary")
+            }
         )
         assertFalse(recorded.any { it.contains("/api/direct-entry/workers") })
         assertFalse(recorded.any { it.contains("/api/reporting/workforce-deep") })

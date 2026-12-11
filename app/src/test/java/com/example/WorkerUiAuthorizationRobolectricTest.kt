@@ -6472,9 +6472,10 @@ class WorkerUiAuthorizationRobolectricTest {
         Thread.sleep(150)
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
+        val nullActorSnapshot = synchronized(recordedPaths) { recordedPaths.toList() }
         assertTrue(
-            "When currentActor == null, privileged-edit / retry / upload / detail / loadMore must make 0 network requests, but saw: $recordedPaths",
-            recordedPaths.isEmpty()
+            "When currentActor == null, privileged-edit / retry / upload / detail / loadMore must make 0 network requests, but saw: $nullActorSnapshot",
+            nullActorSnapshot.isEmpty()
         )
 
         // Part 2: Actor logged in WITHOUT document_upload capability -> retryDirectEditDocument and document-only submitDirectEdit make 0 network requests
@@ -6503,7 +6504,7 @@ class WorkerUiAuthorizationRobolectricTest {
         Thread.sleep(150)
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
-        val uploadOrEditRequests = recordedPaths.filter {
+        val uploadOrEditRequests = synchronized(recordedPaths) { recordedPaths.toList() }.filter {
             it.contains("/documents") || it.contains("/privileged-edit") || it.contains("/entries/")
         }
         assertTrue(
