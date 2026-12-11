@@ -115,15 +115,17 @@ fun DashboardScreen(
     val generalOverviewLoading by viewModel.generalOverviewLoading.collectAsStateWithLifecycle()
     val generalOverviewError by viewModel.generalOverviewError.collectAsStateWithLifecycle()
 
-    LaunchedEffect(actor.appUserId, homeSummaryUnavailable, serverUrl) {
-        if (!homeSummaryUnavailable && homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null) {
+    val hasPreloadedDirectReporting = homeSummary == null &&
+        homeSummaryErrorCode == null &&
+        (generalOverview != null || generalOverviewLoading || generalOverviewError != null)
+
+    LaunchedEffect(actor.appUserId) {
+        if (!homeSummaryUnavailable && !hasPreloadedDirectReporting && homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null) {
             viewModel.loadHomeSummary(fresh = false, actorOverride = actor)
         }
     }
 
-    val fallbackToDirectReporting = homeSummaryUnavailable ||
-        (homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null &&
-            (generalOverview != null || generalOverviewLoading || generalOverviewError != null))
+    val fallbackToDirectReporting = homeSummaryUnavailable || hasPreloadedDirectReporting
 
     if (fallbackToDirectReporting) {
         DeepReportingDashboardContent(
