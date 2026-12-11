@@ -28,28 +28,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.filled.AccessAlarm
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.ContactPhone
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.ContactPhone
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +91,7 @@ import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.HrpBulletinManager
 import com.example.data.PublicJobsPortalService
 import com.example.data.TaskReminderManager
+import com.example.ui.BottomBarSlot
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
@@ -95,8 +102,12 @@ import com.example.ui.components.HrpShellDrawerSheet
 import com.example.ui.components.HrpShellNavItem
 import com.example.ui.components.HrpShellTopBar
 import com.example.ui.components.hrpCardSurface
+import com.example.ui.components.hrpMutedTile
+import com.example.ui.resolveBottomBarSlots
 import com.example.ui.resolveMainNavigationDestinations
 import com.example.ui.screens.AttendanceScreen
+import com.example.ui.screens.CrmHubScreen
+import com.example.ui.screens.CrmQuickLogBottomSheet
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
@@ -107,9 +118,12 @@ import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
+import com.example.ui.screens.UnifiedNotificationsDialog
 import com.example.ui.screens.WorkReportsScreen
-import com.example.ui.screens.WorkerTransferNotificationsDialog
 import com.example.ui.screens.WorkersAndDirectEntryScreen
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import com.example.ui.theme.LocalMiniBiPalette
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.SemanticColors
@@ -181,6 +195,7 @@ internal fun resolveBrandBadgeLabel(serverUrl: String = BuildConfig.DEFAULT_SERV
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiniBiAppRoot(
     viewModel: MiniBiViewModel,
@@ -344,14 +359,33 @@ fun MiniBiAppRoot(
     var bulletinDialogInitialId by remember { mutableStateOf<String?>(null) }
     var transferNotifDialogOpen by remember { mutableStateOf(false) }
     var changePasswordDialogOpen by remember { mutableStateOf(false) }
+    var moreOverflowSheetOpen by remember { mutableStateOf(false) }
     val transferNotifications by viewModel.transferNotifications.collectAsStateWithLifecycle()
     val transferNotificationUnreadCount by viewModel.transferNotificationUnreadCount.collectAsStateWithLifecycle()
+    val workerIdentitySupported by viewModel.workerIdentitySupported.collectAsStateWithLifecycle()
+    val crmAccess by viewModel.crmAccess.collectAsStateWithLifecycle()
+    val crmUnavailable by viewModel.crmUnavailable.collectAsStateWithLifecycle()
+    val crmNotificationsSupported by viewModel.crmNotificationsSupported.collectAsStateWithLifecycle()
+    val crmNotifications by viewModel.crmNotifications.collectAsStateWithLifecycle()
+    val crmNotificationUnreadCount by viewModel.crmNotificationUnreadCount.collectAsStateWithLifecycle()
+    val homeSummaryUnavailable by viewModel.homeSummaryUnavailable.collectAsStateWithLifecycle()
+    val homeSummary by viewModel.homeSummary.collectAsStateWithLifecycle()
+    val activeCrmQuickLogTarget by viewModel.activeCrmQuickLogTarget.collectAsStateWithLifecycle()
+    val crmMutationBusy by viewModel.crmMutationBusy.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, authenticatedActor.appUserId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    viewModel.markPendingCrmDialLeftForeground()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.consumePendingCrmDialOnResume()
+                    viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
+                    viewModel.loadCrmNotifications(actorOverride = authenticatedActor)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -384,15 +418,24 @@ fun MiniBiAppRoot(
     val canCreateEntry = authenticatedActor.hasCapability("entry_create") &&
         authenticatedActor.hasCapability("submission_create")
 
-    val shellNavItems = resolveMainNavigationDestinations(authenticatedActor).map { dest ->
-        val (selectedIcon, unselectedIcon) = when (dest) {
-            MainDestination.DASHBOARD -> Icons.Default.Analytics to Icons.Outlined.Analytics
-            MainDestination.WORK_REPORTS -> Icons.AutoMirrored.Filled.Assignment to Icons.AutoMirrored.Outlined.Assignment
-            MainDestination.ATTENDANCE -> Icons.Default.CameraAlt to Icons.Outlined.CameraAlt
-            MainDestination.WORKERS -> Icons.Default.Groups to Icons.Outlined.Groups
-            MainDestination.RECRUITMENT -> Icons.Default.Campaign to Icons.Outlined.Campaign
-            MainDestination.NEW_ENTRY -> Icons.Default.PersonAdd to Icons.Outlined.PersonAdd
-        }
+    fun iconsForDestination(dest: MainDestination): Pair<ImageVector, ImageVector> = when (dest) {
+        MainDestination.DASHBOARD -> Icons.Default.Analytics to Icons.Outlined.Analytics
+        MainDestination.CRM -> Icons.Default.ContactPhone to Icons.Outlined.ContactPhone
+        MainDestination.WORK_REPORTS -> Icons.AutoMirrored.Filled.Assignment to Icons.AutoMirrored.Outlined.Assignment
+        MainDestination.ATTENDANCE -> Icons.Default.CameraAlt to Icons.Outlined.CameraAlt
+        MainDestination.WORKERS -> Icons.Default.Groups to Icons.Outlined.Groups
+        MainDestination.RECRUITMENT -> Icons.Default.Campaign to Icons.Outlined.Campaign
+        MainDestination.NEW_ENTRY -> Icons.Default.PersonAdd to Icons.Outlined.PersonAdd
+    }
+
+    val allowedDestinations = resolveMainNavigationDestinations(
+        actor = authenticatedActor,
+        canAccessCrm = crmAccess?.canAccess == true,
+        isHomeSummaryAvailable = !homeSummaryUnavailable
+    )
+
+    val shellNavItems = allowedDestinations.map { dest ->
+        val (selectedIcon, unselectedIcon) = iconsForDestination(dest)
         HrpShellNavItem(
             id = dest,
             route = dest.route,
@@ -401,6 +444,43 @@ fun MiniBiAppRoot(
             unselectedIcon = unselectedIcon
         )
     }
+
+    val (bottomSlots, overflowDestinations) = resolveBottomBarSlots(allowedDestinations)
+    val bottomBarItems: List<HrpShellNavItem<BottomBarSlot>> = bottomSlots.map { slot ->
+        when (slot) {
+            is BottomBarSlot.Destination -> {
+                val (selectedIcon, unselectedIcon) = iconsForDestination(slot.destination)
+                HrpShellNavItem<BottomBarSlot>(
+                    id = slot,
+                    route = slot.route,
+                    label = slot.label,
+                    selectedIcon = selectedIcon,
+                    unselectedIcon = unselectedIcon
+                )
+            }
+            BottomBarSlot.More -> HrpShellNavItem<BottomBarSlot>(
+                id = BottomBarSlot.More,
+                route = BottomBarSlot.More.route,
+                label = BottomBarSlot.More.label,
+                selectedIcon = Icons.Default.MoreHoriz,
+                unselectedIcon = Icons.Default.MoreHoriz
+            )
+        }
+    }
+    val selectedBottomSlot: BottomBarSlot = if (currentDestination in overflowDestinations) {
+        BottomBarSlot.More
+    } else {
+        BottomBarSlot.Destination(currentDestination)
+    }
+
+    val isPureBodViewer = crmAccess?.isPureBodViewer == true
+    val effectiveCrmUnreadCount = if (isPureBodViewer) 0 else crmNotificationUnreadCount
+    val unifiedBellBadgeCount = transferNotificationUnreadCount + effectiveCrmUnreadCount
+    val showUnifiedNotificationBell = workerIdentitySupported ||
+        (!crmUnavailable && crmNotificationsSupported && !isPureBodViewer) ||
+        unifiedBellBadgeCount > 0 ||
+        transferNotifications.isNotEmpty() ||
+        (!isPureBodViewer && crmNotifications.isNotEmpty())
 
     val drawerStatusBadgeText = if (authenticatedActor.scopes.isNotEmpty()) {
         val localizedScopes = authenticatedActor.scopes
@@ -461,16 +541,17 @@ fun MiniBiAppRoot(
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     hapticFeedback = hapticFeedback,
                     trailingActions = {
-                        if (transferNotificationUnreadCount > 0 || transferNotifications.isNotEmpty()) {
+                        if (showUnifiedNotificationBell) {
                             HrpTopBarBadgedActionButton(
-                                icon = Icons.Default.SwapHoriz,
-                                contentDescription = "Thông báo chuyển dự án",
-                                badgeCount = transferNotificationUnreadCount,
+                                icon = Icons.Default.Notifications,
+                                contentDescription = "Thông báo hệ thống",
+                                badgeCount = unifiedBellBadgeCount,
                                 buttonTestTag = "topbar_transfer_notifications_button",
                                 badgeTestTag = "topbar_transfer_notifications_badge",
                                 onClick = {
                                     HrpHaptics.tick(hapticFeedback)
                                     viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
+                                    viewModel.loadCrmNotifications(actorOverride = authenticatedActor)
                                     transferNotifDialogOpen = true
                                 }
                             )
@@ -479,7 +560,7 @@ fun MiniBiAppRoot(
 
                         HrpTopBarBadgedActionButton(
                             icon = Icons.Outlined.Newspaper,
-                            contentDescription = "Thông báo",
+                            contentDescription = "Bản tin",
                             badgeCount = unreadBulletinCount,
                             buttonTestTag = "topbar_bulletin_button",
                             badgeTestTag = "topbar_bulletin_badge",
@@ -493,7 +574,7 @@ fun MiniBiAppRoot(
                         Spacer(modifier = Modifier.width(6.dp))
 
                         HrpTopBarBadgedActionButton(
-                            icon = Icons.Default.Notifications,
+                            icon = Icons.Default.AccessAlarm,
                             contentDescription = "Nhắc việc",
                             badgeCount = enabledReminderCount,
                             buttonTestTag = "topbar_bell_reminder_button",
@@ -508,11 +589,18 @@ fun MiniBiAppRoot(
             },
             bottomBar = {
                 HrpShellBottomBar(
-                    items = shellNavItems,
-                    selectedId = currentDestination,
-                    onSelect = { dest ->
-                        if (dest != currentDestination) {
-                            viewModel.navigateTo(dest)
+                    items = bottomBarItems,
+                    selectedId = selectedBottomSlot,
+                    onSelect = { slot ->
+                        when (slot) {
+                            is BottomBarSlot.Destination -> {
+                                if (slot.destination != currentDestination) {
+                                    viewModel.navigateTo(slot.destination)
+                                }
+                            }
+                            BottomBarSlot.More -> {
+                                moreOverflowSheetOpen = true
+                            }
                         }
                     },
                     hapticFeedback = hapticFeedback
@@ -543,7 +631,18 @@ fun MiniBiAppRoot(
                                 actor = authenticatedActor,
                                 viewModel = viewModel,
                                 onQuickCheckInClick = { viewModel.navigateTo(MainDestination.ATTENDANCE) },
-                                onQuickDailyReportClick = { viewModel.navigateTo(MainDestination.WORK_REPORTS) }
+                                onQuickDailyReportClick = { viewModel.navigateTo(MainDestination.WORK_REPORTS) },
+                                onOpenBulletins = {
+                                    bulletinDialogInitialId = null
+                                    bulletinDialogOpen = true
+                                }
+                            )
+                        }
+
+                        MainDestination.CRM -> {
+                            CrmHubScreen(
+                                actor = authenticatedActor,
+                                viewModel = viewModel
                             )
                         }
 
@@ -641,15 +740,98 @@ fun MiniBiAppRoot(
         }
 
         if (transferNotifDialogOpen) {
-            WorkerTransferNotificationsDialog(
-                items = transferNotifications,
-                unreadCount = transferNotificationUnreadCount,
+            UnifiedNotificationsDialog(
+                transferItems = transferNotifications,
+                transferUnreadCount = transferNotificationUnreadCount,
+                crmItems = crmNotifications,
+                crmUnreadCount = crmNotificationUnreadCount,
+                isPureBodViewer = isPureBodViewer,
                 onDismiss = { transferNotifDialogOpen = false },
-                onMarkAllRead = { viewModel.markAllTransferNotificationsRead() },
-                onClickItem = { notif ->
+                onMarkAllRead = { viewModel.markAllUnifiedNotificationsRead() },
+                onClickTransferItem = { notif ->
                     transferNotifDialogOpen = false
                     viewModel.openTransferNotificationDeepLink(notif)
+                },
+                onClickCrmItem = { notif ->
+                    transferNotifDialogOpen = false
+                    viewModel.openCrmNotificationDeepLink(notif)
                 }
+            )
+        }
+
+        if (moreOverflowSheetOpen && overflowDestinations.isNotEmpty()) {
+            val overflowSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { moreOverflowSheetOpen = false },
+                sheetState = overflowSheetState,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("bottom_nav_more_overflow_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Phân hệ khác",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    overflowDestinations.forEach { dest ->
+                        val (selectedIcon, _) = iconsForDestination(dest)
+                        val isSelected = currentDestination == dest
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .hrpMutedTile(
+                                    cornerRadius = 12.dp,
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        SemanticColors.SurfaceSubtle
+                                    }
+                                )
+                                .clickable {
+                                    moreOverflowSheetOpen = false
+                                    if (dest != currentDestination) {
+                                        viewModel.navigateTo(dest)
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("overflow_nav_${dest.route}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = selectedIcon,
+                                contentDescription = dest.label,
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = dest.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+
+        activeCrmQuickLogTarget?.let { target ->
+            CrmQuickLogBottomSheet(
+                target = target,
+                canManageCrm = crmAccess?.canManageCrm == true || homeSummary?.capabilities?.canManageCrm == true,
+                busy = crmMutationBusy,
+                onSubmit = { input ->
+                    viewModel.submitCrmContactAttempt(target.careCycleId, input)
+                },
+                onDismiss = { viewModel.dismissCrmQuickLog() }
             )
         }
     }

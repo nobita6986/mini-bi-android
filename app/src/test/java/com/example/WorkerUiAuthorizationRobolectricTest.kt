@@ -6758,13 +6758,14 @@ class WorkerUiAuthorizationRobolectricTest {
             allowedWorkerTabs = emptyList()
         )
 
-        // 1-3. Main menu no longer contains NEW_ENTRY; RECRUITMENT replaces it, and empty-capability actors hide DASHBOARD
+        // 1-3. Main menu priority order (`[DASHBOARD, CRM?, WORKERS?, ATTENDANCE, WORK_REPORTS, RECRUITMENT]`),
+        // never contains NEW_ENTRY, and legacy 404 hosts (`isHomeSummaryAvailable = false`) hide DASHBOARD for empty-capability actors
         assertEquals(
             listOf(
                 com.example.ui.MainDestination.DASHBOARD,
-                com.example.ui.MainDestination.WORK_REPORTS,
-                com.example.ui.MainDestination.ATTENDANCE,
                 com.example.ui.MainDestination.WORKERS,
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(fullActor)
@@ -6772,20 +6773,29 @@ class WorkerUiAuthorizationRobolectricTest {
         assertEquals(
             listOf(
                 com.example.ui.MainDestination.DASHBOARD,
-                com.example.ui.MainDestination.WORK_REPORTS,
-                com.example.ui.MainDestination.ATTENDANCE,
                 com.example.ui.MainDestination.WORKERS,
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(noNewEntryActor)
         )
         assertEquals(
             listOf(
-                com.example.ui.MainDestination.WORK_REPORTS,
+                com.example.ui.MainDestination.DASHBOARD,
                 com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(noWorkerTabsActor)
+        )
+        assertEquals(
+            listOf(
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
+                com.example.ui.MainDestination.RECRUITMENT
+            ),
+            com.example.ui.resolveMainNavigationDestinations(noWorkerTabsActor, isHomeSummaryAvailable = false)
         )
         assertFalse(com.example.ui.resolveMainNavigationDestinations(fullActor).contains(com.example.ui.MainDestination.NEW_ENTRY))
 
@@ -10006,7 +10016,13 @@ class WorkerUiAuthorizationRobolectricTest {
             selfRecruiterSuggestion = null,
             allowedWorkerTabs = listOf("uploader")
         )
-        assertFalse(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.DASHBOARD))
+        assertTrue(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.DASHBOARD))
+        assertFalse(
+            com.example.ui.resolveMainNavigationDestinations(
+                uploaderCreator,
+                isHomeSummaryAvailable = false
+            ).contains(com.example.ui.MainDestination.DASHBOARD)
+        )
         assertTrue(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.WORKERS))
 
         composeTestRule.setContent {

@@ -30,6 +30,27 @@ import com.example.data.CccdReviewQueueItem
 import com.example.data.CccdReviewQueuePage
 import com.example.data.CccdReviewStatusFilter
 import com.example.data.CccdReviewSummary
+import com.example.data.CrmAccess
+import com.example.data.CrmCareCycleDetail
+import com.example.data.CrmCatalogs
+import com.example.data.CrmContract
+import com.example.data.CrmConvertByCccdInput
+import com.example.data.CrmCreateLeadInput
+import com.example.data.CrmDisputeLookupItem
+import com.example.data.CrmDisputesPage
+import com.example.data.CrmFilterPreset
+import com.example.data.CrmLeadsFilterState
+import com.example.data.CrmLeadsPage
+import com.example.data.CrmNotificationItem
+import com.example.data.CrmPhoneCheckResult
+import com.example.data.CrmRecordAttemptInput
+import com.example.data.CrmUpsertAppointmentInput
+import com.example.data.HomeContract
+import com.example.data.HomeSummaryPayload
+import com.example.data.HrpProfilePayload
+import com.example.data.PendingCrmDialSession
+import com.example.data.QuickLaunchStoredState
+import com.example.data.isEndpointUnavailable404
 import com.example.data.DashboardDatePreset
 import com.example.data.DirectEditFileState
 import com.example.data.DirectEditFileStatus
@@ -130,32 +151,57 @@ import kotlin.math.roundToInt
 
 enum class MainDestination(val route: String, val label: String) {
     DASHBOARD("dashboard", "Tổng quan"),
+    CRM("crm", "CRM"),
+    WORKERS("workers", "NLĐ"),
+    ATTENDANCE("attendance", "Công & Phép"),
     WORK_REPORTS("work_reports", "Báo cáo"),
-    ATTENDANCE("attendance", "Chấm công"),
-    WORKERS("workers", "Nhân sự"),
     RECRUITMENT("recruitment", "Tuyển dụng"),
     NEW_ENTRY("new_entry", "Cấp mới")
 }
 
+sealed class BottomBarSlot(val route: String, val label: String) {
+    data class Destination(val destination: MainDestination) : BottomBarSlot(destination.route, destination.label)
+    data object More : BottomBarSlot("more", "Thêm")
+}
+
 fun canAccessWorkersDestination(actor: AppActor?): Boolean {
-    if (actor == null) return false
+    if (actor == null || actor.isPartner) return false
     return resolveVisibleWorkerTabs(actor).isNotEmpty() ||
         "uploader" in actor.safeAllowedWorkerTabs ||
         actor.canAccessNewEntryScreen()
 }
 
-fun resolveMainNavigationDestinations(actor: AppActor?): List<MainDestination> {
-    if (actor == null) return emptyList()
+fun resolveMainNavigationDestinations(
+    actor: AppActor?,
+    canAccessCrm: Boolean = false,
+    isHomeSummaryAvailable: Boolean = true
+): List<MainDestination> {
+    if (actor == null || actor.isPartner) return emptyList()
     return buildList {
-        if (actor.canAccessDashboard()) {
+        if (isHomeSummaryAvailable || actor.canAccessDashboard()) {
             add(MainDestination.DASHBOARD)
         }
-        add(MainDestination.WORK_REPORTS)
-        add(MainDestination.ATTENDANCE)
+        if (canAccessCrm) {
+            add(MainDestination.CRM)
+        }
         if (canAccessWorkersDestination(actor)) {
             add(MainDestination.WORKERS)
         }
+        add(MainDestination.ATTENDANCE)
+        add(MainDestination.WORK_REPORTS)
         add(MainDestination.RECRUITMENT)
+    }
+}
+
+fun resolveBottomBarSlots(
+    allowedDestinations: List<MainDestination>
+): Pair<List<BottomBarSlot>, List<MainDestination>> {
+    return if (allowedDestinations.size <= 5) {
+        allowedDestinations.map { BottomBarSlot.Destination(it) } to emptyList()
+    } else {
+        val primaryFour = allowedDestinations.take(4).map { BottomBarSlot.Destination(it) }
+        val overflow = allowedDestinations.drop(4)
+        (primaryFour + BottomBarSlot.More) to overflow
     }
 }
 
@@ -438,6 +484,126 @@ class MiniBiViewModel internal constructor(
     private var workerProfileDetailJob: Job? = null
     private var workerProfileDetailToken: Long = 0L
     private var draftsLoadedForUserKey: String? = null
+
+    // Universal BI Home (PR #98) & Card 0 States
+    private val _homeSummary = MutableStateFlow<HomeSummaryPayload?>(null)
+    val homeSummary: StateFlow<HomeSummaryPayload?> = _homeSummary.asStateFlow()
+
+    private val _homeSummaryLoading = MutableStateFlow(false)
+    val homeSummaryLoading: StateFlow<Boolean> = _homeSummaryLoading.asStateFlow()
+
+    private val _homeSummaryErrorCode = MutableStateFlow<String?>(null)
+    val homeSummaryErrorCode: StateFlow<String?> = _homeSummaryErrorCode.asStateFlow()
+
+    private val _homeSummaryErrorMessage = MutableStateFlow<String?>(null)
+    val homeSummaryErrorMessage: StateFlow<String?> = _homeSummaryErrorMessage.asStateFlow()
+
+    private val _homeOverviewMode = MutableStateFlow("home") // "home" | "reporting"
+    val homeOverviewMode: StateFlow<String> = _homeOverviewMode.asStateFlow()
+
+    private val _homeSummaryUnavailable = MutableStateFlow(false)
+    val homeSummaryUnavailable: StateFlow<Boolean> = _homeSummaryUnavailable.asStateFlow()
+
+    @Volatile
+    internal var homeSummaryUnavailableForHost: String? = null
+
+    private val _quickLaunchState = MutableStateFlow(QuickLaunchStoredState())
+    val quickLaunchState: StateFlow<QuickLaunchStoredState> = _quickLaunchState.asStateFlow()
+
+    private val _hrpProfileSheetOpen = MutableStateFlow(false)
+    val hrpProfileSheetOpen: StateFlow<Boolean> = _hrpProfileSheetOpen.asStateFlow()
+
+    private val _hrpProfileDetail = MutableStateFlow<HrpProfilePayload?>(null)
+    val hrpProfileDetail: StateFlow<HrpProfilePayload?> = _hrpProfileDetail.asStateFlow()
+
+    private val _hrpProfileLoading = MutableStateFlow(false)
+    val hrpProfileLoading: StateFlow<Boolean> = _hrpProfileLoading.asStateFlow()
+
+    private var homeSummaryJob: Job? = null
+    private var homeSummaryToken: Long = 0L
+    private var hrpProfileJob: Job? = null
+
+    // Native CRM V1 (Batch 1) States
+    private val _crmAccess = MutableStateFlow<CrmAccess?>(null)
+    val crmAccess: StateFlow<CrmAccess?> = _crmAccess.asStateFlow()
+
+    private val _crmUnavailable = MutableStateFlow(false)
+    val crmUnavailable: StateFlow<Boolean> = _crmUnavailable.asStateFlow()
+
+    @Volatile
+    internal var crmUnavailableForHost: String? = null
+
+    @Volatile
+    internal var crmNotificationsUnavailableForHost: String? = null
+
+    private val _crmNotificationsSupported = MutableStateFlow(true)
+    val crmNotificationsSupported: StateFlow<Boolean> = _crmNotificationsSupported.asStateFlow()
+
+    private val _crmNotifications = MutableStateFlow<List<CrmNotificationItem>>(emptyList())
+    val crmNotifications: StateFlow<List<CrmNotificationItem>> = _crmNotifications.asStateFlow()
+
+    private val _crmNotificationUnreadCount = MutableStateFlow(0)
+    val crmNotificationUnreadCount: StateFlow<Int> = _crmNotificationUnreadCount.asStateFlow()
+
+    private val _crmActiveHubTab = MutableStateFlow("leads") // "leads" | "inbox" | "management"
+    val crmActiveHubTab: StateFlow<String> = _crmActiveHubTab.asStateFlow()
+
+    private val _crmCatalogs = MutableStateFlow(CrmCatalogs())
+    val crmCatalogs: StateFlow<CrmCatalogs> = _crmCatalogs.asStateFlow()
+
+    private val _crmLeadsFilter = MutableStateFlow(CrmLeadsFilterState())
+    val crmLeadsFilter: StateFlow<CrmLeadsFilterState> = _crmLeadsFilter.asStateFlow()
+
+    private val _crmLeadsPage = MutableStateFlow<CrmLeadsPage?>(null)
+    val crmLeadsPage: StateFlow<CrmLeadsPage?> = _crmLeadsPage.asStateFlow()
+
+    private val _crmLeadsLoading = MutableStateFlow(false)
+    val crmLeadsLoading: StateFlow<Boolean> = _crmLeadsLoading.asStateFlow()
+
+    private val _crmLeadsError = MutableStateFlow<String?>(null)
+    val crmLeadsError: StateFlow<String?> = _crmLeadsError.asStateFlow()
+
+    private val _crmSavedPresets = MutableStateFlow<List<CrmFilterPreset>>(emptyList())
+    val crmSavedPresets: StateFlow<List<CrmFilterPreset>> = _crmSavedPresets.asStateFlow()
+
+    private val _crmSelectedLeadDetail = MutableStateFlow<CrmCareCycleDetail?>(null)
+    val crmSelectedLeadDetail: StateFlow<CrmCareCycleDetail?> = _crmSelectedLeadDetail.asStateFlow()
+
+    private val _crmLeadDetailLoading = MutableStateFlow(false)
+    val crmLeadDetailLoading: StateFlow<Boolean> = _crmLeadDetailLoading.asStateFlow()
+
+    private val _crmMutationBusy = MutableStateFlow(false)
+    val crmMutationBusy: StateFlow<Boolean> = _crmMutationBusy.asStateFlow()
+
+    private val _crmPhoneCheckResult = MutableStateFlow<CrmPhoneCheckResult?>(null)
+    val crmPhoneCheckResult: StateFlow<CrmPhoneCheckResult?> = _crmPhoneCheckResult.asStateFlow()
+
+    private val _crmPhoneCheckLoading = MutableStateFlow(false)
+    val crmPhoneCheckLoading: StateFlow<Boolean> = _crmPhoneCheckLoading.asStateFlow()
+
+    private val _crmDisputeLookupResults = MutableStateFlow<List<CrmDisputeLookupItem>>(emptyList())
+    val crmDisputeLookupResults: StateFlow<List<CrmDisputeLookupItem>> = _crmDisputeLookupResults.asStateFlow()
+
+    private val _crmDisputesPage = MutableStateFlow<CrmDisputesPage?>(null)
+    val crmDisputesPage: StateFlow<CrmDisputesPage?> = _crmDisputesPage.asStateFlow()
+
+    private val _crmDisputesLoading = MutableStateFlow(false)
+    val crmDisputesLoading: StateFlow<Boolean> = _crmDisputesLoading.asStateFlow()
+
+    private var pendingCrmDialSession: PendingCrmDialSession? = null
+    private val _activeCrmQuickLogTarget = MutableStateFlow<PendingCrmDialSession?>(null)
+    val activeCrmQuickLogTarget: StateFlow<PendingCrmDialSession?> = _activeCrmQuickLogTarget.asStateFlow()
+
+    internal var monotonicClockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    private var crmAccessJob: Job? = null
+    private var crmNotificationsJob: Job? = null
+    private var crmNotificationsToken: Long = 0L
+    private var crmLeadsJob: Job? = null
+    private var crmLeadsToken: Long = 0L
+    private var crmLeadDetailJob: Job? = null
+    private var crmPhoneCheckJob: Job? = null
+    private val stickyCrmIdempotencyKeys = HashMap<String, Pair<String, String>>()
 
     val newWorkerDraftRows = mutableStateListOf<NewWorkerEntryDraft>()
 
@@ -1525,6 +1691,7 @@ class MiniBiViewModel internal constructor(
         openDirectEditExpectedEntryId = null
         openDirectEditJob?.cancel()
         openDirectEditJob = null
+        cancelHomeAndCrmJobs()
         viewModelScope.cancel()
         repository.closeForTest()
     }
@@ -1539,7 +1706,10 @@ class MiniBiViewModel internal constructor(
                 ensureAttendanceInitialLoaded(actor = actor, forceTimeAnchor = forceTimeAnchor)
             }
             MainDestination.DASHBOARD -> {
-                refreshDashboardData(actor)
+                loadHomeSummary(fresh = false, actorOverride = actor)
+            }
+            MainDestination.CRM -> {
+                ensureCrmHubLoaded(actor = actor)
             }
             MainDestination.WORK_REPORTS -> {
                 refreshWorkReportsData(actor)
@@ -1592,7 +1762,12 @@ class MiniBiViewModel internal constructor(
                         ?: baseActor.copy(allowedWorkerTabs = emptyList())
                     bindActorGeneration(resolvedActor)
                     if (!isSessionValid(expectedGen, resolvedActor.appUserId)) return@launch
-                    val allowed = resolveMainNavigationDestinations(resolvedActor)
+                    val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                    val allowed = resolveMainNavigationDestinations(
+                        actor = resolvedActor,
+                        canAccessCrm = _crmAccess.value?.canAccess == true,
+                        isHomeSummaryAvailable = homeSummaryUnavailableForHost != currentHost
+                    )
                     val targetDestination = if (
                         hasExplicitDestinationOverride &&
                         (_currentDestination.value in allowed ||
@@ -1621,6 +1796,8 @@ class MiniBiViewModel internal constructor(
                         )
                     }
                     loadTransferNotifications(actorOverride = resolvedActor)
+                    loadCrmAccess(actorOverride = resolvedActor)
+                    loadCrmNotifications(actorOverride = resolvedActor)
                 } else {
                     if (currentActor.value == null) {
                         resetPartnerPortalState()
@@ -1653,7 +1830,11 @@ class MiniBiViewModel internal constructor(
             return
         }
         if (actor != null && destination != MainDestination.NEW_ENTRY) {
-            val allowed = resolveMainNavigationDestinations(actor)
+            val allowed = resolveMainNavigationDestinations(
+                actor = actor,
+                canAccessCrm = _crmAccess.value?.canAccess == true,
+                isHomeSummaryAvailable = !_homeSummaryUnavailable.value
+            )
             if (destination !in allowed) {
                 return
             }
@@ -1667,9 +1848,16 @@ class MiniBiViewModel internal constructor(
         if (actor == null) return
         when (destination) {
             MainDestination.DASHBOARD -> {
-                if (_generalOverview.value == null && !_generalOverviewLoading.value && _generalOverviewError.value == null) {
-                    refreshDashboardData(actor)
+                if (_homeSummaryUnavailable.value) {
+                    if (_generalOverview.value == null && !_generalOverviewLoading.value && _generalOverviewError.value == null) {
+                        refreshDashboardData(actor)
+                    }
+                } else if (_homeSummary.value == null && !_homeSummaryLoading.value) {
+                    loadHomeSummary(fresh = false, actorOverride = actor)
                 }
+            }
+            MainDestination.CRM -> {
+                ensureCrmHubLoaded(actor = actor)
             }
             MainDestination.WORK_REPORTS -> {
                 refreshWorkReportsData(actor)
@@ -1723,6 +1911,7 @@ class MiniBiViewModel internal constructor(
                 .onSuccess {
                     workerIdentityUnavailableForHost = null
                     _workerIdentitySupported.value = true
+                    resetHomeAndCrmState(resetHostFlags = true)
                     clearDashboardInMemoryCaches()
                     resetPartnerPortalState()
                     _generalOverview.value = null
@@ -1832,6 +2021,7 @@ class MiniBiViewModel internal constructor(
                         resetRecruitmentPostsState()
                         resetBulletinsState()
                         resetPartnerPortalState()
+                        resetHomeAndCrmState(resetHostFlags = false)
                     }
                     val postResetGen = sessionGeneration
                     if (actor.isPartner) {
@@ -1851,7 +2041,12 @@ class MiniBiViewModel internal constructor(
                         ?: actor.copy(allowedWorkerTabs = emptyList())
                     bindActorGeneration(resolvedActor)
                     if (!isSessionValid(postResetGen, resolvedActor.appUserId)) return@onSuccess
-                    val allowed = resolveMainNavigationDestinations(resolvedActor)
+                    val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                    val allowed = resolveMainNavigationDestinations(
+                        actor = resolvedActor,
+                        canAccessCrm = _crmAccess.value?.canAccess == true,
+                        isHomeSummaryAvailable = homeSummaryUnavailableForHost != currentHost
+                    )
                     val targetDestination = if (
                         hasExplicitDestinationOverride &&
                         (_currentDestination.value in allowed ||
@@ -1881,6 +2076,8 @@ class MiniBiViewModel internal constructor(
                         )
                     }
                     loadTransferNotifications(actorOverride = resolvedActor)
+                    loadCrmAccess(actorOverride = resolvedActor)
+                    loadCrmNotifications(actorOverride = resolvedActor)
                 }.onFailure { err ->
                     err.rethrowIfCancelled()
                     if (sessionGeneration == loginGen) {
@@ -2112,6 +2309,7 @@ class MiniBiViewModel internal constructor(
         _transferNotifications.value = emptyList()
         _transferNotificationUnreadCount.value = 0
         _transferNotificationsLoading.value = false
+        resetHomeAndCrmState(resetHostFlags = true)
         draftsLoadedForUserKey = null
         _workerRows.value = emptyList()
         _ownSubmissions.value = emptyList()
@@ -10722,6 +10920,1201 @@ class MiniBiViewModel internal constructor(
 
     suspend fun ensureBulletinAttachmentFile(attachment: HrpBulletinAttachment): File =
         repository.hrpBulletinService.ensureAttachmentLocalFile(getApplication(), attachment)
+
+    // =========================================================================
+    // Universal BI Home (PR #98), Card 0 Profile & Native CRM V1 (Batch 1)
+    // =========================================================================
+
+    private fun cancelHomeAndCrmJobs() {
+        ++homeSummaryToken
+        homeSummaryJob?.cancel()
+        homeSummaryJob = null
+        hrpProfileJob?.cancel()
+        hrpProfileJob = null
+        crmAccessJob?.cancel()
+        crmAccessJob = null
+        ++crmNotificationsToken
+        crmNotificationsJob?.cancel()
+        crmNotificationsJob = null
+        ++crmLeadsToken
+        crmLeadsJob?.cancel()
+        crmLeadsJob = null
+        crmLeadDetailJob?.cancel()
+        crmLeadDetailJob = null
+        crmPhoneCheckJob?.cancel()
+        crmPhoneCheckJob = null
+    }
+
+    private fun resetHomeAndCrmState(resetHostFlags: Boolean) {
+        cancelHomeAndCrmJobs()
+        if (resetHostFlags) {
+            homeSummaryUnavailableForHost = null
+            _homeSummaryUnavailable.value = false
+            crmUnavailableForHost = null
+            _crmUnavailable.value = false
+            crmNotificationsUnavailableForHost = null
+            _crmNotificationsSupported.value = true
+        }
+        _homeSummary.value = null
+        _homeSummaryLoading.value = false
+        _homeSummaryErrorCode.value = null
+        _homeSummaryErrorMessage.value = null
+        _homeOverviewMode.value = "home"
+        _quickLaunchState.value = QuickLaunchStoredState()
+        _hrpProfileSheetOpen.value = false
+        _hrpProfileDetail.value = null
+        _hrpProfileLoading.value = false
+        _crmAccess.value = null
+        _crmNotifications.value = emptyList()
+        _crmNotificationUnreadCount.value = 0
+        _crmActiveHubTab.value = "leads"
+        _crmCatalogs.value = CrmCatalogs()
+        _crmLeadsFilter.value = CrmLeadsFilterState()
+        _crmLeadsPage.value = null
+        _crmLeadsLoading.value = false
+        _crmLeadsError.value = null
+        _crmSavedPresets.value = emptyList()
+        _crmSelectedLeadDetail.value = null
+        _crmLeadDetailLoading.value = false
+        _crmMutationBusy.value = false
+        _crmPhoneCheckResult.value = null
+        _crmPhoneCheckLoading.value = false
+        _crmDisputeLookupResults.value = emptyList()
+        _crmDisputesPage.value = null
+        _crmDisputesLoading.value = false
+        pendingCrmDialSession = null
+        _activeCrmQuickLogTarget.value = null
+        stickyCrmIdempotencyKeys.clear()
+    }
+
+    internal fun resolveStickyCrmIdempotencyKey(
+        intentSlot: String,
+        payloadFingerprint: String,
+        prefix: String = "crm"
+    ): String {
+        val existing = stickyCrmIdempotencyKeys[intentSlot]
+        if (existing != null && existing.first == payloadFingerprint) {
+            return existing.second
+        }
+        val minted = CrmContract.newIdempotencyKey(prefix)
+        stickyCrmIdempotencyKeys[intentSlot] = payloadFingerprint to minted
+        return minted
+    }
+
+    private fun clearStickyCrmIdempotencyKey(intentSlot: String) {
+        stickyCrmIdempotencyKeys.remove(intentSlot)
+    }
+
+    fun loadHomeSummary(
+        fresh: Boolean = false,
+        actorOverride: AppActor? = null
+    ) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++homeSummaryToken
+        homeSummaryJob?.cancel()
+        homeSummaryJob = viewModelScope.launch {
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (fresh && homeSummaryUnavailableForHost == currentHost) {
+                homeSummaryUnavailableForHost = null
+                _homeSummaryUnavailable.value = false
+            }
+            if (homeSummaryUnavailableForHost == currentHost) {
+                if (actor.canAccessDashboard()) {
+                    refreshDashboardData(actor, forceRefresh = fresh)
+                }
+                return@launch
+            }
+            _homeSummaryLoading.value = true
+            _homeSummaryErrorCode.value = null
+            _homeSummaryErrorMessage.value = null
+            try {
+                val storedQl = repository.loadQuickLaunchState(expectedActorId)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _quickLaunchState.value = storedQl
+                }
+                val summary = repository.homeAndProfileService.fetchHomeSummary(
+                    fresh = fresh,
+                    clearSessionOn401 = false
+                )
+                if (homeSummaryToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (summary == null) {
+                    // Legacy test catch-all stub `{"ok":true,"data":{}}` / `[]` -> fall back silently to Deep Reporting
+                    homeSummaryUnavailableForHost = currentHost
+                    _homeSummaryUnavailable.value = true
+                    _homeSummary.value = null
+                    if (actor.canAccessDashboard()) {
+                        refreshDashboardData(actor, forceRefresh = fresh)
+                    }
+                } else {
+                    homeSummaryUnavailableForHost = null
+                    _homeSummaryUnavailable.value = false
+                    _homeSummary.value = summary
+                    if (!summary.capabilities.hasRecruitmentReportingScope && _homeOverviewMode.value == "reporting") {
+                        _homeOverviewMode.value = "home"
+                    }
+                    if (summary.actor.displayName.isNotBlank() &&
+                        !ActorContractParser.looksLikeLoginHandle(summary.actor.displayName, actor.displayIdentifier)
+                    ) {
+                        repository.updateResolvedActorDisplayName(expectedActorId, summary.actor.displayName)
+                    }
+                }
+            } catch (e: BackendApiException) {
+                if (homeSummaryToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.isEndpointUnavailable404()) {
+                    homeSummaryUnavailableForHost = currentHost
+                    _homeSummaryUnavailable.value = true
+                    _homeSummary.value = null
+                    _homeSummaryErrorCode.value = null
+                    _homeSummaryErrorMessage.value = null
+                    if (actor.canAccessDashboard()) {
+                        refreshDashboardData(actor, forceRefresh = fresh)
+                    }
+                } else {
+                    _homeSummaryErrorCode.value = e.backendCode ?: "HOME_UNAVAILABLE"
+                    _homeSummaryErrorMessage.value = e.message
+                    if (fresh) {
+                        showBanner(e.message, isError = true)
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (homeSummaryToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _homeSummaryErrorCode.value = "HOME_UNAVAILABLE"
+                    _homeSummaryErrorMessage.value = "Dữ liệu tổng hợp tạm thời gián đoạn. Vui lòng thử lại sau ít giây."
+                }
+            } finally {
+                if (homeSummaryToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _homeSummaryLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun setHomeOverviewMode(mode: String) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val normalized = if (mode == "reporting") "reporting" else "home"
+        if (normalized == "reporting") {
+            val canViewReporting = _homeSummary.value?.capabilities?.hasRecruitmentReportingScope == true
+            if (!canViewReporting) return
+            _homeOverviewMode.value = "reporting"
+            if (_generalOverview.value == null && !_generalOverviewLoading.value) {
+                refreshDashboardData(actor)
+            }
+        } else {
+            _homeOverviewMode.value = "home"
+        }
+    }
+
+    fun selectAttendanceSubTab(tab: AttendanceAreaTab) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        navigateTo(MainDestination.ATTENDANCE)
+        _activeAttendanceTab.value = tab
+        ensureAttendanceInitialLoaded(actor = actor, forceTimeAnchor = false)
+    }
+
+    fun recordQuickLaunchShortcutVisit(entryId: String, nowMs: Long = System.currentTimeMillis()) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val current = _quickLaunchState.value
+        val updatedUsage = HomeContract.recordQuickLaunchVisit(current.usageMap, entryId, nowMs)
+        if (updatedUsage == current.usageMap) return
+        val nextState = current.copy(usageMap = updatedUsage)
+        _quickLaunchState.value = nextState
+        val userId = actor.appUserId
+        viewModelScope.launch {
+            repository.saveQuickLaunchState(userId, nextState)
+        }
+    }
+
+    fun toggleQuickLaunchShortcutPin(entryId: String) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val caps = _homeSummary.value?.capabilities ?: return
+        val isCrmAvailable = !_crmUnavailable.value && (_crmAccess.value?.canAccess != false)
+        val allowedIds = HomeContract.filterZeroLeakEntries(caps, isCrmAvailable).map { it.entryId }.toSet()
+        val current = _quickLaunchState.value
+        val nextPins = HomeContract.toggleQuickLaunchPin(current.pinnedIds, entryId, allowedIds)
+        val nextState = current.copy(pinnedIds = nextPins)
+        _quickLaunchState.value = nextState
+        val userId = actor.appUserId
+        viewModelScope.launch {
+            repository.saveQuickLaunchState(userId, nextState)
+        }
+    }
+
+    fun openMyHrpProfileSheet() {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        _hrpProfileSheetOpen.value = true
+        _hrpProfileLoading.value = true
+        hrpProfileJob?.cancel()
+        hrpProfileJob = viewModelScope.launch {
+            try {
+                val detail = repository.homeAndProfileService.fetchMyHrpProfile(clearSessionOn401 = false)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _hrpProfileDetail.value = detail
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                // Graceful fallback to summary.profile_banner inside the read-only sheet
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _hrpProfileLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun closeMyHrpProfileSheet() {
+        hrpProfileJob?.cancel()
+        hrpProfileJob = null
+        _hrpProfileLoading.value = false
+        _hrpProfileSheetOpen.value = false
+    }
+
+    fun markHomeBulletinReadAndRefresh(bulletinId: String) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        markBulletinRead(bulletinId = bulletinId, actorOverride = actor)
+        loadHomeSummary(fresh = true, actorOverride = actor)
+    }
+
+    fun markAllHomeBulletinsReadAndRefresh() {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        markAllBulletinsRead(actorOverride = actor)
+        loadHomeSummary(fresh = true, actorOverride = actor)
+    }
+
+    // -------------------------------------------------------------------------
+    // CRM Access, Unified Bell & CRM Hub (`Hồ sơ` Tab + 360° Sheet)
+    // -------------------------------------------------------------------------
+
+    fun loadCrmAccess(actorOverride: AppActor? = null, force: Boolean = false) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        crmAccessJob?.cancel()
+        crmAccessJob = viewModelScope.launch {
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (force && crmUnavailableForHost == currentHost) {
+                crmUnavailableForHost = null
+                _crmUnavailable.value = false
+            }
+            if (crmUnavailableForHost == currentHost) {
+                _crmAccess.value = null
+                return@launch
+            }
+            try {
+                val access = repository.crmService.fetchAccess(clearSessionOn401 = false)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                crmUnavailableForHost = null
+                _crmUnavailable.value = false
+                _crmAccess.value = access
+                if (access.isPureBodViewer) {
+                    _crmActiveHubTab.value = "management"
+                    _crmNotifications.value = emptyList()
+                    _crmNotificationUnreadCount.value = 0
+                }
+            } catch (e: BackendApiException) {
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.isEndpointUnavailable404()) {
+                    crmUnavailableForHost = currentHost
+                    _crmUnavailable.value = true
+                    _crmAccess.value = null
+                } else if (e.statusCode == 403) {
+                    _crmAccess.value = CrmAccess(canAccess = false)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    /**
+     * Verified contract §1.6: Poll `GET /api/crm/notifications` for ALL `!actor.isPartner` internal actors
+     * (including non-CRM Project Managers whose `crmAccess.canAccess == false`!), skipping ONLY when
+     * `crmUnavailableForHost == currentHost` or `crmNotificationsUnavailableForHost == currentHost`.
+     */
+    fun loadCrmNotifications(actorOverride: AppActor? = null, force: Boolean = false) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++crmNotificationsToken
+        crmNotificationsJob?.cancel()
+        crmNotificationsJob = viewModelScope.launch {
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            if (force) {
+                if (crmNotificationsUnavailableForHost == currentHost) {
+                    crmNotificationsUnavailableForHost = null
+                    _crmNotificationsSupported.value = true
+                }
+            }
+            if (crmUnavailableForHost == currentHost || crmNotificationsUnavailableForHost == currentHost) {
+                _crmNotifications.value = emptyList()
+                _crmNotificationUnreadCount.value = 0
+                return@launch
+            }
+            val isPureBod = _crmAccess.value?.isPureBodViewer == true
+            if (isPureBod) {
+                _crmNotifications.value = emptyList()
+                _crmNotificationUnreadCount.value = 0
+                return@launch
+            }
+            try {
+                val page = repository.crmService.fetchNotifications(
+                    limit = 25,
+                    stripPiiForBod = _crmAccess.value?.isPureBodViewer == true,
+                    clearSessionOn401 = false
+                )
+                if (crmNotificationsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmNotificationsSupported.value = true
+                    _crmNotifications.value = page.items
+                    _crmNotificationUnreadCount.value = page.unreadCount
+                }
+            } catch (e: BackendApiException) {
+                if (crmNotificationsToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.isEndpointUnavailable404() || e.statusCode == 403) {
+                    crmNotificationsUnavailableForHost = currentHost
+                    _crmNotificationsSupported.value = false
+                    _crmNotifications.value = emptyList()
+                    _crmNotificationUnreadCount.value = 0
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    fun markCrmNotificationRead(notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                val serverUnread = repository.crmService.markNotificationsRead(
+                    notificationIds = listOf(cleanId),
+                    markAll = false
+                )
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val nowIso = DirectEntryContract.todayIsoInHcm()
+                _crmNotifications.value = _crmNotifications.value.map { item ->
+                    if (item.notificationId == cleanId) item.copy(isRead = true, readAt = item.readAt ?: nowIso) else item
+                }
+                _crmNotificationUnreadCount.value = serverUnread.coerceAtLeast(0)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    fun markAllCrmNotificationsRead() {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                repository.crmService.markNotificationsRead(markAll = true)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val nowIso = DirectEntryContract.todayIsoInHcm()
+                _crmNotifications.value = _crmNotifications.value.map {
+                    it.copy(isRead = true, readAt = it.readAt ?: nowIso)
+                }
+                _crmNotificationUnreadCount.value = 0
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner(
+                    (e as? BackendApiException)?.message ?: "Không thể đánh dấu đã đọc thông báo CRM.",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun markAllUnifiedNotificationsRead() {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        if (_transferNotificationUnreadCount.value > 0) {
+            markAllTransferNotificationsRead()
+        }
+        if (_crmNotificationUnreadCount.value > 0) {
+            markAllCrmNotificationsRead()
+        }
+    }
+
+    fun openCrmNotificationDeepLink(item: CrmNotificationItem) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        if (!item.isRead) {
+            markCrmNotificationRead(item.notificationId)
+        }
+        val access = _crmAccess.value
+        if (access?.isPureBodViewer == true) {
+            openCrmHub(tab = "management", careCycleId = null)
+            return
+        }
+        val routeToWorkers = item.deepLinkPath.startsWith("/direct-entry/workers") ||
+            (access?.canAccess != true && item.kind == "PROJECT_APPOINTMENT")
+        if (routeToWorkers && canAccessWorkersDestination(actor)) {
+            navigateTo(MainDestination.WORKERS)
+            if ("managed" in actor.safeAllowedWorkerTabs) {
+                selectWorkerTab(
+                    tabKey = "managed",
+                    search = "",
+                    projectId = item.projectId,
+                    recruiterId = null,
+                    employmentStatus = null,
+                    providerType = null,
+                    intakeConfirmationStatus = null,
+                    actorOverride = actor
+                )
+            }
+            return
+        }
+        if (item.deepLinkPath.startsWith("/crm/management") && access?.canManageCrm == true) {
+            openCrmHub(tab = "management", careCycleId = null)
+            return
+        }
+        if (access?.canOperateLeads == true) {
+            openCrmHub(tab = "leads", careCycleId = item.careCycleId)
+        }
+    }
+
+    fun openCrmHub(tab: String = "leads", careCycleId: String? = null) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value
+        if (access?.canAccess != true) return
+        val resolvedTab = when {
+            access.isPureBodViewer -> "management"
+            tab == "management" && (access.canManageCrm || access.canViewBodAnalytics) -> "management"
+            tab == "inbox" && (access.canOperateLeads || access.canManageCrm) -> "inbox"
+            else -> "leads"
+        }
+        _crmActiveHubTab.value = resolvedTab
+        navigateTo(MainDestination.CRM)
+        if (!access.isPureBodViewer && resolvedTab == "leads" && !careCycleId.isNullOrBlank()) {
+            openCrmLeadDetail(careCycleId)
+        }
+    }
+
+    fun selectCrmHubTab(tab: String) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (access.isPureBodViewer) {
+            _crmActiveHubTab.value = "management"
+            return
+        }
+        if (tab == "management" && !access.canManageCrm && !access.canViewBodAnalytics) return
+        _crmActiveHubTab.value = tab
+        if (tab == "leads" && access.canOperateLeads && _crmLeadsPage.value == null && !_crmLeadsLoading.value) {
+            loadCrmLeads()
+        }
+    }
+
+    private fun ensureCrmHubLoaded(actor: AppActor) {
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canAccess) return
+        loadCrmCatalogsIfNeeded(actor)
+        if (access.isPureBodViewer) {
+            _crmActiveHubTab.value = "management"
+            return // ZERO calls to /leads*, /today, /policy, /disputes* for pure BoD!
+        }
+        if (access.canOperateLeads) {
+            if (_crmLeadsPage.value == null && !_crmLeadsLoading.value) {
+                loadCrmLeads(actorOverride = actor)
+            }
+            loadCrmSavedPresets(actorOverride = actor)
+        }
+    }
+
+    fun loadCrmCatalogsIfNeeded(actorOverride: AppActor? = null, force: Boolean = false) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canAccess) return
+        if (!force && (_crmCatalogs.value.projects.isNotEmpty() || _crmCatalogs.value.tags.isNotEmpty())) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            runCatching { repository.crmService.fetchCatalogs(clearSessionOn401 = false) }
+                .onSuccess { cats ->
+                    if (isSessionValid(expectedGen, expectedActorId)) {
+                        _crmCatalogs.value = cats
+                    }
+                }
+                .onFailure { it.rethrowIfCancelled() }
+        }
+    }
+
+    fun updateCrmLeadsFilter(transform: (CrmLeadsFilterState) -> CrmLeadsFilterState) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val next = transform(_crmLeadsFilter.value)
+        val enforced = if (access.canManageCrm) next else next.copy(poolView = "MINE")
+        _crmLeadsFilter.value = enforced
+        loadCrmLeads(actorOverride = actor)
+    }
+
+    fun loadCrmLeads(actorOverride: AppActor? = null) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++crmLeadsToken
+        val filterSnapshot = if (access.canManageCrm) {
+            _crmLeadsFilter.value
+        } else {
+            _crmLeadsFilter.value.copy(poolView = "MINE")
+        }
+        crmLeadsJob?.cancel()
+        crmLeadsJob = viewModelScope.launch {
+            _crmLeadsLoading.value = true
+            _crmLeadsError.value = null
+            try {
+                val page = repository.crmService.fetchLeads(
+                    filter = filterSnapshot,
+                    canManageCrm = access.canManageCrm
+                )
+                if (crmLeadsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadsPage.value = page
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (crmLeadsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadsError.value = (e as? BackendApiException)?.message
+                        ?: "Không thể tải danh sách hồ sơ CRM."
+                }
+            } finally {
+                if (crmLeadsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadCrmSavedPresets(actorOverride: AppActor? = null) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            runCatching { repository.crmService.fetchSavedPresets() }
+                .onSuccess { presets ->
+                    if (isSessionValid(expectedGen, expectedActorId)) {
+                        _crmSavedPresets.value = presets
+                    }
+                }
+                .onFailure { it.rethrowIfCancelled() }
+        }
+    }
+
+    fun saveCurrentCrmFilterAsPreset(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val f = _crmLeadsFilter.value
+        val payload = buildMap {
+            put("pool_view", if (access.canManageCrm) f.poolView else "MINE")
+            f.stage?.let { put("stage", it) }
+            f.scheduleFilter?.let { put("schedule_filter", it) }
+            if (f.tagIds.isNotEmpty()) put("tag_ids", f.tagIds.joinToString(","))
+            f.sourceChannel?.let { put("source_channel", it) }
+            f.targetProjectId?.let { put("target_project_id", it) }
+            if (f.onlyOverdue) put("only_overdue", "true")
+            if (f.onlyNewInbound) put("only_new_inbound", "true")
+            if (f.onlyStopCareProposed) put("only_stop_care_proposed", "true")
+        }
+        val slot = "preset_save"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanName|$payload", "crm_preset")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.saveFilterPreset(
+                    name = cleanName,
+                    filterPayload = payload,
+                    scopeKind = "PERSONAL",
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã lưu bộ lọc \"$cleanName\".")
+                    loadCrmSavedPresets(actorOverride = actor)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể lưu bộ lọc.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun applyCrmFilterPreset(preset: CrmFilterPreset) {
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val fp = preset.filterPayload
+        val tagList = fp["tag_ids"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        updateCrmLeadsFilter {
+            CrmLeadsFilterState(
+                poolView = if (access.canManageCrm) fp["pool_view"] ?: "MINE" else "MINE",
+                stage = fp["stage"]?.takeIf { it.isNotEmpty() },
+                scheduleFilter = fp["schedule_filter"]?.takeIf { it.isNotEmpty() },
+                tagIds = tagList,
+                sourceChannel = fp["source_channel"]?.takeIf { it.isNotEmpty() },
+                targetProjectId = fp["target_project_id"]?.takeIf { it.isNotEmpty() },
+                onlyOverdue = fp["only_overdue"] == "true",
+                onlyNewInbound = fp["only_new_inbound"] == "true",
+                onlyStopCareProposed = fp["only_stop_care_proposed"] == "true",
+                page = 1
+            )
+        }
+    }
+
+    fun deleteCrmFilterPreset(preset: CrmFilterPreset) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "preset_del:${preset.presetId}"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "${preset.presetId}:${preset.version}", "crm_preset_del")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.deleteFilterPreset(
+                    presetId = preset.presetId,
+                    expectedVersion = preset.version,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmSavedPresets.value = _crmSavedPresets.value.filterNot { it.presetId == preset.presetId }
+                    showBanner("Đã xóa bộ lọc \"${preset.name}\".")
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể xóa bộ lọc.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun scheduleCrmPhoneCheck(rawPhone: String, immediate: Boolean = false) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        crmPhoneCheckJob?.cancel()
+        val normalized = CrmContract.normalizeVietnamPhoneOrNull(rawPhone)
+        if (normalized == null) {
+            _crmPhoneCheckResult.value = null
+            _crmPhoneCheckLoading.value = false
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        crmPhoneCheckJob = viewModelScope.launch {
+            if (!immediate) delay(300L)
+            _crmPhoneCheckLoading.value = true
+            try {
+                val res = repository.crmService.checkPhoneLive(normalized)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmPhoneCheckResult.value = res
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmPhoneCheckLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun clearCrmPhoneCheck() {
+        crmPhoneCheckJob?.cancel()
+        _crmPhoneCheckLoading.value = false
+        _crmPhoneCheckResult.value = null
+    }
+
+    fun createCrmManualLead(
+        input: CrmCreateLeadInput,
+        onSuccess: (String) -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val normalizedPhone = CrmContract.normalizeVietnamPhoneOrNull(input.phone)
+        if (input.fullName.isBlank() || normalizedPhone == null) {
+            showBanner("Vui lòng nhập họ tên và số điện thoại Việt Nam hợp lệ.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val cleanInput = input.copy(phone = normalizedPhone)
+        val slot = "create_lead"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, cleanInput.toString(), "crm_lead")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmService.createManualLead(cleanInput, idemKey)
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    clearCrmPhoneCheck()
+                    showBanner("Đã lưu hồ sơ khách hàng ${cleanInput.fullName.trim()}.")
+                    loadCrmLeads(actorOverride = actor)
+                    onSuccess(res.careCycleId)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể tạo hồ sơ mới.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun openCrmLeadDetail(careCycleId: String) {
+        val cleanId = careCycleId.trim()
+        if (cleanId.isEmpty()) return
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        crmLeadDetailJob?.cancel()
+        crmLeadDetailJob = viewModelScope.launch {
+            _crmLeadDetailLoading.value = true
+            try {
+                val detail = repository.crmService.fetchLeadDetail(
+                    careCycleId = cleanId,
+                    canManageCrm = access.canManageCrm
+                )
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmSelectedLeadDetail.value = detail
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể tải chi tiết hồ sơ.", isError = true)
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadDetailLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun closeCrmLeadDetail() {
+        crmLeadDetailJob?.cancel()
+        _crmLeadDetailLoading.value = false
+        _crmSelectedLeadDetail.value = null
+    }
+
+    // Dialer `tel:` Launch & Lifecycle Return Auto-Pop Quick-Log
+    fun beginPendingCrmDial(
+        careCycleId: String,
+        leadName: String,
+        phone: String,
+        phoneMasked: Boolean = false,
+        expectedVersion: Int = 1
+    ): Boolean {
+        val actor = currentActor.value ?: return false
+        if (actor.isPartner) return false
+        val isPureBod = _crmAccess.value?.isPureBodViewer == true
+        if (!CrmContract.isDialablePhone(phone, phoneMasked, isPureBod)) return false
+        pendingCrmDialSession = PendingCrmDialSession(
+            careCycleId = careCycleId.trim(),
+            leadDisplayName = leadName.trim(),
+            phoneDisplay = phone.trim(),
+            expectedVersion = expectedVersion.coerceAtLeast(1),
+            launchedAtMonotonicMs = monotonicClockMs(),
+            hasLeftActiveLifecycle = false
+        )
+        return true
+    }
+
+    fun clearPendingCrmDial() {
+        pendingCrmDialSession = null
+    }
+
+    fun markPendingCrmDialLeftForeground() {
+        pendingCrmDialSession = pendingCrmDialSession?.copy(hasLeftActiveLifecycle = true)
+    }
+
+    fun consumePendingCrmDialOnResume() {
+        val pending = pendingCrmDialSession ?: return
+        if (!pending.hasLeftActiveLifecycle) return
+        pendingCrmDialSession = null
+        val elapsed = monotonicClockMs() - pending.launchedAtMonotonicMs
+        if (elapsed <= 2L * 3_600_000L) {
+            _activeCrmQuickLogTarget.value = pending
+        }
+    }
+
+    fun openManualCrmQuickLog(
+        careCycleId: String,
+        leadName: String,
+        phoneDisplay: String,
+        expectedVersion: Int = 1
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        if (_crmAccess.value?.isPureBodViewer == true) return
+        _activeCrmQuickLogTarget.value = PendingCrmDialSession(
+            careCycleId = careCycleId.trim(),
+            leadDisplayName = leadName.trim(),
+            phoneDisplay = phoneDisplay.trim(),
+            expectedVersion = expectedVersion.coerceAtLeast(1),
+            launchedAtMonotonicMs = monotonicClockMs(),
+            hasLeftActiveLifecycle = true
+        )
+    }
+
+    fun dismissCrmQuickLog() {
+        _activeCrmQuickLogTarget.value = null
+    }
+
+    fun submitCrmContactAttempt(
+        careCycleId: String,
+        input: CrmRecordAttemptInput,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val canManage = _crmAccess.value?.canManageCrm == true ||
+            _homeSummary.value?.capabilities?.canManageCrm == true
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "attempt:$careCycleId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$input", "crm_att")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.recordContactAttempt(
+                    careCycleId = careCycleId,
+                    input = input,
+                    canManageCrm = canManage,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _activeCrmQuickLogTarget.value = null
+                    showBanner("Đã ghi nhận kết quả liên hệ.")
+                    if (_crmAccess.value?.canOperateLeads == true) {
+                        loadCrmLeads(actorOverride = actor)
+                        if (_crmSelectedLeadDetail.value?.cycle?.careCycleId == careCycleId) {
+                            openCrmLeadDetail(careCycleId)
+                        }
+                    }
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: BackendApiException) {
+                if (e.backendCode == "VERSION_CONFLICT" && _crmSelectedLeadDetail.value?.cycle?.careCycleId == careCycleId) {
+                    openCrmLeadDetail(careCycleId)
+                }
+                showBanner(e.message, isError = true)
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner("Không thể ghi nhận kết quả liên hệ.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitCrmAppointment(
+        careCycleId: String,
+        input: CrmUpsertAppointmentInput,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "appt:$careCycleId:${input.appointmentId.orEmpty()}"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$input", "crm_appt")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.upsertAppointment(
+                    careCycleId = careCycleId,
+                    input = input,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã lưu lịch hẹn chăm sóc.")
+                    openCrmLeadDetail(careCycleId)
+                    loadCrmLeads(actorOverride = actor)
+                    if (input.appointmentKind == "INTERVIEW" && input.status == "SCHEDULED") {
+                        loadCrmNotifications(actorOverride = actor, force = true)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể lưu lịch hẹn.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitCrmConvertByCccd(
+        careCycleId: String,
+        input: CrmConvertByCccdInput,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val cleanCccd = CrmContract.normalizeCccd12OrNull(input.cccd)
+        if (cleanCccd == null || input.displayName.isBlank()) {
+            showBanner("Số CCCD phải gồm đúng 12 chữ số hợp lệ và đầy đủ họ tên.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val normalizedInput = input.copy(cccd = cleanCccd)
+        val slot = "convert_cccd:$careCycleId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$normalizedInput", "crm_cccd")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.convertByCccd(
+                    careCycleId = careCycleId,
+                    input = normalizedInput,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã chốt nhận việc theo CCCD (12 số).")
+                    openCrmLeadDetail(careCycleId)
+                    loadCrmLeads(actorOverride = actor)
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể chốt nhận việc theo CCCD.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitCrmCycleTags(
+        careCycleId: String,
+        tagIds: List<String>,
+        mode: String = "SET",
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "tags:$careCycleId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$mode|${tagIds.sorted()}", "crm_tag")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.updateCycleTags(
+                    careCycleIds = listOf(careCycleId),
+                    tagIds = tagIds,
+                    mode = mode,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã cập nhật Tag chăm sóc.")
+                    openCrmLeadDetail(careCycleId)
+                    loadCrmLeads(actorOverride = actor)
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể cập nhật Tag.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitCrmStopCare(
+        careCycleId: String,
+        action: String,
+        reasonCode: String? = null,
+        note: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "stop_care:$careCycleId:$action"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$action|$reasonCode|$note", "crm_stop")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.manageStopCare(
+                    action = action,
+                    careCycleIds = listOf(careCycleId),
+                    reasonCode = reasonCode,
+                    note = note,
+                    canManageCrm = access.canManageCrm,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã cập nhật trạng thái ngừng chăm sóc.")
+                    if (action == "MOVE_TO_STOP_CARE" || action == "RESTORE_TO_POOL") {
+                        closeCrmLeadDetail()
+                    } else {
+                        openCrmLeadDetail(careCycleId)
+                    }
+                    loadCrmLeads(actorOverride = actor)
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể xử lý ngừng chăm sóc.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun lookupCrmDisputeEntries(
+        phoneOrCccd: String? = null,
+        careCycleId: String? = null
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            _crmDisputesLoading.value = true
+            try {
+                val items = repository.crmService.lookupEntriesForDispute(
+                    phoneOrCccd = phoneOrCccd,
+                    careCycleId = careCycleId
+                )
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmDisputeLookupResults.value = items
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không tìm thấy hồ sơ QLDA phù hợp.", isError = true)
+            } finally {
+                _crmDisputesLoading.value = false
+            }
+        }
+    }
+
+    fun loadCrmDisputes(status: String? = null) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            _crmDisputesLoading.value = true
+            try {
+                val page = repository.crmService.fetchDisputes(status = status)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmDisputesPage.value = page
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                _crmDisputesLoading.value = false
+            }
+        }
+    }
+
+    fun submitCrmDispute(
+        entryId: String,
+        reason: String,
+        careCycleId: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val trimmedReason = reason.trim()
+        if (trimmedReason.length !in 10..1500) {
+            showBanner("Lý do khiếu nại phải có từ 10 đến 1500 ký tự.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "dispute:$entryId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$entryId|$trimmedReason|$careCycleId", "crm_disp")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.createDispute(
+                    entryId = entryId,
+                    reason = trimmedReason,
+                    careCycleId = careCycleId,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã gửi khiếu nại ghi công.")
+                    loadCrmDisputes()
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể gửi khiếu nại ghi công.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
 
     companion object {
         internal const val BANNER_AUTO_DISMISS_MS = 5_000L

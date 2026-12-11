@@ -18,7 +18,14 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+fun BackendApiException.isEndpointUnavailable404(): Boolean {
+    if (statusCode != 404) return false
+    val normalized = backendCode?.trim()?.uppercase(Locale.ROOT)
+    return normalized.isNullOrEmpty() || normalized == "NOT_FOUND"
+}
 
 class BackendHttpClient(
     val cookieJar: CookieJar,
@@ -110,11 +117,80 @@ class BackendHttpClient(
             "DOCUMENT_DENIED" to "Tài khoản không còn quyền tải tài liệu này."
         )
 
+        // Note: NEVER add "MAINTENANCE_MODE" here — 503 MAINTENANCE_MODE passes through server `message` verbatim.
+        internal val HOME_PROFILE_CRM_CODE_MESSAGES = mapOf(
+            // HomeErrorCode
+            "DISALLOWED_AUTHORITY_HEADER" to "Yêu cầu chứa tiêu đề phân quyền không được phép gửi từ thiết bị.",
+            "INVALID_QUERY" to "Tham số lọc không hợp lệ.",
+            "EXTERNAL_ACCOUNT_FORBIDDEN" to "Tài khoản cổng ngoài không sử dụng không gian làm việc nội bộ.",
+            "HOME_FORBIDDEN" to "Bạn chưa được cấp quyền truy cập không gian làm việc này.",
+            "HOME_UNAVAILABLE" to "Dữ liệu tổng hợp tạm thời gián đoạn. Vui lòng thử lại sau ít giây.",
+            // HrpProfileErrorCode
+            "PERSON_NOT_FOUND" to "Không tìm thấy hồ sơ nhân sự cá nhân.",
+            "HRP_PROFILE_VALIDATION_ERROR" to "Tham số truy vấn hồ sơ nhân sự không hợp lệ.",
+            "ORG_VALIDATION_ERROR" to "Dữ liệu tổ chức nhân sự không hợp lệ.",
+            "HRP_PROFILE_UNAVAILABLE" to "Dịch vụ hồ sơ nhân sự tạm thời gián đoạn. Vui lòng thử lại sau.",
+            // CrmErrorCode
+            "CSRF_ORIGIN_MISMATCH" to "Yêu cầu bị từ chối do khác nguồn gốc (CSRF).",
+            "CRM_FORBIDDEN" to "Bạn không có quyền thao tác trên hồ sơ này.",
+            "CRM_SELF_CLAIM_DISABLED" to "Chính sách hiện tại đang tắt tự nhận việc từ Kho Lead chung.",
+            "CRM_SELF_RECLAIM_FORBIDDEN" to "Bạn vừa trả hoặc bị thu hồi hồ sơ này về Kho chung nên không thể tự nhận lại. Vui lòng để nhân viên khác chăm sóc hoặc nhờ Quản lý phân công.",
+            "CRM_CONVERSATION_MESSAGE_IMMUTABLE" to "Tin nhắn hội thoại đã ghi nhận không được phép chỉnh sửa.",
+            "INVALID_JSON" to "Dữ liệu gửi lên không đúng định dạng JSON.",
+            "CRM_VALIDATION_ERROR" to "Dữ liệu nhập chưa đúng định dạng.",
+            "SYSTEM_TAG_CODE_IMMUTABLE" to "Không thể thay đổi mã code của Tag mặc định hệ thống.",
+            "WORKER_CCCD_12_INVALID" to "Số CCCD phải gồm đúng 12 chữ số.",
+            "CRM_TARGET_USER_INVALID" to "Nhân viên phụ trách được chọn không hợp lệ hoặc đang bị vô hiệu hóa.",
+            "CRM_WINDOW_EXPIRED" to "Đã hết cửa sổ chat tự do (7 ngày). Vui lòng gửi lời mời ZNS để mở lại hội thoại.",
+            "ZNS_TEMPLATE_NOT_CONFIGURED" to "Kênh Zalo OA chưa cấu hình Mã mẫu ZNS mời tư vấn.",
+            "ZNS_PHONE_NOT_AVAILABLE" to "Hồ sơ chưa có số điện thoại hợp lệ để gửi lời mời ZNS.",
+            "CRM_NOT_FOUND" to "Không tìm thấy dữ liệu CRM yêu cầu.",
+            "CARE_CYCLE_NOT_FOUND" to "Không tìm thấy chu kỳ chăm sóc.",
+            "CONVERSION_NOT_FOUND" to "Không tìm thấy bản ghi chuyển đổi.",
+            "APPOINTMENT_NOT_FOUND" to "Không tìm thấy lịch hẹn.",
+            "PRESET_NOT_FOUND" to "Không tìm thấy bộ lọc đã lưu.",
+            "CAMPAIGN_NOT_FOUND" to "Không tìm thấy dữ liệu nguồn.",
+            "TAG_NOT_FOUND" to "Không tìm thấy tag.",
+            "WORKER_NOT_FOUND" to "Không tìm thấy hồ sơ người lao động.",
+            "ENTRY_NOT_FOUND" to "Không tìm thấy hồ sơ QLDA.",
+            "DISPUTE_NOT_FOUND" to "Không tìm thấy yêu cầu khiếu nại ghi công.",
+            "CHANNEL_ACCOUNT_NOT_FOUND" to "Không tìm thấy kênh kết nối Zalo OA / Fanpage.",
+            "CONVERSATION_NOT_FOUND" to "Không tìm thấy hội thoại.",
+            "CONTACT_NOT_FOUND" to "Không tìm thấy thông tin liên hệ.",
+            "CRM_CONFLICT" to "Xung đột dữ liệu CRM. Vui lòng tải lại và thử lại.",
+            "CAMPAIGN_CODE_CONFLICT" to "Mã nguồn đã tồn tại.",
+            "TAG_CODE_CONFLICT" to "Mã Tag đã tồn tại.",
+            "CYCLE_ALREADY_CLOSED" to "Chu kỳ chăm sóc này đã đóng.",
+            "CYCLE_MUST_BE_ASSIGNED" to "Vui lòng được giao phụ trách hồ sơ trước khi thực hiện thao tác này.",
+            "CONVERSION_NOT_PENDING_RECONCILE" to "Ghi công này không còn ở trạng thái Chờ đối soát.",
+            "ENTRY_ALREADY_CONFIRMED" to "Hồ sơ QLDA này đã được xác nhận ghi công trước đó.",
+            "ENTRY_NOT_ELIGIBLE" to "Hồ sơ QLDA không đủ điều kiện (chưa gửi hoặc đã hủy).",
+            "DISPUTE_ALREADY_OPEN" to "Bạn đã có một khiếu nại đang chờ duyệt cho hồ sơ này.",
+            "DISPUTE_NOT_OPEN" to "Khiếu nại này đã được xử lý trước đó.",
+            "CONTACT_ALREADY_LINKED_TO_OTHER_WORKER" to "Khách hàng này đã gắn với một hồ sơ NLĐ khác.",
+            "WORKER_ALREADY_LINKED_TO_OTHER_CONTACT" to "Hồ sơ NLĐ này đã gắn với một khách hàng CRM khác.",
+            "CHANNEL_ACCOUNT_CONFLICT" to "Kênh này (Loại kênh + Mã tài khoản ngoài) đã tồn tại.",
+            "CONVERSATION_ALREADY_CLAIMED" to "Hội thoại này vừa được nhân sự khác nhận xử lý.",
+            "CONVERSATION_ALREADY_ASSIGNED" to "Hội thoại này đã được giao cho nhân sự khác.",
+            "CHANNEL_INACTIVE" to "Kênh Zalo OA / Fanpage này đang bị tạm dừng.",
+            "PAYLOAD_TOO_LARGE" to "Dữ liệu gửi lên vượt quá giới hạn 32 KB.",
+            "CRM_UNAVAILABLE" to "Dịch vụ CRM tạm thời gián đoạn. Vui lòng thử lại.",
+            "ZALO_CS_SEND_FAILED" to "Zalo OA từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc cấu hình kênh.",
+            "ZALO_ZNS_SEND_FAILED" to "Gửi thẻ ZNS qua Zalo OA thất bại. Vui lòng kiểm tra mẫu ZNS hoặc SĐT.",
+            "FACEBOOK_SEND_FAILED" to "Facebook Messenger từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc cấu hình kênh.",
+            "CHANNEL_TRANSPORT_ERROR" to "Không kết nối được tới máy chủ Zalo OA / Facebook.",
+            "CHANNEL_SEND_FAILED" to "Gửi tin nhắn qua kênh thất bại. Vui lòng thử lại.",
+            "CHANNEL_TOKEN_MISSING" to "Kênh chưa được cấu hình mã kết nối.",
+            "CRM_TOKEN_CRYPTO_NOT_CONFIGURED" to "Máy chủ chưa cấu hình khóa mã hóa cho kênh kết nối.",
+            "CRM_TOKEN_DECRYPT_FAILED" to "Không giải mã được khóa kết nối kênh. Vui lòng cập nhật lại trong phần Cài đặt."
+        )
+
         internal fun extractErrorCodeAndMessage(bodyStr: String): Pair<String?, String?> {
             val errObj = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return null to null
             val nested = errObj.optJSONObject("error")
             val code = errObj.optString("code").ifBlank { null }
                 ?: nested?.optString("code")?.ifBlank { null }
+                ?: if (nested == null) errObj.optString("error").ifBlank { null } else null
             val msg = errObj.optString("message").ifBlank { null }
                 ?: nested?.optString("message")?.ifBlank { null }
             return code to msg
@@ -183,6 +259,7 @@ class BackendHttpClient(
                     ?: AttendanceExplanationContract.ERROR_MESSAGES[it]
                     ?: SalaryAdvanceContract.ERROR_MESSAGES[it]
                     ?: RecruitmentPostContract.ERROR_MESSAGES[it]
+                    ?: HOME_PROFILE_CRM_CODE_MESSAGES[it]
             }
             return when {
                 statusCode == 401 -> BackendApiException(
@@ -253,7 +330,12 @@ class BackendHttpClient(
                     statusCode = statusCode,
                     backendCode = backendCode ?: "SERVER_UNAVAILABLE",
                     message = knownBusinessMsg
-                        ?: "Máy chủ tạm thời không khả dụng. Vui lòng thử lại sau."
+                        ?: backendMessage?.takeIf { it.isNotBlank() }
+                        ?: if (backendCode == "MAINTENANCE_MODE") {
+                            "Hệ thống đang tạm dừng để bảo trì. Vui lòng thử lại sau."
+                        } else {
+                            "Máy chủ tạm thời không khả dụng. Vui lòng thử lại sau."
+                        }
                 )
                 else -> BackendApiException(
                     kind = BackendFailureKind.INVALID_REQUEST,
@@ -402,6 +484,28 @@ class BackendHttpClient(
             .delete(bodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
         executeNoContent(request)
+    }
+
+    suspend fun deleteJson(
+        path: String,
+        bodyJson: JSONObject? = null,
+        idempotencyKey: String? = null,
+        requireOkTrue: Boolean = true,
+        clearSessionOn401: Boolean = true
+    ): JSONObject {
+        val url = resolveUrl(path)
+        val requestBody = bodyJson?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .delete(requestBody)
+        if (requestBody != null) {
+            builder.header("Content-Type", "application/json")
+        }
+        if (!idempotencyKey.isNullOrBlank()) {
+            builder.header("Idempotency-Key", idempotencyKey)
+        }
+        return executeJson(builder.build(), requireOkTrue = requireOkTrue, clearSessionOn401 = clearSessionOn401)
     }
 
     suspend fun postForBinary(

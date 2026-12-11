@@ -94,6 +94,87 @@ fun DashboardScreen(
     actor: AppActor,
     viewModel: MiniBiViewModel,
     onQuickCheckInClick: () -> Unit = {},
+    onQuickDailyReportClick: () -> Unit = {},
+    onOpenBulletins: () -> Unit = {}
+) {
+    if (actor.isPartner) return
+    val homeSummary by viewModel.homeSummary.collectAsStateWithLifecycle()
+    val homeSummaryLoading by viewModel.homeSummaryLoading.collectAsStateWithLifecycle()
+    val homeSummaryErrorCode by viewModel.homeSummaryErrorCode.collectAsStateWithLifecycle()
+    val homeSummaryErrorMessage by viewModel.homeSummaryErrorMessage.collectAsStateWithLifecycle()
+    val homeOverviewMode by viewModel.homeOverviewMode.collectAsStateWithLifecycle()
+    val homeSummaryUnavailable by viewModel.homeSummaryUnavailable.collectAsStateWithLifecycle()
+    val quickLaunchState by viewModel.quickLaunchState.collectAsStateWithLifecycle()
+    val crmAccess by viewModel.crmAccess.collectAsStateWithLifecycle()
+    val crmUnavailable by viewModel.crmUnavailable.collectAsStateWithLifecycle()
+    val hrpProfileSheetOpen by viewModel.hrpProfileSheetOpen.collectAsStateWithLifecycle()
+    val hrpProfileDetail by viewModel.hrpProfileDetail.collectAsStateWithLifecycle()
+    val hrpProfileLoading by viewModel.hrpProfileLoading.collectAsStateWithLifecycle()
+    val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
+
+    LaunchedEffect(actor.appUserId, homeSummaryUnavailable) {
+        if (!homeSummaryUnavailable && homeSummary == null && !homeSummaryLoading && homeSummaryErrorCode == null) {
+            viewModel.loadHomeSummary(fresh = false, actorOverride = actor)
+        }
+    }
+
+    if (homeSummaryUnavailable) {
+        DeepReportingDashboardContent(
+            actor = actor,
+            viewModel = viewModel,
+            onQuickCheckInClick = onQuickCheckInClick,
+            onQuickDailyReportClick = onQuickDailyReportClick
+        )
+    } else if (homeOverviewMode == "reporting" && homeSummary?.capabilities?.hasRecruitmentReportingScope == true) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            OverviewModeSwitcherBar(
+                activeMode = "reporting",
+                canViewReporting = true,
+                onSelectMode = { viewModel.setHomeOverviewMode(it) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                DeepReportingDashboardContent(
+                    actor = actor,
+                    viewModel = viewModel,
+                    onQuickCheckInClick = onQuickCheckInClick,
+                    onQuickDailyReportClick = onQuickDailyReportClick
+                )
+            }
+        }
+    } else {
+        val isCrmAvailable = !crmUnavailable && (crmAccess?.canAccess != false)
+        HomeWorkspaceSection(
+            actor = actor,
+            viewModel = viewModel,
+            summary = homeSummary,
+            loading = homeSummaryLoading,
+            errorCode = homeSummaryErrorCode,
+            errorMessage = homeSummaryErrorMessage,
+            activeOverviewMode = homeOverviewMode,
+            quickLaunchState = quickLaunchState,
+            isCrmAvailable = isCrmAvailable,
+            serverUrl = serverUrl,
+            onOpenBulletins = onOpenBulletins
+        )
+    }
+
+    if (hrpProfileSheetOpen) {
+        HrpReadOnlyProfileBottomSheet(
+            banner = homeSummary?.profileBanner,
+            detail = hrpProfileDetail,
+            loading = hrpProfileLoading,
+            onDismiss = { viewModel.closeMyHrpProfileSheet() }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DeepReportingDashboardContent(
+    actor: AppActor,
+    viewModel: MiniBiViewModel,
+    onQuickCheckInClick: () -> Unit = {},
     onQuickDailyReportClick: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current

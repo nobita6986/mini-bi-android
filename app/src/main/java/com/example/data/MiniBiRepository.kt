@@ -899,6 +899,14 @@ class MiniBiRepository(
         httpClient = httpClient
     )
 
+    val homeAndProfileService = HomeAndProfileService(
+        httpClient = httpClient
+    )
+
+    val crmService = CrmService(
+        httpClient = httpClient
+    )
+
     val attendanceTimeAnchorManager = AttendanceTimeAnchorManager(
         context = context,
         httpClient = httpClient,
@@ -1391,5 +1399,27 @@ class MiniBiRepository(
 
     suspend fun getCachedWorkersByScope(scope: String): List<WorkerProfileEntity> = withContext(Dispatchers.IO) {
         dao.getCachedWorkersByScope(scope)
+    }
+
+    suspend fun loadQuickLaunchState(appUserId: String): QuickLaunchStoredState = withContext(Dispatchers.IO) {
+        val cleanId = appUserId.trim().lowercase(Locale.ROOT)
+        if (cleanId.isEmpty()) return@withContext QuickLaunchStoredState()
+        val prefKey = stringPreferencesKey(HomeContract.buildQuickLaunchStorageKey(cleanId))
+        val raw = runCatching { safePrefsFlow.first()[prefKey] }.getOrNull()
+        HomeContract.parseQuickLaunchStoredState(raw)
+    }
+
+    suspend fun saveQuickLaunchState(appUserId: String, state: QuickLaunchStoredState) = withContext(Dispatchers.IO) {
+        val cleanId = appUserId.trim().lowercase(Locale.ROOT)
+        if (cleanId.isEmpty()) return@withContext
+        val prefKey = stringPreferencesKey(HomeContract.buildQuickLaunchStorageKey(cleanId))
+        val serialized = HomeContract.serializeQuickLaunchStoredState(state)
+        runCatching {
+            prefsDataStore.edit { prefs ->
+                prefs[prefKey] = serialized
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+        }
     }
 }
