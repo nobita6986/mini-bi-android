@@ -1,0 +1,1517 @@
+package com.example.data
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+data class CrmAccess(
+    val canAccess: Boolean = false,
+    val isFullAdmin: Boolean = false,
+    val roles: List<String> = emptyList(),
+    val canOperateLeads: Boolean = false,
+    val canSelfClaimQueue: Boolean = false,
+    val canManageCrm: Boolean = false,
+    val canAdminCrm: Boolean = false,
+    val canViewBodAnalytics: Boolean = false,
+    val actorPersonId: String? = null
+) {
+    val isPureBodViewer: Boolean
+        get() = canAccess && !canOperateLeads && !canManageCrm && canViewBodAnalytics
+
+    val isAgentOnly: Boolean
+        get() = canOperateLeads && !canManageCrm
+}
+
+data class CrmProjectOption(
+    val projectId: String,
+    val displayName: String,
+    val active: Boolean = true
+)
+
+data class CrmIndustrialParkOption(
+    val industrialParkId: String,
+    val displayName: String,
+    val provinceId: String?,
+    val provinceName: String?,
+    val active: Boolean = true
+)
+
+data class CrmProvinceOption(
+    val provinceId: String,
+    val displayName: String,
+    val active: Boolean = true
+)
+
+data class CrmTagRef(
+    val tagId: String,
+    val code: String,
+    val label: String,
+    val colorKey: String, // 10 color keys
+    val stageHint: String? = null,
+    val sortOrder: Int = 100,
+    val isSystemSeed: Boolean = false,
+    val active: Boolean = true
+)
+
+data class CrmAssigneeOption(
+    val appUserId: String,
+    val displayName: String,
+    val roles: List<String>
+)
+
+data class CrmCatalogs(
+    val projects: List<CrmProjectOption> = emptyList(),
+    val industrialParks: List<CrmIndustrialParkOption> = emptyList(),
+    val provinces: List<CrmProvinceOption> = emptyList(),
+    val tags: List<CrmTagRef> = emptyList(),
+    val crmAssignees: List<CrmAssigneeOption> = emptyList()
+)
+
+data class CrmNotificationItem(
+    val notificationId: String,
+    val kind: String, // "PROJECT_APPOINTMENT" | "ATTRIBUTION_DISPUTE_OPENED" | "ATTRIBUTION_DISPUTE_RESOLVED"
+    val careCycleId: String?,
+    val appointmentId: String?,
+    val disputeId: String?,
+    val projectId: String?,
+    val title: String,
+    val body: String,
+    val deepLinkPath: String,
+    val isRead: Boolean,
+    val readAt: String?,
+    val createdAt: String
+)
+
+data class CrmNotificationsPage(
+    val unreadCount: Int,
+    val items: List<CrmNotificationItem>
+)
+
+data class CrmPagination(
+    val page: Int = 1,
+    val pageSize: Int = 20,
+    val totalCount: Int = 0,
+    val totalPages: Int = 1
+)
+
+data class CrmPoolCounts(
+    val commonPoolQueued: Int = 0,
+    val generalQueued: Int = 0,
+    val vendorOffboardingQueued: Int = 0,
+    val assignedActive: Int = 0,
+    val stopCareProposedCount: Int = 0,
+    val stopCareArchived: Int = 0
+)
+
+data class CrmLeadsFilterState(
+    val poolView: String = "MINE", // "MINE" | "COMMON_POOL" | "ASSIGNED" | "STOP_CARE"
+    val stage: String? = null, // "NEW" | "CONTACTING" | "INTERVIEW_SCHEDULED" | "CONVERTED" | "CLOSED_NO_CONVERT"
+    val scheduleFilter: String? = null, // "OVERDUE" | "TODAY" | "TOMORROW" | "NEXT_7_DAYS" | "UNWORKED" | "UNSCHEDULED"
+    val tagIds: List<String> = emptyList(),
+    val sourceChannel: String? = null,
+    val targetProjectId: String? = null,
+    val targetIndustrialParkId: String? = null,
+    val search: String = "",
+    val onlyOverdue: Boolean = false,
+    val onlyNewInbound: Boolean = false,
+    val onlyStopCareProposed: Boolean = false,
+    val onlyWithPhone: Boolean? = null,
+    val page: Int = 1,
+    val pageSize: Int = 20
+)
+
+data class CrmCareCycleItem(
+    val careCycleId: String,
+    val contactId: String,
+    val fullName: String,
+    val primaryPhone: String?,
+    val phoneMasked: Boolean,
+    val doNotContact: Boolean,
+    val workerId: String?,
+    val workerCode: String?,
+    val queueState: String, // "QUEUED" | "ASSIGNED" | "CLOSED"
+    val stage: String, // "NEW" | "CONTACTING" | "INTERVIEW_SCHEDULED" | "CONVERTED" | "CLOSED_NO_CONVERT"
+    val assignedAppUserId: String?,
+    val assignedDisplayName: String?,
+    val assignedAt: String?,
+    val assignmentOrigin: String?,
+    val priorityReclaimDueAt: String?,
+    val lastReclaimReason: String?,
+    val reclaimedToPoolCount: Int,
+    val firstAttemptAt: String?,
+    val lastAttemptAt: String?,
+    val lastMeaningfulTouchAt: String?,
+    val lastOutcomeCode: String?,
+    val nextActionDueAt: String?,
+    val latestSourceChannel: String?,
+    val targetProjectId: String?,
+    val targetProjectName: String?,
+    val targetIndustrialParkId: String?,
+    val targetIndustrialParkName: String?,
+    val hasNewInboundTouch: Boolean,
+    val reappliedAfterDnc: Boolean,
+    val offboardingOriginKind: String?,
+    val offboardingPartnerName: String?,
+    val offboardingLastProjectName: String?,
+    val offboardingLastOffDate: String?,
+    val daysSinceOff: Int?,
+    val offboardingLeaveReason: String?,
+    val stopCareProposedAt: String?,
+    val stopCareProposedByDisplayName: String?,
+    val stopCareProposedReasonCode: String?,
+    val stopCareProposedNote: String?,
+    val archivedToStopCare: Boolean,
+    val stopCareReasonCode: String?,
+    val stopCareNote: String?,
+    val tags: List<CrmTagRef>,
+    val version: Int,
+    val createdAt: String
+)
+
+data class CrmLeadsPage(
+    val items: List<CrmCareCycleItem>,
+    val pagination: CrmPagination,
+    val poolCounts: CrmPoolCounts
+)
+
+data class CrmExistingPhoneSummary(
+    val exists: Boolean,
+    val isSharedPhone: Boolean,
+    val doNotContact: Boolean,
+    val openQueueState: String?,
+    val isProtected: Boolean,
+    val assignedDisplayName: String?,
+    val protectionExpiresAt: String?
+)
+
+data class CrmFormerWorkerSummary(
+    val workerId: String,
+    val workerCode: String?,
+    val displayName: String,
+    val currentStatus: String?,
+    val lastProjectName: String?,
+    val lastOffDate: String?,
+    val daysSinceOff: Int?
+)
+
+data class CrmPhoneCheckResult(
+    val phoneNormalized: String,
+    val existingCrm: CrmExistingPhoneSummary?,
+    val formerWorker: CrmFormerWorkerSummary?
+)
+
+data class CrmCreateLeadInput(
+    val fullName: String,
+    val phone: String,
+    val sourceChannel: String = "MANUAL",
+    val desiredProjectId: String? = null,
+    val desiredIndustrialParkId: String? = null,
+    val desiredProvinceId: String? = null,
+    val areaText: String? = null,
+    val demandNote: String? = null,
+    val birthYear: Int? = null,
+    val gender: String? = null,
+    val assignToSelf: Boolean = true,
+    val isSharedPhone: Boolean = false
+)
+
+data class CrmCreateLeadResult(
+    val contactId: String,
+    val careCycleId: String,
+    val queueState: String,
+    val stage: String,
+    val dedupOutcome: String,
+    val reappliedAfterDnc: Boolean,
+    val replayed: Boolean
+)
+
+data class CrmContactDetail(
+    val contactId: String,
+    val fullName: String,
+    val birthYear: Int?,
+    val gender: String?,
+    val desiredProvinceId: String?,
+    val desiredIndustrialParkId: String?,
+    val desiredProjectId: String?,
+    val areaText: String?,
+    val demandNote: String?,
+    val doNotContact: Boolean,
+    val dncReason: String?,
+    val workerId: String?,
+    val workerCode: String?,
+    val version: Int
+)
+
+data class CrmContactPhoneItem(
+    val contactPhoneId: String,
+    val phoneNormalized: String,
+    val isPrimary: Boolean,
+    val isSharedPhone: Boolean,
+    val active: Boolean
+)
+
+data class CrmLeadSourceItem(
+    val leadSourceId: String,
+    val sourceChannel: String,
+    val briefId: String?,
+    val capturedAt: String
+)
+
+data class CrmAttemptHistoryItem(
+    val attemptId: String,
+    val actorAppUserId: String,
+    val actorDisplayName: String,
+    val channel: String,
+    val direction: String,
+    val outcomeCode: String,
+    val isMeaningfulTwoWay: Boolean,
+    val summaryNote: String?,
+    val nextActionDueAt: String?,
+    val createdAt: String
+)
+
+data class CrmAppointmentItem(
+    val appointmentId: String,
+    val appointmentKind: String, // "CALLBACK" | "INTERVIEW"
+    val status: String, // "SCHEDULED" | "COMPLETED" | "NO_SHOW" | "CANCELLED"
+    val scheduledAt: String,
+    val scheduledDateVn: String,
+    val targetProjectId: String?,
+    val targetIndustrialParkId: String?,
+    val handoffPhoneNormalized: String?,
+    val note: String?,
+    val version: Int
+)
+
+data class CrmConversionItem(
+    val conversionId: String,
+    val matchTier: String, // "TIER1_WORKER_ID" | "TIER2_HANDOFF_PHONE" | "TIER3_MANAGER_RECONCILED"
+    val status: String, // "WAITING_ENTRY" | "PENDING_RECONCILE" | "CONFIRMED" | "REJECTED"
+    val protectionExpiresAt: String,
+    val workerId: String?,
+    val entryId: String?,
+    val targetProjectId: String?,
+    val matchConfidenceNote: String?,
+    val reconcileReason: String?,
+    val confirmedAt: String?,
+    val version: Int
+)
+
+data class CrmCareCycleDetail(
+    val cycle: CrmCareCycleItem,
+    val protectionExpiresAt: String?,
+    val contact: CrmContactDetail,
+    val phones: List<CrmContactPhoneItem>,
+    val leadSources: List<CrmLeadSourceItem>,
+    val attempts: List<CrmAttemptHistoryItem>,
+    val appointments: List<CrmAppointmentItem>,
+    val conversions: List<CrmConversionItem>
+)
+
+data class CrmRecordAttemptInput(
+    val expectedVersion: Int,
+    val channel: String = "CALL",
+    val direction: String = "OUTBOUND",
+    val outcomeCode: String = "OTHER",
+    val summaryNote: String? = null,
+    val nextActionDueAt: String? = null,
+    val newStage: String? = null,
+    val markDoNotContact: Boolean = false,
+    val dncReason: String? = null
+)
+
+data class CrmRecordAttemptResult(
+    val attemptId: String,
+    val careCycleId: String,
+    val queueState: String,
+    val stage: String,
+    val version: Int,
+    val doNotContact: Boolean
+)
+
+data class CrmUpsertAppointmentInput(
+    val appointmentId: String? = null,
+    val expectedVersion: Int? = null,
+    val appointmentKind: String = "INTERVIEW", // "CALLBACK" | "INTERVIEW"
+    val status: String = "SCHEDULED", // "SCHEDULED" | "COMPLETED" | "NO_SHOW" | "CANCELLED"
+    val scheduledAt: String,
+    val targetProjectId: String? = null,
+    val targetIndustrialParkId: String? = null,
+    val handoffPhone: String? = null,
+    val note: String? = null
+)
+
+data class CrmConvertByCccdInput(
+    val cccd: String,
+    val displayName: String,
+    val dateOfBirthIso: String? = null,
+    val gender: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    val targetProjectId: String? = null,
+    val note: String? = null
+)
+
+data class CrmConvertByCccdResult(
+    val conversionId: String,
+    val status: String,
+    val workerId: String,
+    val workerCode: String?,
+    val createdNewWorker: Boolean
+)
+
+data class CrmDisputeLookupItem(
+    val entryId: String,
+    val workerCode: String?,
+    val employeeCode: String,
+    val workerName: String?,
+    val projectId: String,
+    val projectName: String,
+    val firstWorkDate: String,
+    val entryRecruiterName: String,
+    val crmConversionStatus: String?,
+    val crmOwnerName: String?,
+    val hasOpenDisputeByMe: Boolean
+)
+
+data class CrmDisputeItem(
+    val disputeId: String,
+    val entryId: String,
+    val workerCode: String?,
+    val employeeCode: String,
+    val workerName: String?,
+    val projectId: String,
+    val projectName: String,
+    val firstWorkDate: String,
+    val careCycleId: String?,
+    val claimantDisplayName: String?,
+    val status: String, // "OPEN" | "APPROVED_FOR_CLAIMANT" | "REJECTED" | "CANCELLED"
+    val reason: String,
+    val resolutionNote: String?,
+    val createdAt: String,
+    val version: Int
+)
+
+data class CrmDisputesPage(
+    val page: Int,
+    val pageSize: Int,
+    val total: Int,
+    val items: List<CrmDisputeItem>
+)
+
+data class CrmFilterPreset(
+    val presetId: String,
+    val name: String,
+    val scopeKind: String, // "PERSONAL" | "SHARED"
+    val ownerAppUserId: String?,
+    val filterPayload: Map<String, String>,
+    val version: Int
+)
+
+data class PendingCrmDialSession(
+    val careCycleId: String,
+    val leadDisplayName: String,
+    val phoneDisplay: String,
+    val expectedVersion: Int,
+    val launchedAtMonotonicMs: Long,
+    val hasLeftActiveLifecycle: Boolean = false
+)
+
+object CrmContract {
+
+    val STAGE_LABELS: Map<String, String> = linkedMapOf(
+        "NEW" to "Mới tiếp nhận",
+        "CONTACTING" to "Đang chăm sóc",
+        "INTERVIEW_SCHEDULED" to "Hẹn phỏng vấn",
+        "CONVERTED" to "Đã chuyển đổi",
+        "CLOSED_NO_CONVERT" to "Đóng không chuyển đổi"
+    )
+
+    val ACTIVE_FOUR_STAGES: List<String> = listOf(
+        "NEW",
+        "CONTACTING",
+        "INTERVIEW_SCHEDULED",
+        "CONVERTED"
+    )
+
+    val SOURCE_CHANNEL_LABELS: Map<String, String> = linkedMapOf(
+        "WEB_PORTAL" to "Web hrpartner.vn",
+        "ZALO_OA" to "Zalo OA",
+        "FACEBOOK" to "Facebook",
+        "OFFBOARDING" to "NLĐ cũ OFF",
+        "MANUAL" to "Nhập tay",
+        "OTHER" to "Nguồn khác"
+    )
+
+    val MANUAL_LEAD_SOURCE_OPTIONS: List<Pair<String, String>> = listOf(
+        "MANUAL" to "Nhập tay",
+        "ZALO_OA" to "Zalo OA",
+        "FACEBOOK" to "Facebook",
+        "OTHER" to "Nguồn khác"
+    )
+
+    val ATTEMPT_CHANNELS: List<Pair<String, String>> = listOf(
+        "CALL" to "Gọi điện",
+        "ZALO" to "Nhắn Zalo",
+        "SMS" to "SMS",
+        "FACEBOOK" to "Facebook",
+        "IN_PERSON" to "Gặp trực tiếp",
+        "OTHER" to "Khác"
+    )
+
+    val ALL_ATTEMPT_OUTCOMES: List<Pair<String, String>> = listOf(
+        "CONNECTED_INTERESTED" to "Nghe máy - Quan tâm",
+        "CONNECTED_CALLBACK" to "Nghe máy - Hẹn gọi lại",
+        "CONNECTED_SCHEDULED_INTERVIEW" to "Chốt lịch phỏng vấn",
+        "CONNECTED_NOT_INTERESTED" to "Không có nhu cầu",
+        "CONNECTED_DO_NOT_CONTACT" to "Từ chối / Chặn liên hệ",
+        "NO_ANSWER" to "Không nghe máy",
+        "BUSY" to "Máy bận",
+        "UNREACHABLE" to "Thuê bao / Không liên lạc được",
+        "WRONG_NUMBER" to "Sai số",
+        "INBOUND_MESSAGE" to "Khách chủ động nhắn",
+        "OTHER" to "Ghi chú khác"
+    )
+
+    val MEANINGFUL_OUTCOMES: Set<String> = setOf(
+        "CONNECTED_INTERESTED",
+        "CONNECTED_CALLBACK",
+        "CONNECTED_SCHEDULED_INTERVIEW",
+        "CONNECTED_NOT_INTERESTED",
+        "CONNECTED_DO_NOT_CONTACT",
+        "INBOUND_MESSAGE"
+    )
+
+    val APPOINTMENT_KINDS: List<Pair<String, String>> = listOf(
+        "INTERVIEW" to "Hẹn phỏng vấn",
+        "CALLBACK" to "Hẹn gọi lại"
+    )
+
+    val APPOINTMENT_STATUSES: List<Pair<String, String>> = listOf(
+        "SCHEDULED" to "Đã lên lịch",
+        "COMPLETED" to "Đã hoàn thành",
+        "NO_SHOW" to "Không đến / Trễ hẹn",
+        "CANCELLED" to "Đã hủy"
+    )
+
+    // 4 reasons allowed for CRM_AGENT; 5th reason DISCIPLINARY_OR_INELIGIBLE is Manager/Admin ONLY
+    val AGENT_STOP_CARE_REASONS: List<Pair<String, String>> = listOf(
+        "UNREACHABLE_OR_WRONG_NUMBER" to "Không liên lạc được / Sai số",
+        "NO_LONGER_INTERESTED" to "Không còn nhu cầu",
+        "HAS_STABLE_JOB" to "Đã có việc ổn định",
+        "OTHER" to "Khác"
+    )
+
+    val MANAGER_STOP_CARE_REASONS: List<Pair<String, String>> = AGENT_STOP_CARE_REASONS + listOf(
+        "DISCIPLINARY_OR_INELIGIBLE" to "Lý do nghỉ không tuyển lại"
+    )
+
+    val CONVERSION_MATCH_TIER_LABELS: Map<String, String> = mapOf(
+        "TIER1_WORKER_ID" to "Khớp tự động theo CCCD",
+        "TIER2_HANDOFF_PHONE" to "Khớp theo lịch hẹn SĐT",
+        "TIER3_MANAGER_RECONCILED" to "Quản lý duyệt đối soát"
+    )
+
+    val CONVERSION_STATUS_LABELS: Map<String, String> = mapOf(
+        "WAITING_ENTRY" to "Chờ QLDA nhập hồ sơ",
+        "PENDING_RECONCILE" to "Chờ Quản lý đối soát",
+        "CONFIRMED" to "Đã ghi công chính thức",
+        "REJECTED" to "Đã từ chối đối soát"
+    )
+
+    val DISPUTE_STATUS_LABELS: Map<String, String> = mapOf(
+        "OPEN" to "Đang chờ duyệt",
+        "APPROVED_FOR_CLAIMANT" to "Đã chấp nhận ghi công",
+        "REJECTED" to "Đã bác khiếu nại",
+        "CANCELLED" to "Đã hủy"
+    )
+
+    val NOTIFICATION_KIND_LABELS: Map<String, String> = mapOf(
+        "PROJECT_APPOINTMENT" to "Lịch hẹn dự án",
+        "ATTRIBUTION_DISPUTE_OPENED" to "Khiếu nại ghi công",
+        "ATTRIBUTION_DISPUTE_RESOLVED" to "Kết quả khiếu nại"
+    )
+
+    val TAG_COLOR_HEX: Map<String, Long> = mapOf(
+        "sky" to 0xFF0284C7,
+        "teal" to 0xFF0D9488,
+        "blue" to 0xFF2563EB,
+        "indigo" to 0xFF4F46E5,
+        "amber" to 0xFFD97706,
+        "emerald" to 0xFF059669,
+        "orange" to 0xFFEA580C,
+        "rose" to 0xFFE11D48,
+        "violet" to 0xFF7C3AED,
+        "slate" to 0xFF64748B
+    )
+
+    fun newIdempotencyKey(prefix: String = "crm"): String =
+        "${prefix}_${UUID.randomUUID()}"
+
+    fun visibleOutcomesForRole(canManageCrm: Boolean): List<Pair<String, String>> {
+        return if (canManageCrm) {
+            ALL_ATTEMPT_OUTCOMES
+        } else {
+            ALL_ATTEMPT_OUTCOMES.filterNot { it.first == "CONNECTED_DO_NOT_CONTACT" }
+        }
+    }
+
+    fun visibleStopCareReasonsForRole(canManageCrm: Boolean): List<Pair<String, String>> =
+        if (canManageCrm) MANAGER_STOP_CARE_REASONS else AGENT_STOP_CARE_REASONS
+
+    fun stopCareReasonLabelVi(code: String?): String =
+        MANAGER_STOP_CARE_REASONS.firstOrNull { it.first == code }?.second ?: "Khác"
+
+    fun formatAttemptOutcomeLabelVi(code: String?): String {
+        if (code == "CONNECTED_SCHEDULED_JOINING") return "Chốt lịch phỏng vấn"
+        return ALL_ATTEMPT_OUTCOMES.firstOrNull { it.first == code }?.second ?: "Ghi chú khác"
+    }
+
+    fun stageLabelVi(stage: String?): String =
+        STAGE_LABELS[stage?.trim()?.uppercase(Locale.ROOT)] ?: "Đang chăm sóc"
+
+    fun isDialablePhone(
+        rawPhone: String?,
+        phoneMasked: Boolean,
+        isPureBodViewer: Boolean = false
+    ): Boolean {
+        if (isPureBodViewer || phoneMasked) return false
+        val phone = rawPhone?.trim().orEmpty()
+        if (phone.isEmpty() || phone.contains('*')) return false
+        val digitCount = phone.count { it.isDigit() }
+        return digitCount >= 7
+    }
+
+    fun sanitizeDialDigits(rawPhone: String): String =
+        rawPhone.trim().filter { it.isDigit() || it == '+' }
+
+    fun normalizeVietnamPhoneOrNull(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+            .replace("(", "")
+            .replace(")", "")
+            .replace(" ", "")
+            .replace(".", "")
+            .replace("-", "")
+        if (cleaned.isEmpty()) return null
+        val normalized = when {
+            cleaned.startsWith("+84") -> "0" + cleaned.removePrefix("+84")
+            cleaned.startsWith("84") && cleaned.length == 11 -> "0" + cleaned.removePrefix("84")
+            else -> cleaned
+        }
+        val mobileMatch = Regex("^0[35789]\\d{8}$").matches(normalized)
+        val landlineMatch = Regex("^02\\d{9}$").matches(normalized)
+        return if (mobileMatch || landlineMatch) normalized else null
+    }
+
+    fun normalizeCccd12OrNull(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+            .replace(" ", "")
+            .replace(".", "")
+            .replace("-", "")
+        if (!Regex("^\\d{12}$").matches(cleaned)) return null
+        if (cleaned == "000000000000") return null
+        return cleaned
+    }
+
+    fun uiDateToIsoOrNull(rawDate: String?): String? {
+        val text = rawDate?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(text)) return text
+        val slash = Regex("^(\\d{2})/(\\d{2})/(\\d{4})$").matchEntire(text) ?: return null
+        val (dd, mm, yyyy) = slash.destructured
+        return "$yyyy-$mm-$dd"
+    }
+
+    fun buildCallbackPresetIso(presetKey: String, nowMs: Long = System.currentTimeMillis()): String {
+        val hcmZone = TimeZone.getTimeZone("GMT+07:00")
+        val cal = GregorianCalendar(hcmZone).apply { timeInMillis = nowMs }
+        when (presetKey) {
+            "PLUS_2H" -> cal.add(Calendar.HOUR_OF_DAY, 2)
+            "TODAY_15H" -> {
+                val today15 = GregorianCalendar(hcmZone).apply {
+                    timeInMillis = nowMs
+                    set(Calendar.HOUR_OF_DAY, 15)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                if (cal.timeInMillis > today15.timeInMillis) {
+                    today15.add(Calendar.DAY_OF_MONTH, 1)
+                }
+                cal.timeInMillis = today15.timeInMillis
+            }
+            "TOMORROW_9H" -> {
+                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 9)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+            }
+            else -> cal.add(Calendar.HOUR_OF_DAY, 2)
+        }
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02dT%02d:%02d:%02d+07:00",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+            cal.get(Calendar.SECOND)
+        )
+    }
+
+    fun formatPriorityProtectionBadgeVi(
+        assignmentOrigin: String?,
+        priorityReclaimDueAt: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<String, Boolean>? {
+        val dueIso = priorityReclaimDueAt?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val dueMs = HomeContract.parseIsoInstantMillisOrNull(dueIso) ?: return null
+        val originLabel = when (assignmentOrigin) {
+            "PRIORITY_OFFBOARDING_RECRUITER" -> "Bảo hộ NLĐ nghỉ"
+            "PRIORITY_WEB_PROJECT_PM" -> "Bảo hộ đơn Web"
+            else -> "Ưu tiên xử lý"
+        }
+        val diffMs = dueMs - nowMs
+        if (diffMs <= 0L) {
+            return "$originLabel · Quá hạn ưu tiên" to true
+        }
+        val totalHours = diffMs / 3_600_000L
+        val suffix = when {
+            totalHours >= 24L -> {
+                val days = totalHours / 24L
+                val remHours = totalHours % 24L
+                if (remHours > 0L) "còn $days ngày $remHours giờ" else "còn $days ngày"
+            }
+            totalHours >= 1L -> "còn $totalHours giờ"
+            else -> "còn ${(diffMs / 60_000L).coerceAtLeast(1L)} phút"
+        }
+        return "$originLabel · $suffix" to false
+    }
+
+    /**
+     * Parses `GET /api/crm/access` `{ "ok": true, "data": CrmAccess }`.
+     * Safely returns `canAccess = false` on legacy catch-all test stubs `{ "ok": true, "data": {} }` or `[]`.
+     */
+    fun parseCrmAccess(rootJson: JSONObject): CrmAccess {
+        if (!rootJson.optBoolean("ok", false)) return CrmAccess()
+        val data = rootJson.optJSONObject("data") ?: return CrmAccess()
+        if (!data.has("can_access")) return CrmAccess()
+        return CrmAccess(
+            canAccess = data.optBoolean("can_access", false),
+            isFullAdmin = data.optBoolean("is_full_admin", false),
+            roles = data.optStringList("roles"),
+            canOperateLeads = data.optBoolean("can_operate_leads", false),
+            canSelfClaimQueue = data.optBoolean("can_self_claim_queue", false),
+            canManageCrm = data.optBoolean("can_manage_crm", false),
+            canAdminCrm = data.optBoolean("can_admin_crm", false),
+            canViewBodAnalytics = data.optBoolean("can_view_bod_analytics", false),
+            actorPersonId = data.optNullString("actor_person_id")
+        )
+    }
+
+    fun parseCrmCatalogs(rootJson: JSONObject): CrmCatalogs {
+        val data = rootJson.optJSONObject("data") ?: return CrmCatalogs()
+        return CrmCatalogs(
+            projects = data.optJSONArray("projects").mapObjects { p ->
+                CrmProjectOption(
+                    projectId = p.optString("project_id", "").trim(),
+                    displayName = p.optString("display_name", "").trim(),
+                    active = p.optBoolean("active", true)
+                )
+            }.filter { it.projectId.isNotEmpty() },
+            industrialParks = data.optJSONArray("industrial_parks").mapObjects { ip ->
+                CrmIndustrialParkOption(
+                    industrialParkId = ip.optString("industrial_park_id", "").trim(),
+                    displayName = ip.optString("display_name", "").trim(),
+                    provinceId = ip.optNullString("province_id"),
+                    provinceName = ip.optNullString("province_name"),
+                    active = ip.optBoolean("active", true)
+                )
+            }.filter { it.industrialParkId.isNotEmpty() },
+            provinces = data.optJSONArray("provinces").mapObjects { pr ->
+                CrmProvinceOption(
+                    provinceId = pr.optString("province_id", "").trim(),
+                    displayName = pr.optString("display_name", "").trim(),
+                    active = pr.optBoolean("active", true)
+                )
+            }.filter { it.provinceId.isNotEmpty() },
+            tags = data.optJSONArray("tags").mapObjects(::parseTagRef).filter { it.tagId.isNotEmpty() },
+            crmAssignees = data.optJSONArray("crm_assignees").mapObjects { a ->
+                CrmAssigneeOption(
+                    appUserId = a.optString("app_user_id", "").trim(),
+                    displayName = a.optString("display_name", "").trim(),
+                    roles = a.optStringList("roles")
+                )
+            }.filter { it.appUserId.isNotEmpty() }
+        )
+    }
+
+    fun parseCrmNotifications(rootJson: JSONObject, stripPiiForBod: Boolean = false): CrmNotificationsPage {
+        val data = rootJson.optJSONObject("data") ?: return CrmNotificationsPage(0, emptyList())
+        if (stripPiiForBod) {
+            return CrmNotificationsPage(unreadCount = 0, items = emptyList())
+        }
+        val items = data.optJSONArray("items").mapObjects { n ->
+            CrmNotificationItem(
+                notificationId = n.optString("notification_id", "").trim(),
+                kind = n.optString("kind", "PROJECT_APPOINTMENT").trim(),
+                careCycleId = n.optNullString("care_cycle_id"),
+                appointmentId = n.optNullString("appointment_id"),
+                disputeId = n.optNullString("dispute_id"),
+                projectId = n.optNullString("project_id"),
+                title = n.optString("title", "").trim(),
+                body = n.optString("body", "").trim(),
+                deepLinkPath = n.optString("deep_link_path", "/crm").trim(),
+                isRead = n.optBoolean("is_read", false),
+                readAt = n.optNullString("read_at"),
+                createdAt = n.optString("created_at", "").trim()
+            )
+        }.filter { it.notificationId.isNotEmpty() }
+        return CrmNotificationsPage(
+            unreadCount = data.optInt("unread_count", 0).coerceAtLeast(0),
+            items = items
+        )
+    }
+
+    fun parseLeadsPage(rootJson: JSONObject, canManageCrm: Boolean): CrmLeadsPage {
+        val data = rootJson.optJSONObject("data") ?: return CrmLeadsPage(
+            items = emptyList(),
+            pagination = CrmPagination(),
+            poolCounts = CrmPoolCounts()
+        )
+        val pagObj = data.optJSONObject("pagination") ?: JSONObject()
+        val countsObj = data.optJSONObject("pool_counts") ?: JSONObject()
+        val items = data.optJSONArray("items")
+            .mapObjects { parseCareCycleItem(it, canManageCrm) }
+            .filter { it.careCycleId.isNotEmpty() }
+        return CrmLeadsPage(
+            items = items,
+            pagination = CrmPagination(
+                page = pagObj.optInt("page", 1).coerceAtLeast(1),
+                pageSize = pagObj.optInt("page_size", 20).coerceAtLeast(1),
+                totalCount = pagObj.optInt("total_count", items.size).coerceAtLeast(0),
+                totalPages = pagObj.optInt("total_pages", 1).coerceAtLeast(1)
+            ),
+            poolCounts = if (canManageCrm) {
+                CrmPoolCounts(
+                    commonPoolQueued = countsObj.optInt("common_pool_queued", 0),
+                    generalQueued = countsObj.optInt("general_queued", 0),
+                    vendorOffboardingQueued = countsObj.optInt("vendor_offboarding_queued", 0),
+                    assignedActive = countsObj.optInt("assigned_active", 0),
+                    stopCareProposedCount = countsObj.optInt("stop_care_proposed_count", 0),
+                    stopCareArchived = countsObj.optInt("stop_care_archived", 0)
+                )
+            } else {
+                CrmPoolCounts()
+            }
+        )
+    }
+
+    fun parseCareCycleDetail(rootJson: JSONObject, canManageCrm: Boolean): CrmCareCycleDetail {
+        val data = rootJson.optJSONObject("data")
+            ?: throw BackendApiException(
+                kind = BackendFailureKind.CONTRACT_INVALID,
+                statusCode = 200,
+                backendCode = "CONTRACT_INVALID",
+                message = "Phản hồi hồ sơ CRM không hợp lệ."
+            )
+        val cycleObj = data.optJSONObject("cycle")
+            ?: throw BackendApiException(
+                kind = BackendFailureKind.CONTRACT_INVALID,
+                statusCode = 200,
+                backendCode = "CONTRACT_INVALID",
+                message = "Thiếu thông tin chu kỳ chăm sóc CRM."
+            )
+        val contactObj = data.optJSONObject("contact") ?: JSONObject()
+        val phones = data.optJSONArray("phones").mapObjects { p ->
+            CrmContactPhoneItem(
+                contactPhoneId = p.optString("contact_phone_id", ""),
+                phoneNormalized = p.optString("phone_normalized", ""),
+                isPrimary = p.optBoolean("is_primary", false),
+                isSharedPhone = p.optBoolean("is_shared_phone", false),
+                active = p.optBoolean("active", true)
+            )
+        }
+        val primaryPhoneFromPhones = phones.firstOrNull { it.isPrimary }?.phoneNormalized
+            ?: phones.firstOrNull()?.phoneNormalized
+        val parsedCycle = parseCareCycleItem(
+            obj = cycleObj,
+            canManageCrm = canManageCrm,
+            fallbackFullName = contactObj.optString("full_name", ""),
+            fallbackPrimaryPhone = primaryPhoneFromPhones,
+            fallbackDoNotContact = contactObj.optBoolean("do_not_contact", false),
+            fallbackWorkerId = contactObj.optNullString("worker_id"),
+            fallbackWorkerCode = contactObj.optNullString("worker_code")
+        )
+        val contact = CrmContactDetail(
+            contactId = contactObj.optString("contact_id", parsedCycle.contactId),
+            fullName = contactObj.optString("full_name", parsedCycle.fullName),
+            birthYear = if (contactObj.has("birth_year") && !contactObj.isNull("birth_year")) {
+                contactObj.optInt("birth_year", 0).takeIf { it > 1900 }
+            } else null,
+            gender = contactObj.optNullString("gender"),
+            desiredProvinceId = contactObj.optNullString("desired_province_id"),
+            desiredIndustrialParkId = contactObj.optNullString("desired_industrial_park_id"),
+            desiredProjectId = contactObj.optNullString("desired_project_id"),
+            areaText = contactObj.optNullString("area_text"),
+            demandNote = contactObj.optNullString("demand_note"),
+            doNotContact = contactObj.optBoolean("do_not_contact", false),
+            dncReason = contactObj.optNullString("dnc_reason"),
+            workerId = contactObj.optNullString("worker_id"),
+            workerCode = contactObj.optNullString("worker_code"),
+            version = contactObj.optInt("version", 1).coerceAtLeast(1)
+        )
+        return CrmCareCycleDetail(
+            cycle = parsedCycle,
+            protectionExpiresAt = data.optNullString("protection_expires_at"),
+            contact = contact,
+            phones = phones,
+            leadSources = data.optJSONArray("lead_sources").mapObjects { ls ->
+                CrmLeadSourceItem(
+                    leadSourceId = ls.optString("lead_source_id", ""),
+                    sourceChannel = ls.optString("source_channel", "MANUAL"),
+                    briefId = ls.optNullString("brief_id"),
+                    capturedAt = ls.optString("captured_at", "")
+                )
+            },
+            attempts = data.optJSONArray("attempts").mapObjects { at ->
+                CrmAttemptHistoryItem(
+                    attemptId = at.optString("attempt_id", ""),
+                    actorAppUserId = at.optString("actor_app_user_id", ""),
+                    actorDisplayName = at.optString("actor_display_name", ""),
+                    channel = at.optString("channel", "CALL"),
+                    direction = at.optString("direction", "OUTBOUND"),
+                    outcomeCode = at.optString("outcome_code", "OTHER"),
+                    isMeaningfulTwoWay = at.optBoolean("is_meaningful_two_way", false),
+                    summaryNote = at.optNullString("summary_note"),
+                    nextActionDueAt = at.optNullString("next_action_due_at"),
+                    createdAt = at.optString("created_at", "")
+                )
+            },
+            appointments = data.optJSONArray("appointments").mapObjects { ap ->
+                CrmAppointmentItem(
+                    appointmentId = ap.optString("appointment_id", ""),
+                    appointmentKind = ap.optString("appointment_kind", "INTERVIEW"),
+                    status = ap.optString("status", "SCHEDULED"),
+                    scheduledAt = ap.optString("scheduled_at", ""),
+                    scheduledDateVn = ap.optString("scheduled_date_vn", ""),
+                    targetProjectId = ap.optNullString("target_project_id"),
+                    targetIndustrialParkId = ap.optNullString("target_industrial_park_id"),
+                    handoffPhoneNormalized = ap.optNullString("handoff_phone_normalized"),
+                    note = ap.optNullString("note"),
+                    version = ap.optInt("version", 1).coerceAtLeast(1)
+                )
+            },
+            conversions = data.optJSONArray("conversions").mapObjects { cv ->
+                CrmConversionItem(
+                    conversionId = cv.optString("conversion_id", ""),
+                    matchTier = cv.optString("match_tier", "TIER1_WORKER_ID"),
+                    status = cv.optString("status", "WAITING_ENTRY"),
+                    protectionExpiresAt = cv.optString("protection_expires_at", ""),
+                    workerId = cv.optNullString("worker_id"),
+                    entryId = cv.optNullString("entry_id"),
+                    targetProjectId = cv.optNullString("target_project_id"),
+                    matchConfidenceNote = cv.optNullString("match_confidence_note"),
+                    reconcileReason = cv.optNullString("reconcile_reason"),
+                    confirmedAt = cv.optNullString("confirmed_at"),
+                    version = cv.optInt("version", 1).coerceAtLeast(1)
+                )
+            }
+        )
+    }
+
+    fun parsePhoneCheckResult(rootJson: JSONObject): CrmPhoneCheckResult {
+        val data = rootJson.optJSONObject("data") ?: JSONObject()
+        val ex = data.optJSONObject("existing_crm")?.let { e ->
+            CrmExistingPhoneSummary(
+                exists = e.optBoolean("exists", false),
+                isSharedPhone = e.optBoolean("is_shared_phone", false),
+                doNotContact = e.optBoolean("do_not_contact", false),
+                openQueueState = e.optNullString("open_queue_state"),
+                isProtected = e.optBoolean("is_protected", false),
+                assignedDisplayName = e.optNullString("assigned_display_name"),
+                protectionExpiresAt = e.optNullString("protection_expires_at")
+            )
+        }
+        val fw = data.optJSONObject("former_worker")?.let { f ->
+            CrmFormerWorkerSummary(
+                workerId = f.optString("worker_id", ""),
+                workerCode = f.optNullString("worker_code"),
+                displayName = f.optString("display_name", ""),
+                currentStatus = f.optNullString("current_status"),
+                lastProjectName = f.optNullString("last_project_name"),
+                lastOffDate = f.optNullString("last_off_date"),
+                daysSinceOff = if (f.has("days_since_off") && !f.isNull("days_since_off")) {
+                    f.optInt("days_since_off", 0)
+                } else null
+            )
+        }
+        return CrmPhoneCheckResult(
+            phoneNormalized = data.optString("phone_normalized", ""),
+            existingCrm = ex,
+            formerWorker = fw
+        )
+    }
+
+    fun parseDisputeLookupItems(rootJson: JSONObject): List<CrmDisputeLookupItem> {
+        val data = rootJson.optJSONObject("data") ?: return emptyList()
+        return data.optJSONArray("items").mapObjects { item ->
+            CrmDisputeLookupItem(
+                entryId = item.optString("entry_id", ""),
+                workerCode = item.optNullString("worker_code"),
+                employeeCode = item.optString("employee_code", ""),
+                workerName = item.optNullString("worker_name"),
+                projectId = item.optString("project_id", ""),
+                projectName = item.optString("project_name", ""),
+                firstWorkDate = item.optString("first_work_date", ""),
+                entryRecruiterName = item.optString("entry_recruiter_name", ""),
+                crmConversionStatus = item.optNullString("crm_conversion_status"),
+                crmOwnerName = item.optNullString("crm_owner_name"),
+                hasOpenDisputeByMe = item.optBoolean("has_open_dispute_by_me", false)
+            )
+        }.filter { it.entryId.isNotEmpty() }
+    }
+
+    // Note: `GET /api/crm/disputes` returns flat `{ page, page_size, total, items }` inside `data`!
+    fun parseDisputesPage(rootJson: JSONObject): CrmDisputesPage {
+        val data = rootJson.optJSONObject("data") ?: return CrmDisputesPage(1, 20, 0, emptyList())
+        val items = data.optJSONArray("items").mapObjects { d ->
+            CrmDisputeItem(
+                disputeId = d.optString("dispute_id", ""),
+                entryId = d.optString("entry_id", ""),
+                workerCode = d.optNullString("worker_code"),
+                employeeCode = d.optString("employee_code", ""),
+                workerName = d.optNullString("worker_name"),
+                projectId = d.optString("project_id", ""),
+                projectName = d.optString("project_name", ""),
+                firstWorkDate = d.optString("first_work_date", ""),
+                careCycleId = d.optNullString("care_cycle_id"),
+                claimantDisplayName = d.optNullString("claimant_display_name"),
+                status = d.optString("status", "OPEN"),
+                reason = d.optString("reason", ""),
+                resolutionNote = d.optNullString("resolution_note"),
+                createdAt = d.optString("created_at", ""),
+                version = d.optInt("version", 1).coerceAtLeast(1)
+            )
+        }.filter { it.disputeId.isNotEmpty() }
+        return CrmDisputesPage(
+            page = data.optInt("page", 1).coerceAtLeast(1),
+            pageSize = data.optInt("page_size", 20).coerceAtLeast(1),
+            total = data.optInt("total", items.size).coerceAtLeast(0),
+            items = items
+        )
+    }
+
+    fun parsePresetsFromPolicyResponse(rootJson: JSONObject): List<CrmFilterPreset> {
+        val data = rootJson.optJSONObject("data") ?: return emptyList()
+        return data.optJSONArray("presets").mapObjects(::parseFilterPreset).filter { it.presetId.isNotEmpty() }
+    }
+
+    internal fun parseFilterPreset(obj: JSONObject): CrmFilterPreset {
+        val payloadMap = LinkedHashMap<String, String>()
+        val fp = obj.optJSONObject("filter_payload")
+        if (fp != null) {
+            val keys = fp.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!fp.isNull(k)) {
+                    payloadMap[k] = fp.optString(k, "")
+                }
+            }
+        }
+        return CrmFilterPreset(
+            presetId = obj.optString("preset_id", "").trim(),
+            name = obj.optString("name", "").trim(),
+            scopeKind = obj.optString("scope_kind", "PERSONAL"),
+            ownerAppUserId = obj.optNullString("owner_app_user_id"),
+            filterPayload = payloadMap,
+            version = obj.optInt("version", 1).coerceAtLeast(1)
+        )
+    }
+
+    private fun parseTagRef(obj: JSONObject): CrmTagRef = CrmTagRef(
+        tagId = obj.optString("tag_id", "").trim(),
+        code = obj.optString("code", "").trim(),
+        label = obj.optString("label", "").trim(),
+        colorKey = obj.optString("color_key", "blue").trim().ifEmpty { "blue" },
+        stageHint = obj.optNullString("stage_hint"),
+        sortOrder = obj.optInt("sort_order", 100),
+        isSystemSeed = obj.optBoolean("is_system_seed", false),
+        active = obj.optBoolean("active", true)
+    )
+
+    private fun parseCareCycleItem(
+        obj: JSONObject,
+        canManageCrm: Boolean,
+        fallbackFullName: String = "",
+        fallbackPrimaryPhone: String? = null,
+        fallbackDoNotContact: Boolean = false,
+        fallbackWorkerId: String? = null,
+        fallbackWorkerCode: String? = null
+    ): CrmCareCycleItem {
+        val rawOriginKind = obj.optNullString("offboarding_origin_kind")
+        val redactVendor = !canManageCrm && rawOriginKind.equals("VENDOR", ignoreCase = true)
+        return CrmCareCycleItem(
+            careCycleId = obj.optString("care_cycle_id", "").trim(),
+            contactId = obj.optString("contact_id", "").trim(),
+            fullName = obj.optString("full_name", "").trim().ifEmpty { fallbackFullName },
+            primaryPhone = obj.optNullString("primary_phone") ?: fallbackPrimaryPhone,
+            phoneMasked = obj.optBoolean("phone_masked", false),
+            doNotContact = obj.optBoolean("do_not_contact", fallbackDoNotContact),
+            workerId = obj.optNullString("worker_id") ?: fallbackWorkerId,
+            workerCode = obj.optNullString("worker_code") ?: fallbackWorkerCode,
+            queueState = obj.optString("queue_state", "ASSIGNED"),
+            stage = obj.optString("stage", "NEW"),
+            assignedAppUserId = obj.optNullString("assigned_app_user_id"),
+            assignedDisplayName = obj.optNullString("assigned_display_name"),
+            assignedAt = obj.optNullString("assigned_at"),
+            assignmentOrigin = obj.optNullString("assignment_origin"),
+            priorityReclaimDueAt = obj.optNullString("priority_reclaim_due_at"),
+            lastReclaimReason = obj.optNullString("last_reclaim_reason"),
+            reclaimedToPoolCount = obj.optInt("reclaimed_to_pool_count", 0),
+            firstAttemptAt = obj.optNullString("first_attempt_at"),
+            lastAttemptAt = obj.optNullString("last_attempt_at"),
+            lastMeaningfulTouchAt = obj.optNullString("last_meaningful_touch_at"),
+            lastOutcomeCode = obj.optNullString("last_outcome_code"),
+            nextActionDueAt = obj.optNullString("next_action_due_at"),
+            latestSourceChannel = obj.optNullString("latest_source_channel"),
+            targetProjectId = obj.optNullString("target_project_id"),
+            targetProjectName = obj.optNullString("target_project_name"),
+            targetIndustrialParkId = obj.optNullString("target_industrial_park_id"),
+            targetIndustrialParkName = obj.optNullString("target_industrial_park_name"),
+            hasNewInboundTouch = obj.optBoolean("has_new_inbound_touch", false),
+            reappliedAfterDnc = obj.optBoolean("reapplied_after_dnc", false),
+            offboardingOriginKind = if (redactVendor) null else rawOriginKind,
+            offboardingPartnerName = if (redactVendor) null else obj.optNullString("offboarding_partner_name"),
+            offboardingLastProjectName = obj.optNullString("offboarding_last_project_name"),
+            offboardingLastOffDate = obj.optNullString("offboarding_last_off_date"),
+            daysSinceOff = if (obj.has("days_since_off") && !obj.isNull("days_since_off")) {
+                obj.optInt("days_since_off", 0)
+            } else null,
+            offboardingLeaveReason = obj.optNullString("offboarding_leave_reason"),
+            stopCareProposedAt = obj.optNullString("stop_care_proposed_at"),
+            stopCareProposedByDisplayName = obj.optNullString("stop_care_proposed_by_display_name"),
+            stopCareProposedReasonCode = obj.optNullString("stop_care_proposed_reason_code"),
+            stopCareProposedNote = obj.optNullString("stop_care_proposed_note"),
+            archivedToStopCare = obj.optBoolean("archived_to_stop_care", false),
+            stopCareReasonCode = obj.optNullString("stop_care_reason_code"),
+            stopCareNote = obj.optNullString("stop_care_note"),
+            tags = obj.optJSONArray("tags").mapObjects(::parseTagRef),
+            version = obj.optInt("version", 1).coerceAtLeast(1),
+            createdAt = obj.optString("created_at", "")
+        )
+    }
+
+    fun buildLeadsQueryPath(filter: CrmLeadsFilterState, canManageCrm: Boolean): String {
+        val builder = "https://placeholder.local/api/crm/leads".toHttpUrl().newBuilder()
+        val effectivePoolView = if (canManageCrm) {
+            filter.poolView.uppercase(Locale.ROOT).takeIf {
+                it in setOf("MINE", "COMMON_POOL", "ASSIGNED", "STOP_CARE")
+            } ?: "MINE"
+        } else {
+            "MINE" // CRM_AGENT hard lock
+        }
+        builder.addQueryParameter("pool_view", effectivePoolView)
+        filter.stage?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("stage", it.uppercase(Locale.ROOT))
+        }
+        filter.scheduleFilter?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("schedule_filter", it.uppercase(Locale.ROOT))
+        }
+        val cleanTags = filter.tagIds.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct().take(50)
+        if (cleanTags.isNotEmpty()) {
+            builder.addQueryParameter("tag_ids", cleanTags.joinToString(","))
+        }
+        filter.sourceChannel?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("source_channel", it.uppercase(Locale.ROOT))
+        }
+        filter.targetProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("target_project_id", it)
+        }
+        filter.targetIndustrialParkId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("target_industrial_park_id", it)
+        }
+        filter.search.trim().takeIf { it.isNotEmpty() }?.take(120)?.let {
+            builder.addQueryParameter("search", it)
+        }
+        if (filter.onlyOverdue) {
+            builder.addQueryParameter("only_overdue", "true")
+        }
+        if (filter.onlyNewInbound) {
+            builder.addQueryParameter("only_new_inbound", "true")
+        }
+        if (filter.onlyStopCareProposed) {
+            builder.addQueryParameter("only_stop_care_proposed", "true")
+        }
+        filter.onlyWithPhone?.let {
+            builder.addQueryParameter("only_with_phone", it.toString())
+        }
+        builder.addQueryParameter("page", filter.page.coerceIn(1, 10_000).toString())
+        builder.addQueryParameter("page_size", filter.pageSize.coerceIn(1, 100).toString())
+        val built = builder.build()
+        val encodedQuery = built.encodedQuery
+        return if (encodedQuery.isNullOrEmpty()) "/api/crm/leads" else "/api/crm/leads?$encodedQuery"
+    }
+}
+
+class CrmService(
+    private val httpClient: BackendHttpClient
+) {
+    suspend fun fetchAccess(clearSessionOn401: Boolean = false): CrmAccess {
+        val json = httpClient.getJson(pathWithQuery = "/api/crm/access", clearSessionOn401 = clearSessionOn401)
+        return CrmContract.parseCrmAccess(json)
+    }
+
+    suspend fun fetchCatalogs(clearSessionOn401: Boolean = true): CrmCatalogs {
+        val json = httpClient.getJson(pathWithQuery = "/api/crm/catalogs", clearSessionOn401 = clearSessionOn401)
+        return CrmContract.parseCrmCatalogs(json)
+    }
+
+    suspend fun fetchNotifications(
+        limit: Int = 25,
+        stripPiiForBod: Boolean = false,
+        clearSessionOn401: Boolean = false
+    ): CrmNotificationsPage {
+        val safeLimit = limit.coerceIn(1, 100)
+        val json = httpClient.getJson(
+            pathWithQuery = "/api/crm/notifications?limit=$safeLimit",
+            clearSessionOn401 = clearSessionOn401
+        )
+        return CrmContract.parseCrmNotifications(json, stripPiiForBod = stripPiiForBod)
+    }
+
+    /**
+     * `POST /api/crm/notifications` uses `z.strictObject` WITHOUT `idempotency_key`!
+     * NEVER inject `"idempotency_key"` into `bodyJson`.
+     */
+    suspend fun markNotificationsRead(
+        notificationIds: List<String>? = null,
+        markAll: Boolean = false
+    ): Int {
+        val body = JSONObject()
+        if (markAll) {
+            body.put("mark_all", true)
+        } else {
+            val arr = JSONArray()
+            notificationIds.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.take(200).forEach { arr.put(it) }
+            body.put("notification_ids", arr)
+        }
+        val res = httpClient.postJson(path = "/api/crm/notifications", bodyJson = body)
+        return res.optJSONObject("data")?.optInt("unread_count", 0) ?: 0
+    }
+
+    suspend fun fetchLeads(
+        filter: CrmLeadsFilterState,
+        canManageCrm: Boolean,
+        clearSessionOn401: Boolean = true
+    ): CrmLeadsPage {
+        val path = CrmContract.buildLeadsQueryPath(filter, canManageCrm)
+        val json = httpClient.getJson(pathWithQuery = path, clearSessionOn401 = clearSessionOn401)
+        return CrmContract.parseLeadsPage(json, canManageCrm = canManageCrm)
+    }
+
+    /**
+     * `POST /api/crm/leads/phone-check` uses `z.strictObject` WITHOUT `idempotency_key`!
+     * NEVER inject `"idempotency_key"` into `bodyJson`.
+     */
+    suspend fun checkPhoneLive(phone: String): CrmPhoneCheckResult {
+        val body = JSONObject().put("phone", phone.trim())
+        val json = httpClient.postJson(path = "/api/crm/leads/phone-check", bodyJson = body)
+        return CrmContract.parsePhoneCheckResult(json)
+    }
+
+    suspend fun createManualLead(
+        input: CrmCreateLeadInput,
+        idempotencyKey: String
+    ): CrmCreateLeadResult {
+        val body = JSONObject()
+            .put("full_name", input.fullName.trim())
+            .put("phone", input.phone.trim())
+            .put("source_channel", input.sourceChannel)
+            .put("assign_to_self", input.assignToSelf)
+            .put("is_shared_phone", input.isSharedPhone)
+        input.desiredProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("desired_project_id", it) }
+        input.desiredIndustrialParkId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("desired_industrial_park_id", it) }
+        input.desiredProvinceId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("desired_province_id", it) }
+        input.areaText?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("area_text", it.take(200)) }
+        input.demandNote?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("demand_note", it.take(1000)) }
+        input.birthYear?.takeIf { it in 1940..2020 }?.let { body.put("birth_year", it) }
+        input.gender?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("gender", it.take(32)) }
+
+        val json = httpClient.postJson(
+            path = "/api/crm/leads",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmCreateLeadResult(
+            contactId = data.optString("contact_id", ""),
+            careCycleId = data.optString("care_cycle_id", ""),
+            queueState = data.optString("queue_state", "ASSIGNED"),
+            stage = data.optString("stage", "NEW"),
+            dedupOutcome = data.optString("dedup_outcome", "NEW_CONTACT_AND_CYCLE"),
+            reappliedAfterDnc = data.optBoolean("reapplied_after_dnc", false),
+            replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    suspend fun fetchLeadDetail(
+        careCycleId: String,
+        canManageCrm: Boolean
+    ): CrmCareCycleDetail {
+        val cleanId = careCycleId.trim()
+        val json = httpClient.getJson(pathWithQuery = "/api/crm/leads/$cleanId")
+        return CrmContract.parseCareCycleDetail(json, canManageCrm = canManageCrm)
+    }
+
+    /**
+     * Verified contract: `POST /api/crm/leads/{careCycleId}/attempts` (NEVER `/activities`!).
+     * Attaches `Idempotency-Key` in HTTP header ONLY.
+     */
+    suspend fun recordContactAttempt(
+        careCycleId: String,
+        input: CrmRecordAttemptInput,
+        canManageCrm: Boolean,
+        idempotencyKey: String
+    ): CrmRecordAttemptResult {
+        val safeOutcome = if (!canManageCrm && input.outcomeCode == "CONNECTED_DO_NOT_CONTACT") {
+            "CONNECTED_NOT_INTERESTED"
+        } else {
+            input.outcomeCode
+        }
+        val body = JSONObject()
+            .put("expected_version", input.expectedVersion.coerceAtLeast(1))
+            .put("channel", input.channel)
+            .put("direction", input.direction)
+            .put("outcome_code", safeOutcome)
+            .put("is_meaningful_two_way", safeOutcome in CrmContract.MEANINGFUL_OUTCOMES)
+        input.summaryNote?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("summary_note", it.take(2000)) }
+        input.nextActionDueAt?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("next_action_due_at", it) }
+        val safeNewStage = input.newStage?.takeIf { canManageCrm || it != "CLOSED_NO_CONVERT" }
+        safeNewStage?.takeIf { it.isNotBlank() && it != "CONVERTED" }?.let { body.put("new_stage", it) }
+        if (canManageCrm && input.markDoNotContact) {
+            body.put("mark_do_not_contact", true)
+            input.dncReason?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("dnc_reason", it.take(500)) }
+        }
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/${careCycleId.trim()}/attempts",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmRecordAttemptResult(
+            attemptId = data.optString("attempt_id", ""),
+            careCycleId = data.optString("care_cycle_id", careCycleId),
+            queueState = data.optString("queue_state", "ASSIGNED"),
+            stage = data.optString("stage", "CONTACTING"),
+            version = data.optInt("version", input.expectedVersion + 1),
+            doNotContact = data.optBoolean("do_not_contact", false)
+        )
+    }
+
+    /**
+     * Verified contract: `POST /api/crm/leads/{careCycleId}/appointments` for BOTH create & update (`NO PATCH`!).
+     */
+    suspend fun upsertAppointment(
+        careCycleId: String,
+        input: CrmUpsertAppointmentInput,
+        idempotencyKey: String
+    ): JSONObject {
+        val body = JSONObject()
+            .put("appointment_kind", input.appointmentKind)
+            .put("status", input.status)
+            .put("scheduled_at", input.scheduledAt.trim())
+        if (!input.appointmentId.isNullOrBlank()) {
+            body.put("appointment_id", input.appointmentId.trim())
+            body.put("expected_version", (input.expectedVersion ?: 1).coerceAtLeast(1))
+        }
+        input.targetProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("target_project_id", it) }
+        input.targetIndustrialParkId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("target_industrial_park_id", it) }
+        input.handoffPhone?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("handoff_phone", it) }
+        input.note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(1000)) }
+
+        return httpClient.postJson(
+            path = "/api/crm/leads/${careCycleId.trim()}/appointments",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+    }
+
+    suspend fun convertByCccd(
+        careCycleId: String,
+        input: CrmConvertByCccdInput,
+        idempotencyKey: String
+    ): CrmConvertByCccdResult {
+        val body = JSONObject()
+            .put("cccd", input.cccd.trim())
+            .put("display_name", input.displayName.trim())
+        input.dateOfBirthIso?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("date_of_birth", it) }
+        input.gender?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("gender", it.take(32)) }
+        input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("phone", it) }
+        input.address?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("address", it.take(500)) }
+        input.targetProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("target_project_id", it) }
+        input.note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(1000)) }
+
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/${careCycleId.trim()}/convert-tier1",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        val conv = data.optJSONObject("conversion") ?: JSONObject()
+        return CrmConvertByCccdResult(
+            conversionId = conv.optString("conversion_id", ""),
+            status = conv.optString("status", "WAITING_ENTRY"),
+            workerId = data.optString("worker_id", ""),
+            workerCode = data.optNullString("worker_code"),
+            createdNewWorker = data.optBoolean("created_new_worker", false)
+        )
+    }
+
+    suspend fun updateCycleTags(
+        careCycleIds: List<String>,
+        tagIds: List<String>,
+        mode: String = "SET",
+        idempotencyKey: String
+    ): Int {
+        val cycleArr = JSONArray().apply { careCycleIds.forEach { put(it.trim()) } }
+        val tagArr = JSONArray().apply { tagIds.forEach { put(it.trim()) } }
+        val body = JSONObject()
+            .put("care_cycle_ids", cycleArr)
+            .put("tag_ids", tagArr)
+            .put("mode", mode)
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/tags",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        return json.optJSONObject("data")?.optInt("updated_count", 0) ?: 0
+    }
+
+    suspend fun manageStopCare(
+        action: String,
+        careCycleIds: List<String>,
+        reasonCode: String? = null,
+        note: String? = null,
+        canManageCrm: Boolean,
+        idempotencyKey: String
+    ): Int {
+        val arr = JSONArray().apply { careCycleIds.forEach { put(it.trim()) } }
+        val body = JSONObject()
+            .put("action", action)
+            .put("care_cycle_ids", arr)
+        val safeReason = if (!canManageCrm && reasonCode == "DISCIPLINARY_OR_INELIGIBLE") {
+            "OTHER"
+        } else {
+            reasonCode
+        }
+        safeReason?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("reason_code", it) }
+        note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(500)) }
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/stop-care",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        return json.optJSONObject("data")?.optInt("processed_count", 0) ?: 0
+    }
+
+    /**
+     * Verified exact route: `POST /api/crm/disputes/lookup` (`z.strictObject` — NEVER inject `idempotency_key` in body!).
+     */
+    suspend fun lookupEntriesForDispute(
+        phoneOrCccd: String? = null,
+        careCycleId: String? = null
+    ): List<CrmDisputeLookupItem> {
+        val body = JSONObject()
+        phoneOrCccd?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("phone_or_cccd", it) }
+        careCycleId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("care_cycle_id", it) }
+        val json = httpClient.postJson(path = "/api/crm/disputes/lookup", bodyJson = body)
+        return CrmContract.parseDisputeLookupItems(json)
+    }
+
+    suspend fun fetchDisputes(
+        status: String? = null,
+        page: Int = 1,
+        pageSize: Int = 20
+    ): CrmDisputesPage {
+        val builder = "https://placeholder.local/api/crm/disputes".toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.coerceIn(1, 10_000).toString())
+            .addQueryParameter("page_size", pageSize.coerceIn(1, 100).toString())
+        status?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("status", it)
+        }
+        val query = builder.build().encodedQuery
+        val path = if (query.isNullOrEmpty()) "/api/crm/disputes" else "/api/crm/disputes?$query"
+        val json = httpClient.getJson(pathWithQuery = path)
+        return CrmContract.parseDisputesPage(json)
+    }
+
+    suspend fun createDispute(
+        entryId: String,
+        reason: String,
+        careCycleId: String? = null,
+        idempotencyKey: String
+    ): JSONObject {
+        val body = JSONObject()
+            .put("entry_id", entryId.trim())
+            .put("reason", reason.trim())
+        careCycleId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("care_cycle_id", it) }
+        return httpClient.postJson(
+            path = "/api/crm/disputes",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+    }
+
+    suspend fun fetchSavedPresets(): List<CrmFilterPreset> {
+        val json = httpClient.getJson(pathWithQuery = "/api/crm/policy")
+        return CrmContract.parsePresetsFromPolicyResponse(json)
+    }
+
+    suspend fun saveFilterPreset(
+        name: String,
+        filterPayload: Map<String, String>,
+        scopeKind: String = "PERSONAL",
+        presetId: String? = null,
+        expectedVersion: Int? = null,
+        idempotencyKey: String
+    ): CrmFilterPreset {
+        val fpJson = JSONObject()
+        filterPayload.forEach { (k, v) -> if (v.isNotEmpty()) fpJson.put(k, v) }
+        val body = JSONObject()
+            .put("name", name.trim().take(120))
+            .put("scope_kind", scopeKind)
+            .put("filter_payload", fpJson)
+        if (!presetId.isNullOrBlank()) {
+            body.put("preset_id", presetId.trim())
+            body.put("expected_version", (expectedVersion ?: 1).coerceAtLeast(1))
+        }
+        val json = httpClient.postJson(
+            path = "/api/crm/presets",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmContract.parseFilterPreset(data)
+    }
+
+    suspend fun deleteFilterPreset(
+        presetId: String,
+        expectedVersion: Int,
+        idempotencyKey: String
+    ) {
+        val safeVersion = expectedVersion.coerceAtLeast(1)
+        httpClient.deleteJson(
+            path = "/api/crm/presets/${presetId.trim()}?expected_version=$safeVersion",
+            bodyJson = null,
+            idempotencyKey = idempotencyKey
+        )
+    }
+}

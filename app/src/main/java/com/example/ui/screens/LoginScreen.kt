@@ -43,9 +43,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,8 +85,7 @@ enum class LoginAccountType(
     val label: String,
     val storageAccountType: String
 ) {
-    HRP("HRP", SavedLoginAccount.ACCOUNT_TYPE_HRP),
-    PARTNER("Vendor / CTV", SavedLoginAccount.ACCOUNT_TYPE_PARTNER)
+    HRP("HRP", SavedLoginAccount.ACCOUNT_TYPE_HRP)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,10 +105,10 @@ fun LoginScreen(
     val hapticFeedback = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
 
-    var selectedAccountType by remember { mutableStateOf(LoginAccountType.HRP) }
-    val visibleSavedAccounts = remember(savedAccounts, selectedAccountType) {
+    val selectedAccountType = LoginAccountType.HRP
+    val visibleSavedAccounts = remember(savedAccounts) {
         savedAccounts.filter {
-            SavedLoginAccount.normalizeAccountType(it.accountType) == selectedAccountType.storageAccountType
+            SavedLoginAccount.normalizeAccountType(it.accountType) == SavedLoginAccount.ACCOUNT_TYPE_HRP
         }
     }
     val latestSaved = visibleSavedAccounts.firstOrNull()
@@ -124,7 +120,7 @@ fun LoginScreen(
     var showPassword by remember { mutableStateOf(false) }
     val submitInteractionSource = remember { MutableInteractionSource() }
 
-    LaunchedEffect(visibleSavedAccounts, selectedAccountType) {
+    LaunchedEffect(visibleSavedAccounts) {
         if (!hasManualEdit) {
             val top = visibleSavedAccounts.firstOrNull()
             identifier = top?.identifier.orEmpty()
@@ -341,69 +337,14 @@ fun LoginScreen(
                     }
                 }
 
-                // --- Chọn loại tài khoản ---
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .testTag("login_account_type_row")
-                ) {
-                    LoginAccountType.entries.forEachIndexed { index, type ->
-                        SegmentedButton(
-                            selected = selectedAccountType == type,
-                            onClick = {
-                                if (selectedAccountType != type) {
-                                    HrpHaptics.tick(hapticFeedback)
-                                    focusManager.clearFocus()
-                                    selectedAccountType = type
-                                    val targetLatest = savedAccounts.firstOrNull {
-                                        SavedLoginAccount.normalizeAccountType(it.accountType) == type.storageAccountType
-                                    }
-                                    identifier = targetLatest?.identifier.orEmpty()
-                                    password = targetLatest?.password.orEmpty()
-                                    hasManualEdit = false
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = LoginAccountType.entries.size
-                            ),
-                            modifier = Modifier.testTag("login_type_${type.name}")
-                        ) {
-                            Text(
-                                text = type.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = identifier,
                     onValueChange = {
                         hasManualEdit = true
                         identifier = it
                     },
-                    label = {
-                        Text(
-                            if (selectedAccountType == LoginAccountType.PARTNER) {
-                                "Mã Vendor / CTV"
-                            } else {
-                                "Email hoặc ID nhân viên"
-                            }
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            if (selectedAccountType == LoginAccountType.PARTNER) {
-                                "Nhập mã tài khoản"
-                            } else {
-                                "Nhập email hoặc mã ID"
-                            }
-                        )
-                    },
+                    label = { Text("Email hoặc ID nhân viên") },
+                    placeholder = { Text("Nhập email hoặc mã ID") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Person,

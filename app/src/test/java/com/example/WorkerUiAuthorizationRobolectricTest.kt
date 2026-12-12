@@ -6472,9 +6472,10 @@ class WorkerUiAuthorizationRobolectricTest {
         Thread.sleep(150)
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
+        val nullActorSnapshot = synchronized(recordedPaths) { recordedPaths.toList() }
         assertTrue(
-            "When currentActor == null, privileged-edit / retry / upload / detail / loadMore must make 0 network requests, but saw: $recordedPaths",
-            recordedPaths.isEmpty()
+            "When currentActor == null, privileged-edit / retry / upload / detail / loadMore must make 0 network requests, but saw: $nullActorSnapshot",
+            nullActorSnapshot.isEmpty()
         )
 
         // Part 2: Actor logged in WITHOUT document_upload capability -> retryDirectEditDocument and document-only submitDirectEdit make 0 network requests
@@ -6503,7 +6504,7 @@ class WorkerUiAuthorizationRobolectricTest {
         Thread.sleep(150)
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
-        val uploadOrEditRequests = recordedPaths.filter {
+        val uploadOrEditRequests = synchronized(recordedPaths) { recordedPaths.toList() }.filter {
             it.contains("/documents") || it.contains("/privileged-edit") || it.contains("/entries/")
         }
         assertTrue(
@@ -6758,13 +6759,14 @@ class WorkerUiAuthorizationRobolectricTest {
             allowedWorkerTabs = emptyList()
         )
 
-        // 1-3. Main menu no longer contains NEW_ENTRY; RECRUITMENT replaces it, and empty-capability actors hide DASHBOARD
+        // 1-3. Main menu priority order (`[DASHBOARD, CRM?, WORKERS?, ATTENDANCE, WORK_REPORTS, RECRUITMENT]`),
+        // never contains NEW_ENTRY, and legacy 404 hosts (`isHomeSummaryAvailable = false`) hide DASHBOARD for empty-capability actors
         assertEquals(
             listOf(
                 com.example.ui.MainDestination.DASHBOARD,
-                com.example.ui.MainDestination.WORK_REPORTS,
-                com.example.ui.MainDestination.ATTENDANCE,
                 com.example.ui.MainDestination.WORKERS,
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(fullActor)
@@ -6772,20 +6774,29 @@ class WorkerUiAuthorizationRobolectricTest {
         assertEquals(
             listOf(
                 com.example.ui.MainDestination.DASHBOARD,
-                com.example.ui.MainDestination.WORK_REPORTS,
-                com.example.ui.MainDestination.ATTENDANCE,
                 com.example.ui.MainDestination.WORKERS,
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(noNewEntryActor)
         )
         assertEquals(
             listOf(
-                com.example.ui.MainDestination.WORK_REPORTS,
+                com.example.ui.MainDestination.DASHBOARD,
                 com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
                 com.example.ui.MainDestination.RECRUITMENT
             ),
             com.example.ui.resolveMainNavigationDestinations(noWorkerTabsActor)
+        )
+        assertEquals(
+            listOf(
+                com.example.ui.MainDestination.ATTENDANCE,
+                com.example.ui.MainDestination.WORK_REPORTS,
+                com.example.ui.MainDestination.RECRUITMENT
+            ),
+            com.example.ui.resolveMainNavigationDestinations(noWorkerTabsActor, isHomeSummaryAvailable = false)
         )
         assertFalse(com.example.ui.resolveMainNavigationDestinations(fullActor).contains(com.example.ui.MainDestination.NEW_ENTRY))
 
@@ -10006,7 +10017,13 @@ class WorkerUiAuthorizationRobolectricTest {
             selfRecruiterSuggestion = null,
             allowedWorkerTabs = listOf("uploader")
         )
-        assertFalse(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.DASHBOARD))
+        assertTrue(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.DASHBOARD))
+        assertFalse(
+            com.example.ui.resolveMainNavigationDestinations(
+                uploaderCreator,
+                isHomeSummaryAvailable = false
+            ).contains(com.example.ui.MainDestination.DASHBOARD)
+        )
         assertTrue(com.example.ui.resolveMainNavigationDestinations(uploaderCreator).contains(com.example.ui.MainDestination.WORKERS))
 
         composeTestRule.setContent {
@@ -11516,21 +11533,46 @@ class WorkerUiAuthorizationRobolectricTest {
                             {
                               "ok": true,
                               "actor": {
-                                "app_user_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
-                                "display_name": "VD DHR",
-                                "capabilities": [],
+                                "app_user_id": "11111111-aaaa-4bbb-8ccc-dddddddddddd",
+                                "display_name": "Nhân viên HRP",
+                                "capabilities": ["entry_read"],
                                 "scopes": [],
-                                "self_recruiter_suggestion": null,
-                                "partner_account": {
-                                  "partner_kind": "VENDOR",
-                                  "partner_code": "dhr.vd",
-                                  "account_state": "ACTIVE",
-                                  "must_change_password": false
-                                }
+                                "self_recruiter_suggestion": null
                               }
                             }
                             """.trimIndent()
                         )
+                }
+                if (path.startsWith("/api/direct-entry/session")) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "11111111-aaaa-4bbb-8ccc-dddddddddddd",
+                                "display_name": "Nhân viên HRP",
+                                "capabilities": ["entry_read"],
+                                "scopes": [],
+                                "allowed_worker_tabs": []
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                }
+                if (path == "/api/auth/session") {
+                    return MockResponse()
+                        .setResponseCode(401)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":false,"code":"UNAUTHENTICATED"}""")
+                }
+                if (path.startsWith("/api/")) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"data":{"unread_count":0,"items":[]}}""")
                 }
                 if (path.startsWith("/api/partner/recruitment/summary")) {
                     return MockResponse()
@@ -11612,39 +11654,38 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Launches straight to LoginScreen (no pre-login public jobs portal or back button)
+        // Launches straight to HRP-only LoginScreen (no Partner portal toggle, no pre-login public jobs portal)
         composeTestRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("login_account_type_row").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("login_type_HRP").assertIsDisplayed().assertIsEnabled().assertIsSelected()
-        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsDisplayed().assertIsEnabled()
+        composeTestRule.onNodeWithTag("login_account_type_row").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_type_HRP").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
         composeTestRule.onNodeWithTag("login_type_WORKER").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Vendor / CTV").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Mã Vendor / CTV").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Đối tác", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("NLĐ").assertDoesNotExist()
         composeTestRule.onNodeWithTag("login_back_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("public_jobs_screen").assertDoesNotExist()
         composeTestRule.onNodeWithTag("prelogin_bottom_nav_jobs").assertDoesNotExist()
         assertTrue(publicRecordedPaths.isEmpty())
 
-        // Switch to Vendor / CTV -> changes field label and submits login_mode = "partner"
-        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsSelected()
-        composeTestRule.onNodeWithText("Mã Vendor / CTV", useUnmergedTree = true).assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("login_identifier_input").performTextReplacement("dhr.vd")
+        // Submits HRP credentials without login_mode = "partner" and lands on Công & Phép (ATTENDANCE)
+        composeTestRule.onNodeWithTag("login_identifier_input").performTextReplacement("nv.hrp@hrpartner.vn")
         composeTestRule.onNodeWithTag("login_password_input").performTextReplacement("Secret#123")
         composeTestRule.onNodeWithTag("login_submit_button").performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.isPartner == true
+            !vm.loginBusy.value && vm.currentActor.value != null
         }
         composeTestRule.waitForIdle()
 
         assertEquals(1, loginPayloads.size)
         val loginBody = JSONObject(loginPayloads.single())
-        assertEquals("dhr.vd", loginBody.getString("email"))
-        assertEquals("partner", loginBody.getString("login_mode"))
+        assertEquals("nv.hrp@hrpartner.vn", loginBody.getString("email"))
+        assertFalse("HRP LoginScreen must never send login_mode", loginBody.has("login_mode"))
         assertTrue(internalRecordedPaths.any { it == "/api/auth/login" })
+        assertEquals(com.example.ui.MainDestination.ATTENDANCE, vm.currentDestination.value)
     }
 
     @Test
@@ -11787,12 +11828,11 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Switch to Partner login mode and submit Vendor credentials
-        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("login_identifier_input").performTextReplacement("dhr.vd")
-        composeTestRule.onNodeWithTag("login_password_input").performTextReplacement("Secret#123")
-        composeTestRule.onNodeWithTag("login_submit_button").performClick()
+        // Partner login portal UI is removed from LoginScreen; exercise PartnerPortalRootScreen via ViewModel login contract
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
+        }
 
         // WITHOUT clicking "Áp dụng bộ lọc", Vendor lands on Tổng quan and auto-fetches recruitment summary
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -12083,8 +12123,10 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. Default HRP tab shows ONLY HRP saved chips, hides Partner chips, and auto-fills latest HRP account
-        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
+        // 1. LoginScreen is strictly HRP-only: Partner toggle hidden, legacy Partner saved accounts hidden
+        composeTestRule.onNodeWithTag("login_account_type_row").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Vendor / CTV").assertDoesNotExist()
         composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
             .performScrollTo()
@@ -12094,42 +12136,12 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("login_identifier_input")
             .assertTextContains("nv.hrp@hrpartner.vn")
 
-        // 2. Tap PARTNER tab -> shows ONLY Partner saved chips, hides HRP chips, and auto-fills latest Partner account
-        composeTestRule.onNodeWithTag("login_type_PARTNER").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("login_type_PARTNER").assertIsSelected()
-        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("login_identifier_input")
-            .assertTextContains("dhr.vd")
-
-        // 3. Tap remove on a Partner saved chip -> triggers onRemoveSavedAccountForType(id, LoginAccountType.PARTNER)
-        composeTestRule.onNodeWithTag("remove_saved_account_ctv.an")
+        // 2. Tap remove on an HRP saved chip -> triggers onRemoveSavedAccountForType(id, LoginAccountType.HRP)
+        composeTestRule.onNodeWithTag("remove_saved_account_ql.hrp@hrpartner.vn")
             .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
-        assertEquals(listOf("ctv.an" to LoginAccountType.PARTNER), removedForType)
-
-        // 4. Tap HRP tab -> restores HRP saved chips and auto-fills latest HRP account
-        composeTestRule.onNodeWithTag("login_type_HRP").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("login_type_HRP").assertIsSelected()
-        composeTestRule.onNodeWithTag("saved_account_chip_nv.hrp@hrpartner.vn")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("saved_account_chip_ql.hrp@hrpartner.vn")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("saved_account_chip_dhr.vd").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_account_chip_ctv.an").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("login_identifier_input")
-            .assertTextContains("nv.hrp@hrpartner.vn")
+        assertEquals(listOf("ql.hrp@hrpartner.vn" to LoginAccountType.HRP), removedForType)
     }
 
     @Test
