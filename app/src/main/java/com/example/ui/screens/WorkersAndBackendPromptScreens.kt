@@ -80,7 +80,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -167,6 +166,7 @@ import com.example.data.WorkerSourceMode
 import com.example.data.WorkerTransferNotificationItem
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
+import com.example.ui.components.HrpCompactFab
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpInitialsAvatar
@@ -3540,32 +3540,17 @@ fun WorkersAndDirectEntryScreen(
         }
 
         if (showCreateEntryFab) {
-            ExtendedFloatingActionButton(
+            HrpCompactFab(
+                label = "Cấp mới",
                 onClick = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
                     HrpHaptics.tick(haptic)
                     onOpenNewEntryScreen()
                 },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = Color.White,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Cấp mới",
-                        fontWeight = FontWeight.Bold
-                    )
-                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
-                    .heightIn(min = 48.dp)
                     .testTag("go_to_new_entry_from_workers")
             )
         }

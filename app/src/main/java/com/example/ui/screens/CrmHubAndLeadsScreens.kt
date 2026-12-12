@@ -48,7 +48,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,6 +100,7 @@ import com.example.data.CrmUpsertAppointmentInput
 import com.example.data.HomeContract
 import com.example.data.PendingCrmDialSession
 import com.example.ui.MiniBiViewModel
+import com.example.ui.components.HrpCompactFab
 import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpStatusBadge
 import com.example.ui.components.HrpTonalChip
@@ -1079,27 +1079,12 @@ private fun CrmLeadsWorkspaceContent(
         }
         }
 
-        ExtendedFloatingActionButton(
+        HrpCompactFab(
+            label = "Thêm Lead",
             onClick = onOpenNewLead,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = Color.White,
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            },
-            text = {
-                Text(
-                    text = "Thêm Lead",
-                    fontWeight = FontWeight.Bold
-                )
-            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-                .heightIn(min = 48.dp)
                 .testTag("crm_open_new_lead_sheet_button")
         )
     }

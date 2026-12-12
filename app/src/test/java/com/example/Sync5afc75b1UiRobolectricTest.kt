@@ -1,7 +1,20 @@
 package com.example
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.sp
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyDescendant
@@ -958,5 +971,222 @@ class Sync5afc75b1UiRobolectricTest {
         composeTestRule.onNodeWithTag("test_tab_list").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         assertEquals("LIST", selected.value)
+    }
+
+    @Test
+    fun `V1_0_3_12122026 micro-polish - showBanner is visible immediately, resets on new banner, survives welcome-name swap, and auto-dismisses after 3s`() {
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+        }
+        val (vm, _, _) = setupVm(dispatcher)
+
+        assertEquals(3_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
+
+        // 1. Synchronous visibility + welcome-name resolution race fix
+        vm.showBanner("Xin chào HRP-0008")
+        assertEquals("Xin chào HRP-0008", vm.statusBannerMessage.value)
+
+        // Advance 1.0s: still showing, then resolve full name in-place
+        ShadowLooper.idleMainLooper(1_000L, TimeUnit.MILLISECONDS)
+        assertEquals("Xin chào HRP-0008", vm.statusBannerMessage.value)
+        vm.updateWelcomeBannerIfStillShowing("HRP-0008", "Nguyễn Thị Mây")
+        assertEquals("Xin chào Nguyễn Thị Mây", vm.statusBannerMessage.value)
+
+        // Advance 2.1s more (total 3.1s from login banner): MUST auto-dismiss to null!
+        ShadowLooper.idleMainLooper(2_100L, TimeUnit.MILLISECONDS)
+        assertNull("Welcome banner updated with full name must still auto-dismiss after 3s", vm.statusBannerMessage.value)
+
+        // 2. Subsequent showBanner resets the 3s timer cleanly
+        vm.showBanner("Thông báo 1")
+        assertEquals("Thông báo 1", vm.statusBannerMessage.value)
+        ShadowLooper.idleMainLooper(2_200L, TimeUnit.MILLISECONDS)
+        assertEquals("Thông báo 1", vm.statusBannerMessage.value)
+
+        vm.showBanner("Thông báo 2")
+        assertEquals("Thông báo 2", vm.statusBannerMessage.value)
+        // 1.5s after 2nd banner (3.7s after 1st): old timer MUST have been cancelled so 2nd banner stays visible
+        ShadowLooper.idleMainLooper(1_500L, TimeUnit.MILLISECONDS)
+        assertEquals("Thông báo 2", vm.statusBannerMessage.value)
+
+        // 1.6s more (3.1s after 2nd banner): auto-dismissed to null
+        ShadowLooper.idleMainLooper(1_600L, TimeUnit.MILLISECONDS)
+        assertNull("Replaced banner must auto-dismiss 3s after the latest showBanner call", vm.statusBannerMessage.value)
+
+        // 3. Manual clearBanner dismisses immediately
+        vm.showBanner("Lỗi tạm thời", isError = true)
+        assertEquals("Lỗi tạm thời", vm.statusBannerMessage.value)
+        assertTrue(vm.statusBannerIsError.value)
+        vm.clearBanner()
+        assertNull(vm.statusBannerMessage.value)
+        assertFalse(vm.statusBannerIsError.value)
+    }
+
+    @Test
+    fun `V1_0_3_12122026 micro-polish - Home at 360dp renders full Chua cham cong and 2-line Card 0 subtitle with zero truncation`() {
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "11111111-2222-4333-8444-555555555592",
+                                "display_name": "Nguyễn Thị Mây",
+                                "capabilities": ["entry_read", "report_view"],
+                                "scopes": [{"kind": "own", "reference": "own", "valid_from": "2026-01-01", "valid_to": null}],
+                                "allowed_worker_tabs": ["recruited"]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path.startsWith("/api/home/summary") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "generated_at": "2026-12-12T08:35:00.000Z",
+                                "today_vn": "2026-12-12",
+                                "actor": { "app_user_id": "11111111-2222-4333-8444-555555555592", "display_name": "Nguyễn Thị Mây", "employee_code": "HRP-0008" },
+                                "capabilities": {
+                                  "has_recruitment_reporting_scope": true,
+                                  "can_operate_crm": false,
+                                  "can_direct_entry": true,
+                                  "is_project_manager": false,
+                                  "can_access_leave": true,
+                                  "allowed_worker_tabs": ["recruited"]
+                                },
+                                "cards_status": { "profile_banner": "ok", "card_attendance_self": "ok" },
+                                "profile_banner": {
+                                  "profile_state": "LINKED",
+                                  "read_only": true,
+                                  "href": "/profile",
+                                  "missing_fields": ["phone", "contact_email", "address", "job_title", "cccd", "bank", "dob"],
+                                  "missing_count": 7,
+                                  "is_complete": false,
+                                  "person_id": "p-08",
+                                  "employee_code": "HRP-0008"
+                                },
+                                "card_attendance_self": {
+                                  "today_vn": "2026-12-12",
+                                  "today_checkin": { "checked_in": false, "checkin_count": 0 },
+                                  "month_attendance": { "year_month": "2026-12", "checked_in_days": 7, "total_checkins": 14, "approved_leave_days_units": 0, "approved_explanations_count": 0 },
+                                  "leave": { "profile_configured": false, "employment_status": "PROBATION", "available_units": 0, "reserved_units": 0, "pending_requests_count": 0, "carry_over_units": 0 },
+                                  "my_explanations": { "pending_count": 0, "today_eligible_missing_or_late_count": 4 },
+                                  "my_work_reports": { "has_obligations": false, "active_count": 0, "overdue_count": 0, "rejected_count": 0, "items": [] },
+                                  "bulletins": { "unread_count": 0, "items": [] }
+                                }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+        val (vm, _, _) = setupVm(dispatcher)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(modifier = Modifier.width(360.dp)) {
+                    MiniBiAppRoot(viewModel = vm)
+                }
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.currentActor.value != null
+        }
+        composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.homeSummary.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        // Card 0 read-only subtitle allows >= 2 lines with softWrap and full copy (no 1-line "cập n..." truncation)
+        val card0Node = composeTestRule
+            .onNodeWithTag("home_profile_banner_readonly_subtitle", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val card0Layouts = mutableListOf<TextLayoutResult>()
+        card0Node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(card0Layouts)
+        assertTrue("Card 0 subtitle must expose TextLayoutResult", card0Layouts.isNotEmpty())
+        val card0Layout = card0Layouts.first()
+        assertEquals(com.example.data.MANDATORY_PROFILE_READ_ONLY_COPY, card0Layout.layoutInput.text.text)
+        assertTrue("Card 0 subtitle must allow maxLines >= 2 (got ${card0Layout.layoutInput.maxLines})", card0Layout.layoutInput.maxLines >= 2)
+        assertTrue("Card 0 subtitle must wrap cleanly", card0Layout.layoutInput.softWrap)
+        assertEquals(12.sp, card0Layout.layoutInput.style.fontSize)
+        assertEquals(16.sp, card0Layout.layoutInput.style.lineHeight)
+        assertFalse("Card 0 subtitle must not overflow height at 360dp", card0Layout.didOverflowHeight)
+
+        // Numeric vs text KPI classification helper
+        assertFalse(com.example.ui.screens.isCompactNumericKpiValue("Chưa chấm công"))
+        assertFalse(com.example.ui.screens.isCompactNumericKpiValue("Chưa cài"))
+        assertTrue(com.example.ui.screens.isCompactNumericKpiValue("7 ngày"))
+        assertTrue(com.example.ui.screens.isCompactNumericKpiValue("14"))
+
+        // Công việc & Cá nhân renders full "Chưa chấm công" with maxLines >= 2, compact font, no ellipsis
+        composeTestRule.onNodeWithTag("home_workspace_lazy_column")
+            .performScrollToNode(hasTestTag("home_card_attendance_self"))
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Chưa chấm công", useUnmergedTree = true).assertIsDisplayed()
+        val checkinNode = composeTestRule
+            .onNodeWithTag("home_kpi_today_checkin_value", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val checkinLayouts = mutableListOf<TextLayoutResult>()
+        checkinNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(checkinLayouts)
+        assertTrue("Today check-in KPI must expose TextLayoutResult", checkinLayouts.isNotEmpty())
+        val checkinLayout = checkinLayouts.first()
+        assertEquals("Chưa chấm công", checkinLayout.layoutInput.text.text)
+        assertTrue("Today check-in KPI must allow maxLines >= 2 (got ${checkinLayout.layoutInput.maxLines})", checkinLayout.layoutInput.maxLines >= 2)
+        assertTrue("Today check-in KPI must wrap cleanly", checkinLayout.layoutInput.softWrap)
+        assertTrue("Text KPI font size should be 13.5sp..15sp (got ${checkinLayout.layoutInput.style.fontSize})", checkinLayout.layoutInput.style.fontSize.value in 13.5f..15f)
+        assertEquals(TextOverflow.Clip, checkinLayout.layoutInput.overflow)
+        assertFalse("Chưa chấm công must NOT overflow height at 360dp", checkinLayout.didOverflowHeight)
+    }
+
+    @Test
+    fun `V1_0_3_12122026 micro-polish - HrpCompactFab renders Cap moi and Them Lead at compact 44dp height`() {
+        var workersClicks = 0
+        var crmClicks = 0
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column {
+                    com.example.ui.components.HrpCompactFab(
+                        label = "Cấp mới",
+                        onClick = { workersClicks++ },
+                        modifier = Modifier.testTag("go_to_new_entry_from_workers")
+                    )
+                    com.example.ui.components.HrpCompactFab(
+                        label = "Thêm Lead",
+                        onClick = { crmClicks++ },
+                        modifier = Modifier.testTag("crm_open_new_lead_sheet_button")
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val capMoiNode = composeTestRule.onNodeWithTag("go_to_new_entry_from_workers").assertIsDisplayed()
+        val themLeadNode = composeTestRule.onNodeWithTag("crm_open_new_lead_sheet_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("Cấp mới", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Thêm Lead", useUnmergedTree = true).assertIsDisplayed()
+
+        val capMoiHeight = capMoiNode.getUnclippedBoundsInRoot().height
+        val themLeadHeight = themLeadNode.getUnclippedBoundsInRoot().height
+        assertTrue("Cấp mới FAB height ($capMoiHeight) must be within 44dp..46dp", capMoiHeight >= 44.dp && capMoiHeight <= 46.dp)
+        assertTrue("Thêm Lead FAB height ($themLeadHeight) must be within 44dp..46dp", themLeadHeight >= 44.dp && themLeadHeight <= 46.dp)
+
+        capMoiNode.performClick()
+        themLeadNode.performClick()
+        assertEquals(1, workersClicks)
+        assertEquals(1, crmClicks)
     }
 }

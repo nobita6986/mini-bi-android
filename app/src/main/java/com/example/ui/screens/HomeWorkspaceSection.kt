@@ -359,7 +359,7 @@ fun HomeWorkspaceSection(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_workspace_lazy_column"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (summary == null) {
@@ -368,6 +368,7 @@ fun HomeWorkspaceSection(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
                                 .hrpCardSurface()
                                 .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -384,6 +385,7 @@ fun HomeWorkspaceSection(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
                                 .hrpCardSurface()
                                 .padding(16.dp)
                                 .testTag("home_unavailable_alert"),
@@ -435,7 +437,7 @@ fun HomeWorkspaceSection(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 2.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp)
                         .testTag("home_hero_card"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -532,7 +534,9 @@ fun HomeWorkspaceSection(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -569,6 +573,7 @@ fun HomeWorkspaceSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("home_quick_launch_row"),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(slots, key = { it.entry.entryId }) { slot ->
@@ -632,10 +637,12 @@ fun HomeWorkspaceSection(
             // 3. Card 0: profile_banner (above ranked business cards)
             summary.profileBanner?.let { banner ->
                 item(key = "home_card_0_profile_banner") {
-                    ProfileBannerCardContent(
-                        banner = banner,
-                        onOpenProfile = { viewModel.openMyHrpProfileSheet() }
-                    )
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        ProfileBannerCardContent(
+                            banner = banner,
+                            onOpenProfile = { viewModel.openMyHrpProfileSheet() }
+                        )
+                    }
                 }
             }
 
@@ -648,6 +655,7 @@ fun HomeWorkspaceSection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .hrpCardSurface()
                             .padding(16.dp)
                             .testTag("home_empty_state")
@@ -661,14 +669,16 @@ fun HomeWorkspaceSection(
                 }
             } else {
                 items(expandedCards, key = { it.id }) { card ->
-                    RenderExpandedHomeBusinessCard(
-                        card = card,
-                        summary = summary,
-                        actor = actor,
-                        viewModel = viewModel,
-                        serverUrl = serverUrl,
-                        onOpenBulletins = onOpenBulletins
-                    )
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        RenderExpandedHomeBusinessCard(
+                            card = card,
+                            summary = summary,
+                            actor = actor,
+                            viewModel = viewModel,
+                            serverUrl = serverUrl,
+                            onOpenBulletins = onOpenBulletins
+                        )
+                    }
                 }
 
                 if (quietCards.isNotEmpty()) {
@@ -676,6 +686,7 @@ fun HomeWorkspaceSection(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
                                 .testTag("home_quiet_section"),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -844,10 +855,14 @@ private fun ProfileBannerCardContent(
                 }
                 Text(
                     text = MANDATORY_PROFILE_READ_ONLY_COPY,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    ),
                     color = SemanticColors.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("home_profile_banner_readonly_subtitle")
                 )
             }
             Icon(
@@ -1798,8 +1813,9 @@ private fun HomeAttendanceSelfCardView(
             metrics = listOf(
                 HomeKpiMetric(
                     label = "Hôm nay",
-                    value = if (data.todayCheckin.checkedIn) "${data.todayCheckin.checkinCount} lượt" else "Chưa chấm",
+                    value = if (data.todayCheckin.checkedIn) "${data.todayCheckin.checkinCount} lượt" else "Chưa chấm công",
                     highlightDanger = !data.todayCheckin.checkedIn,
+                    valueTestTag = "home_kpi_today_checkin_value",
                     onClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.CHECK_IN) }
                 ),
                 HomeKpiMetric(
@@ -2175,8 +2191,15 @@ private data class HomeKpiMetric(
     val label: String,
     val value: String,
     val highlightDanger: Boolean = false,
+    val valueTestTag: String? = null,
     val onClick: (() -> Unit)? = null
 )
+
+internal fun isCompactNumericKpiValue(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return false
+    return trimmed.first().isDigit() && trimmed.length <= 8
+}
 
 @Composable
 private fun HomeCardHeaderRow(
@@ -2232,10 +2255,11 @@ private fun HomeKpiStatStrip(
         metrics.chunked(3).forEach { rowMetrics ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 rowMetrics.forEach { metric ->
+                    val isNumeric = isCompactNumericKpiValue(metric.value)
                     val cellMod = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
@@ -2247,24 +2271,35 @@ private fun HomeKpiStatStrip(
                             }
                         )
                         .then(if (metric.onClick != null) Modifier.clickable(onClick = metric.onClick) else Modifier)
-                        .padding(horizontal = if (metric.highlightDanger) 8.dp else 2.dp, vertical = 6.dp)
+                        .padding(horizontal = if (metric.highlightDanger) 6.dp else 2.dp, vertical = 7.dp)
                     Column(
                         modifier = cellMod,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
                             text = metric.value,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp).tabularNums(),
+                            style = if (isNumeric) {
+                                MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 17.sp,
+                                    lineHeight = 22.sp
+                                ).tabularNums()
+                            } else {
+                                MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 17.sp
+                                ).tabularNums()
+                            },
                             fontWeight = FontWeight.Bold,
                             color = if (metric.highlightDanger) SemanticColors.ErrorText else SemanticColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = if (isNumeric) 1 else 2,
+                            overflow = if (isNumeric) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            modifier = if (metric.valueTestTag != null) Modifier.testTag(metric.valueTestTag) else Modifier
                         )
                         Text(
                             text = metric.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
                             color = if (metric.highlightDanger) SemanticColors.ErrorText.copy(alpha = 0.85f) else SemanticColors.TextMuted,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

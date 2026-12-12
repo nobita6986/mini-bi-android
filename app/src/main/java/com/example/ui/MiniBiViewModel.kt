@@ -300,6 +300,9 @@ class MiniBiViewModel internal constructor(
     val statusBannerIsError: StateFlow<Boolean> = _statusBannerIsError.asStateFlow()
 
     private var bannerAutoDismissJob: Job? = null
+    private val bannerTokenGen = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var activeBannerToken: Long = 0L
 
     // Reporting & Dashboard States (Backend authority only; zero seed data)
     private val _generalOverview = MutableStateFlow<GeneralOverviewSnapshot?>(null)
@@ -2008,6 +2011,7 @@ class MiniBiViewModel internal constructor(
     }
 
     fun clearBanner() {
+        activeBannerToken = bannerTokenGen.incrementAndGet()
         bannerAutoDismissJob?.cancel()
         bannerAutoDismissJob = null
         _statusBannerMessage.value = null
@@ -2015,14 +2019,34 @@ class MiniBiViewModel internal constructor(
     }
 
     fun showBanner(message: String, isError: Boolean = false) {
+        val token = bannerTokenGen.incrementAndGet()
+        activeBannerToken = token
         bannerAutoDismissJob?.cancel()
         _statusBannerMessage.value = message
         _statusBannerIsError.value = isError
         bannerAutoDismissJob = viewModelScope.launch {
             delay(BANNER_AUTO_DISMISS_MS)
-            if (_statusBannerMessage.value == message) {
+            if (activeBannerToken == token) {
                 _statusBannerMessage.value = null
                 _statusBannerIsError.value = false
+                bannerAutoDismissJob = null
+            }
+        }
+    }
+
+    internal fun updateWelcomeBannerIfStillShowing(
+        previousDisplayName: String,
+        resolvedDisplayName: String
+    ) {
+        val cleanName = resolvedDisplayName.trim()
+        if (cleanName.isEmpty()) return
+        val currentBanner = _statusBannerMessage.value ?: return
+        if (currentBanner == "Xin chào $previousDisplayName" || currentBanner == "Xin chào") {
+            val updated = "Xin chào $cleanName"
+            if (bannerAutoDismissJob?.isActive == true) {
+                _statusBannerMessage.value = updated
+            } else {
+                showBanner(updated)
             }
         }
     }
@@ -2224,11 +2248,8 @@ class MiniBiViewModel internal constructor(
                     return false
                 }
                 if (!isSessionValid(gen, targetActor.appUserId)) return false
-                val prevBanner = _statusBannerMessage.value
                 repository.updateResolvedActorDisplayName(targetActor.appUserId, clean)
-                if (prevBanner == "Xin chào ${targetActor.displayName}" || prevBanner == "Xin chào") {
-                    _statusBannerMessage.value = "Xin chào $clean"
-                }
+                updateWelcomeBannerIfStillShowing(targetActor.displayName, clean)
                 return true
             }
 
@@ -2257,10 +2278,7 @@ class MiniBiViewModel internal constructor(
                 afterObligations.appUserId.equals(targetActor.appUserId, ignoreCase = true) &&
                 !ActorContractParser.looksLikeLoginHandle(afterObligations.displayName, afterObligations.displayIdentifier)
             ) {
-                val prevBanner = _statusBannerMessage.value
-                if (prevBanner == "Xin chào ${targetActor.displayName}" || prevBanner == "Xin chào") {
-                    _statusBannerMessage.value = "Xin chào ${afterObligations.displayName}"
-                }
+                updateWelcomeBannerIfStillShowing(targetActor.displayName, afterObligations.displayName)
                 return@launchDeduplicatedSessionJob
             }
 
@@ -12709,7 +12727,7 @@ class MiniBiViewModel internal constructor(
     }
 
     companion object {
-        internal const val BANNER_AUTO_DISMISS_MS = 5_000L
+        internal const val BANNER_AUTO_DISMISS_MS = 3_000L
         internal const val LEAVE_INBOX_PAGE_SIZE = 50
     }
 }

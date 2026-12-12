@@ -2146,8 +2146,8 @@ class WorkerUiAuthorizationRobolectricTest {
         assertFalse(recordedPaths.any { it.startsWith("/api/admin/catalog/teams") })
         assertFalse(recordedPaths.any { it.startsWith("/api/reporting/team-report") })
 
-        // 1. Dashboard shows exactly 2 tabs ("Tổng quát" and "Theo nhóm") and banner timeout is 5s
-        assertEquals(5_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
+        // 1. Dashboard shows exactly 2 tabs ("Tổng quát" and "Theo nhóm") and banner timeout is 3s
+        assertEquals(3_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
         composeTestRule.onNodeWithText("Tổng quát").assertIsDisplayed()
         composeTestRule.onNodeWithText("Theo nhóm").assertIsDisplayed()
         composeTestRule.onNodeWithText("BC chuyên sâu").assertDoesNotExist()
