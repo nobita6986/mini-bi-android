@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -177,6 +178,7 @@ fun CrmHubScreen(
     val disputeLookupResults by viewModel.crmDisputeLookupResults.collectAsStateWithLifecycle()
     val disputesPage by viewModel.crmDisputesPage.collectAsStateWithLifecycle()
     val disputesLoading by viewModel.crmDisputesLoading.collectAsStateWithLifecycle()
+    val externalDisputesSheetOpen by viewModel.crmDisputesSheetOpen.collectAsStateWithLifecycle()
     val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
 
     var newLeadSheetOpen by remember { mutableStateOf(false) }
@@ -216,13 +218,17 @@ fun CrmHubScreen(
         return
     }
 
-    val showManagementTab = resolvedAccess.canManageCrm || resolvedAccess.canViewBodAnalytics
-    val visibleTabs = remember(showManagementTab) {
+    val showManagementTab = resolvedAccess.canManageCrm || resolvedAccess.canResolveDisputes || resolvedAccess.canViewBodAnalytics
+    val visibleTabs = remember(resolvedAccess.canOperateLeads, resolvedAccess.canManageCrm, showManagementTab) {
         buildList {
-            add("leads" to "Hồ sơ")
-            add("inbox" to "Hộp thư")
+            if (resolvedAccess.canOperateLeads) {
+                add("leads" to "Hồ sơ")
+            }
+            if (resolvedAccess.canOperateLeads || resolvedAccess.canManageCrm) {
+                add("inbox" to "Hộp thư")
+            }
             if (showManagementTab) {
-                add("management" to "Quản lý")
+                add("management" to if (resolvedAccess.isResolverOnly) "Khiếu nại" else "Quản lý")
             }
         }
     }
@@ -301,17 +307,61 @@ fun CrmHubScreen(
                 )
             }
             "management" -> {
-                CrmBatch2WebHandoffCard(
-                    title = "Quản lý CRM & Đối soát",
-                    description = "Điều phối kho, đối soát ghi công, báo cáo hiệu suất và cấu hình trọng số trực tiếp trên ứng dụng sẽ mở trong Đợt 2. Bấm Mở trên Web để thao tác ngay.",
-                    webPath = "/crm/management",
-                    serverUrl = serverUrl,
-                    onOpenWeb = { path ->
-                        openBiWebCustomTab(context, serverUrl, path) {
-                            viewModel.showBanner(it, isError = true)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (resolvedAccess.canResolveDisputes || resolvedAccess.canManageCrm) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .hrpCardSurface()
+                                .padding(16.dp)
+                                .testTag("crm_resolver_disputes_card"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Giải quyết khiếu nại ghi công",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Xem danh sách khiếu nại đang mở, phản hồi từ QLDA và duyệt hoặc bác khiếu nại ngay trên ứng dụng.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    disputePrefillCycleId = null
+                                    viewModel.openCrmDisputesSheet()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("crm_management_open_disputes_button")
+                            ) {
+                                Text("Mở danh sách khiếu nại ghi công")
+                            }
                         }
                     }
-                )
+                    if (!resolvedAccess.isResolverOnly) {
+                        CrmBatch2WebHandoffCard(
+                            title = "Quản lý CRM & Đối soát",
+                            description = "Điều phối kho, đối soát ghi công, báo cáo hiệu suất và cấu hình trọng số trực tiếp trên ứng dụng sẽ mở trong Đợt 2. Bấm Mở trên Web để thao tác ngay.",
+                            webPath = "/crm/management",
+                            serverUrl = serverUrl,
+                            onOpenWeb = { path ->
+                                openBiWebCustomTab(context, serverUrl, path) {
+                                    viewModel.showBanner(it, isError = true)
+                                }
+                            }
+                        )
+                    }
+                }
             }
             else -> {
                 CrmLeadsWorkspaceContent(
@@ -410,9 +460,11 @@ fun CrmHubScreen(
         )
     }
 
-    if (disputesSheetOpen) {
+    if (disputesSheetOpen || externalDisputesSheetOpen) {
         CrmDisputesBottomSheet(
             prefillCareCycleId = disputePrefillCycleId,
+            canOperateLeads = resolvedAccess.canOperateLeads,
+            canResolveDisputes = resolvedAccess.canResolveDisputes || resolvedAccess.canManageCrm,
             lookupItems = disputeLookupResults,
             disputesPage = disputesPage,
             loading = disputesLoading,
@@ -423,7 +475,18 @@ fun CrmHubScreen(
             onSubmitDispute = { entryId, reason, cycleId ->
                 viewModel.submitCrmDispute(entryId = entryId, reason = reason, careCycleId = cycleId)
             },
-            onDismiss = { disputesSheetOpen = false }
+            onResolveDispute = { disputeId, decision, note, version ->
+                viewModel.submitResolveCrmDispute(
+                    disputeId = disputeId,
+                    decision = decision,
+                    resolutionNote = note,
+                    expectedVersion = version
+                )
+            },
+            onDismiss = {
+                disputesSheetOpen = false
+                viewModel.closeCrmDisputesSheet()
+            }
         )
     }
 
@@ -570,6 +633,7 @@ private val CRM_STAGE_FILTER_OPTIONS = listOf(
     "NEW" to "Mới tiếp nhận",
     "CONTACTING" to "Đang chăm sóc",
     "INTERVIEW_SCHEDULED" to "Hẹn phỏng vấn",
+    "PENDING_INTAKE" to "Chờ dự án tiếp nhận",
     "CONVERTED" to "Đã chuyển đổi",
     "CLOSED_NO_CONVERT" to "Đã đóng"
 )
@@ -1359,11 +1423,30 @@ fun CrmTelesaleLeadCard(
                 )
             }
 
-            // Protection, Stop-Care, Inbound, Reapplied & Offboarding Origin Badges
+            // Protection, Stop-Care, Inbound, Reapplied, Worker Code, Mismatch & Offboarding Origin Badges
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                lead.workerCode?.takeIf { it.isNotBlank() }?.let { code ->
+                    HrpStatusBadge(
+                        text = code,
+                        containerColor = SemanticColors.InfoBg,
+                        contentColor = SemanticColors.InfoText,
+                        modifier = Modifier.testTag("crm_lead_worker_code_${lead.careCycleId}")
+                    )
+                }
+                if (lead.intakeStatus?.hasMismatch == true || !lead.intakeStatus?.openDisputeId.isNullOrBlank()) {
+                    HrpStatusBadge(
+                        text = if (!lead.intakeStatus?.openDisputeId.isNullOrBlank()) {
+                            CrmContract.qldaDisputeStatusLabelVi(lead.intakeStatus?.openDisputeQldaStatus)
+                        } else {
+                            "Lệch tiếp nhận dự án"
+                        },
+                        containerColor = SemanticColors.ErrorBg,
+                        contentColor = SemanticColors.ErrorText
+                    )
+                }
                 protectionBadge?.let { (text, expired) ->
                     HrpStatusBadge(
                         text = text,
@@ -1402,7 +1485,7 @@ fun CrmTelesaleLeadCard(
                 } else if (lead.offboardingOriginKind == "HRP_CTV") {
                     HrpStatusBadge("NLĐ nghỉ · CTV", SemanticColors.InfoBg, SemanticColors.InfoText)
                 } else if (lead.latestSourceChannel != null) {
-                    val srcLabel = CrmContract.SOURCE_CHANNEL_LABELS[lead.latestSourceChannel] ?: lead.latestSourceChannel
+                    val srcLabel = CrmContract.sourceChannelLabelVi(lead.latestSourceChannel)
                     HrpStatusBadge(srcLabel, SemanticColors.SurfaceSubtle, MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1461,24 +1544,37 @@ fun CrmTelesaleLeadCard(
                         Text("Gọi")
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.openManualCrmQuickLog(
-                            careCycleId = lead.careCycleId,
-                            leadName = lead.fullName,
-                            phoneDisplay = lead.primaryPhone.orEmpty(),
-                            expectedVersion = lead.version
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .testTag("crm_lead_quicklog_${lead.careCycleId}")
-                ) {
-                    Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ghi nhanh kết quả", maxLines = 1)
+                if (CrmContract.canQuickMoveStage(lead.stage)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.openManualCrmQuickLog(
+                                careCycleId = lead.careCycleId,
+                                leadName = lead.fullName,
+                                phoneDisplay = lead.primaryPhone.orEmpty(),
+                                expectedVersion = lead.version
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("crm_lead_quicklog_${lead.careCycleId}")
+                    ) {
+                        Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Ghi nhanh kết quả", maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { viewModel.openCrmLeadDetail(lead.careCycleId) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("crm_lead_detail_btn_${lead.careCycleId}")
+                    ) {
+                        Text("Xem chi tiết", maxLines = 1)
+                    }
                 }
             }
         }
@@ -1729,8 +1825,11 @@ private fun CrmNewLeadBottomSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "NLĐ từng làm việc: ${fw.displayName}" +
-                                (fw.lastProjectName?.let { " · Dự án gần nhất: $it" }.orEmpty()),
+                            text = buildString {
+                                append("NLĐ từng làm việc: ${fw.displayName}")
+                                fw.workerCode?.takeIf { it.isNotBlank() }?.let { append(" ($it)") }
+                                fw.lastProjectName?.takeIf { it.isNotBlank() }?.let { append(" · Dự án gần nhất: $it") }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = SemanticColors.InfoText,
                             modifier = Modifier.padding(10.dp)
@@ -1871,12 +1970,22 @@ fun CrmLead360BottomSheet(
     var apptNote by remember { mutableStateOf("") }
 
     // CCCD Convert form state + 100% reuse of `CccdQrScannerDialog`
-    var cccdInput by remember { mutableStateOf("") }
+    val linkedProfile = detail.linkedWorkerProfile
+    val hasLinkedCccd = linkedProfile?.hasCccd12 == true
+    var useLinkedWorkerCccd by remember(cycle.careCycleId, hasLinkedCccd) { mutableStateOf(hasLinkedCccd) }
+    var convertProjectId by remember(cycle.careCycleId, cycle.targetProjectId, apptProjectId) {
+        mutableStateOf(apptProjectId ?: cycle.targetProjectId)
+    }
+    var cccdInput by remember(cycle.careCycleId) { mutableStateOf("") }
     var cccdNameInput by remember(detail.contact.fullName) { mutableStateOf(detail.contact.fullName) }
-    var cccdDobUi by remember { mutableStateOf("") }
+    var cccdDobUi by remember(cycle.careCycleId) { mutableStateOf("") }
     var cccdGender by remember(detail.contact.gender) { mutableStateOf(detail.contact.gender.orEmpty()) }
     var cccdAddress by remember(detail.contact.areaText) { mutableStateOf(detail.contact.areaText.orEmpty()) }
     var showCccdScanner by remember { mutableStateOf(false) }
+
+    // Mismatch inline dispute dialog state
+    var showInlineDisputeDialog by remember { mutableStateOf(false) }
+    var inlineDisputeReason by remember { mutableStateOf("") }
 
     // Stop-Care form state
     val stopCareReasons = remember(access.canManageCrm) {
@@ -1899,18 +2008,34 @@ fun CrmLead360BottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header
+            val resolvedWorkerCode = detail.contact.workerCode
+                ?: cycle.workerCode
+                ?: linkedProfile?.workerCode
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(detail.contact.fullName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        text = cycle.primaryPhone ?: "Chưa có SĐT",
-                        style = MaterialTheme.typography.titleSmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = cycle.primaryPhone ?: "Chưa có SĐT",
+                            style = MaterialTheme.typography.titleSmall.tabularNums(),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!resolvedWorkerCode.isNullOrBlank()) {
+                            HrpStatusBadge(
+                                text = resolvedWorkerCode,
+                                containerColor = SemanticColors.InfoBg,
+                                contentColor = SemanticColors.InfoText,
+                                modifier = Modifier.testTag("crm_360_worker_code_badge")
+                            )
+                        }
+                    }
                 }
                 HrpStatusBadge(
                     text = CrmContract.stageLabelVi(cycle.stage),
@@ -1943,19 +2068,21 @@ fun CrmLead360BottomSheet(
                         Text("Gọi")
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.openManualCrmQuickLog(
-                            careCycleId = cycle.careCycleId,
-                            leadName = detail.contact.fullName,
-                            phoneDisplay = cycle.primaryPhone.orEmpty(),
-                            expectedVersion = cycle.version
-                        )
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
-                ) {
-                    Text("Ghi nhanh kết quả")
+                if (CrmContract.canQuickMoveStage(cycle.stage)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.openManualCrmQuickLog(
+                                careCycleId = cycle.careCycleId,
+                                leadName = detail.contact.fullName,
+                                phoneDisplay = cycle.primaryPhone.orEmpty(),
+                                expectedVersion = cycle.version
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Text("Ghi nhanh kết quả")
+                    }
                 }
                 OutlinedButton(
                     onClick = { onOpenDisputeForLead(cycle.careCycleId) },
@@ -1965,6 +2092,109 @@ fun CrmLead360BottomSheet(
                         .testTag("crm_360_dispute_button")
                 ) {
                     Text("Khiếu nại ghi công")
+                }
+            }
+
+            // PR #99 Intake Mismatch / Dispute 3-Button Card
+            val intakeStatus = detail.intakeStatus ?: cycle.intakeStatus
+            if (intakeStatus != null && (intakeStatus.hasMismatch || !intakeStatus.openDisputeId.isNullOrBlank())) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 12.dp, containerColor = SemanticColors.WarningBg)
+                        .padding(12.dp)
+                        .testTag("crm_360_mismatch_dispute_card"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (!intakeStatus.openDisputeId.isNullOrBlank()) "Đang khiếu nại ghi công" else "Cảnh báo lệch tiếp nhận dự án",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SemanticColors.ErrorText
+                        )
+                        HrpStatusBadge(
+                            text = CrmContract.conversionStatusLabelVi(intakeStatus.conversionStatus),
+                            containerColor = SemanticColors.SurfaceLight,
+                            contentColor = SemanticColors.TextPrimary
+                        )
+                    }
+                    val compareLine = buildString {
+                        intakeStatus.targetProjectName?.let { append("Dự kiến: $it") }
+                        intakeStatus.actualProjectName?.let {
+                            if (isNotEmpty()) append(" · ")
+                            append("Thực tế: $it")
+                        }
+                        intakeStatus.actualRecruiterName?.let {
+                            if (isNotEmpty()) append(" · ")
+                            append("NVTD: $it")
+                        }
+                    }
+                    if (compareLine.isNotBlank()) {
+                        Text(compareLine, style = MaterialTheme.typography.bodySmall, color = SemanticColors.TextPrimary)
+                    }
+                    intakeStatus.intakeConfirmationStatus?.let { conf ->
+                        Text(
+                            text = "Đầu vào: ${CrmContract.intakeConfirmationLabelVi(conf)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SemanticColors.TextSecondary
+                        )
+                    }
+                    if (!intakeStatus.openDisputeQldaStatus.isNullOrBlank()) {
+                        Text(
+                            text = "Phản hồi QLDA: ${CrmContract.qldaDisputeStatusLabelVi(intakeStatus.openDisputeQldaStatus)}" +
+                                (intakeStatus.openDisputeQldaNote?.let { " — $it" }.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.TextPrimary
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.acknowledgeCrmMismatch(cycle.careCycleId) },
+                            enabled = !busy && intakeStatus.openDisputeId.isNullOrBlank() && intakeStatus.canAcknowledgeOrDispute,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("crm_360_ack_mismatch_button")
+                        ) {
+                            Text("Đồng ý kết quả")
+                        }
+                        Button(
+                            onClick = {
+                                if (!intakeStatus.candidateEntryId.isNullOrBlank()) {
+                                    inlineDisputeReason = ""
+                                    showInlineDisputeDialog = true
+                                } else {
+                                    onOpenDisputeForLead(cycle.careCycleId)
+                                }
+                            },
+                            enabled = !busy && intakeStatus.openDisputeId.isNullOrBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("crm_360_open_mismatch_dispute_button")
+                        ) {
+                            Text("Khiếu nại ghi công")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.recheckCrmDispute(cycle.careCycleId) },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("crm_360_recheck_dispute_button")
+                        ) {
+                            Text("Kiểm tra lại")
+                        }
+                    }
                 }
             }
 
@@ -2006,8 +2236,8 @@ fun CrmLead360BottomSheet(
             HorizontalDivider(color = SemanticColors.SurfaceBorder)
             Text("Đặt lịch gọi lại & Hẹn phỏng vấn", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             detail.appointments.forEach { ap ->
-                val kindVi = CrmContract.APPOINTMENT_KINDS.firstOrNull { it.first == ap.appointmentKind }?.second ?: ap.appointmentKind
-                val statusVi = CrmContract.APPOINTMENT_STATUSES.firstOrNull { it.first == ap.status }?.second ?: ap.status
+                val kindVi = CrmContract.APPOINTMENT_KINDS.firstOrNull { it.first == ap.appointmentKind }?.second ?: "Lịch hẹn"
+                val statusVi = CrmContract.appointmentStatusLabelVi(ap.status)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2132,10 +2362,10 @@ fun CrmLead360BottomSheet(
 
             // 3. Chốt nhận việc theo CCCD (12 số) + 100% reuse of `CccdQrScannerDialog`
             HorizontalDivider(color = SemanticColors.SurfaceBorder)
-            Text("Chốt nhận việc theo CCCD (12 số)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Chốt nhận việc & Bàn giao dự án", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             detail.conversions.forEach { cv ->
-                val tierVi = CrmContract.CONVERSION_MATCH_TIER_LABELS[cv.matchTier] ?: "Khớp tự động theo CCCD"
-                val statusVi = CrmContract.CONVERSION_STATUS_LABELS[cv.status] ?: cv.status
+                val tierVi = CrmContract.matchTierLabelVi(cv.matchTier)
+                val statusVi = CrmContract.conversionStatusLabelVi(cv.status)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2147,64 +2377,118 @@ fun CrmLead360BottomSheet(
                     HrpStatusBadge(statusVi, SemanticColors.SuccessBg, SemanticColors.SuccessText)
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = cccdInput,
-                    onValueChange = { cccdInput = it.filter { ch -> ch.isDigit() }.take(12) },
-                    label = { Text("CCCD 12 chữ số *") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("crm_convert_cccd_input")
-                )
-                OutlinedButton(
-                    onClick = { showCccdScanner = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("crm_convert_scan_cccd_button")
+            // Mandatory Target Project selector (PR #99: `target_project_id` is REQUIRED!)
+            Text("Dự án bàn giao vào làm *", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            val activeProjects = remember(catalogs.projects) { catalogs.projects.filter { it.active } }
+            if (activeProjects.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("crm_convert_project_picker")
                 ) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Quét QR")
+                    items(activeProjects.take(25), key = { it.projectId }) { prj ->
+                        FilterChip(
+                            selected = convertProjectId == prj.projectId,
+                            onClick = { convertProjectId = prj.projectId },
+                            label = { Text(prj.displayName) },
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("crm_convert_project_chip_${prj.projectId}")
+                        )
+                    }
                 }
             }
-            OutlinedTextField(
-                value = cccdNameInput,
-                onValueChange = { cccdNameInput = it.take(160) },
-                label = { Text("Họ và tên công nhân *") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("crm_convert_name_input")
-            )
+            if (convertProjectId.isNullOrBlank()) {
+                Text(
+                    text = "Vui lòng chọn dự án bàn giao vào làm trước khi gửi.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SemanticColors.ErrorText
+                )
+            }
+            if (hasLinkedCccd && linkedProfile != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.InfoBg)
+                        .clickable { useLinkedWorkerCccd = !useLinkedWorkerCccd }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("crm_convert_use_linked_cccd_toggle")
+                ) {
+                    Checkbox(checked = useLinkedWorkerCccd, onCheckedChange = { useLinkedWorkerCccd = it })
+                    Text(
+                        text = "Dùng CCCD hồ sơ NLĐ đã liên kết (${linkedProfile.workerCode ?: linkedProfile.workerId.take(8)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.InfoText
+                    )
+                }
+            }
+            if (!useLinkedWorkerCccd || !hasLinkedCccd) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = cccdInput,
+                        onValueChange = { cccdInput = it.filter { ch -> ch.isDigit() }.take(12) },
+                        label = { Text("CCCD 12 chữ số *") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("crm_convert_cccd_input")
+                    )
+                    OutlinedButton(
+                        onClick = { showCccdScanner = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("crm_convert_scan_cccd_button")
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Quét QR")
+                    }
+                }
+                OutlinedTextField(
+                    value = cccdNameInput,
+                    onValueChange = { cccdNameInput = it.take(160) },
+                    label = { Text("Họ và tên công nhân *") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crm_convert_name_input")
+                )
+            }
+            val canSubmitConvert = !busy &&
+                !convertProjectId.isNullOrBlank() &&
+                ((hasLinkedCccd && useLinkedWorkerCccd) ||
+                    (CrmContract.normalizeCccd12OrNull(cccdInput) != null && cccdNameInput.isNotBlank()))
             Button(
                 onClick = {
+                    val reuseLinked = hasLinkedCccd && useLinkedWorkerCccd
                     viewModel.submitCrmConvertByCccd(
                         careCycleId = cycle.careCycleId,
                         input = CrmConvertByCccdInput(
-                            cccd = cccdInput,
-                            displayName = cccdNameInput,
+                            cccd = if (reuseLinked) null else cccdInput,
+                            displayName = if (reuseLinked) linkedProfile?.displayName ?: cccdNameInput.takeIf { it.isNotBlank() } else cccdNameInput,
+                            useLinkedWorkerCccd = reuseLinked,
                             dateOfBirthIso = CrmContract.uiDateToIsoOrNull(cccdDobUi),
                             gender = cccdGender.takeIf { it.isNotBlank() },
                             phone = CrmContract.normalizeVietnamPhoneOrNull(cycle.primaryPhone),
                             address = cccdAddress.takeIf { it.isNotBlank() },
-                            targetProjectId = apptProjectId ?: cycle.targetProjectId
+                            targetProjectId = convertProjectId
                         )
                     )
                 },
-                enabled = !busy,
+                enabled = canSubmitConvert,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
                     .testTag("crm_convert_submit_button")
             ) {
-                Text("Chốt nhận việc theo CCCD (12 số)")
+                Text(if (hasLinkedCccd && useLinkedWorkerCccd) "Bàn giao vào làm (dùng CCCD đã liên kết)" else "Chốt nhận việc theo CCCD (12 số)")
             }
 
             // 4. Stop-Care (`Ngừng chăm sóc`: 4 Agent reasons vs 5 Manager reasons)
@@ -2314,7 +2598,7 @@ fun CrmLead360BottomSheet(
                 HorizontalDivider(color = SemanticColors.SurfaceBorder)
                 Text("Lịch sử tương tác (${detail.attempts.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 detail.attempts.take(15).forEach { at ->
-                    val chLabel = CrmContract.ATTEMPT_CHANNELS.firstOrNull { it.first == at.channel }?.second ?: at.channel
+                    val chLabel = CrmContract.ATTEMPT_CHANNELS.firstOrNull { it.first == at.channel }?.second ?: "Khác"
                     val outLabel = CrmContract.formatAttemptOutcomeLabelVi(at.outcomeCode)
                     Column(
                         modifier = Modifier
@@ -2348,12 +2632,47 @@ fun CrmLead360BottomSheet(
         CccdQrScannerDialog(
             onDismiss = { showCccdScanner = false },
             onDecoded = { qr: CccdDecodedQrPayload ->
+                useLinkedWorkerCccd = false
                 cccdInput = qr.cccd12
                 qr.fullName?.takeIf { it.isNotBlank() }?.let { cccdNameInput = it }
                 qr.dateOfBirthUi?.takeIf { it.isNotBlank() }?.let { cccdDobUi = it }
                 qr.genderUi?.takeIf { it.isNotBlank() }?.let { cccdGender = it }
                 qr.address?.takeIf { it.isNotBlank() }?.let { cccdAddress = it }
                 showCccdScanner = false
+            }
+        )
+    }
+
+    val mismatchEntryId = (detail.intakeStatus ?: cycle.intakeStatus)?.candidateEntryId
+    if (showInlineDisputeDialog && !mismatchEntryId.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showInlineDisputeDialog = false },
+            title = { Text("Gửi khiếu nại ghi công", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = inlineDisputeReason,
+                    onValueChange = { inlineDisputeReason = it.take(1500) },
+                    label = { Text("Lý do khiếu nại (10–1500 ký tự) *") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy && inlineDisputeReason.trim().length in 10..1500,
+                    onClick = {
+                        val r = inlineDisputeReason.trim()
+                        showInlineDisputeDialog = false
+                        viewModel.submitCrmDispute(
+                            entryId = mismatchEntryId,
+                            reason = r,
+                            careCycleId = cycle.careCycleId
+                        )
+                    }
+                ) { Text("Gửi khiếu nại") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInlineDisputeDialog = false }) { Text("Hủy") }
             }
         )
     }
@@ -2442,18 +2761,23 @@ private fun CrmPresetsBottomSheet(
 @Composable
 private fun CrmDisputesBottomSheet(
     prefillCareCycleId: String?,
+    canOperateLeads: Boolean = true,
+    canResolveDisputes: Boolean = false,
     lookupItems: List<CrmDisputeLookupItem>,
     disputesPage: CrmDisputesPage?,
     loading: Boolean,
     busy: Boolean,
     onLookup: (String?, String?) -> Unit,
     onSubmitDispute: (String, String, String?) -> Unit,
+    onResolveDispute: ((String, String, String, Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var lookupKey by remember { mutableStateOf("") }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
     var reason by remember { mutableStateOf("") }
+    var resolveTarget by remember { mutableStateOf<Pair<com.example.data.CrmDisputeItem, String>?>(null) }
+    var resolveNote by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2469,99 +2793,108 @@ private fun CrmDisputesBottomSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Khiếu nại ghi công tuyển dụng", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = lookupKey,
-                    onValueChange = { lookupKey = it.take(20) },
-                    label = { Text("SĐT hoặc CCCD 12 số") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("crm_dispute_lookup_input")
-                )
-                OutlinedButton(
-                    onClick = { onLookup(lookupKey.trim().takeIf { it.isNotEmpty() }, prefillCareCycleId) },
-                    enabled = !loading,
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .testTag("crm_dispute_lookup_button")
-                ) {
-                    Text("Tra cứu")
-                }
-            }
-            lookupItems.forEach { item ->
-                val isSelected = selectedEntryId == item.entryId
+            if (canOperateLeads) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hrpMutedTile(
-                            cornerRadius = 10.dp,
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                            else SemanticColors.SurfaceSubtle
-                        )
-                        .clickable(enabled = !item.hasOpenDisputeByMe) { selectedEntryId = item.entryId }
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${item.workerName ?: "NLĐ"} (${item.employeeCode})",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${item.projectName} · Ngày làm: ${HomeContract.formatShortDateVi(item.firstWorkDate)}",
-                            style = MaterialTheme.typography.labelSmall.tabularNums(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (item.hasOpenDisputeByMe) {
-                        HrpStatusBadge("Đang chờ duyệt", SemanticColors.WarningBg, SemanticColors.WarningText)
+                    OutlinedTextField(
+                        value = lookupKey,
+                        onValueChange = { lookupKey = it.take(20) },
+                        label = { Text("SĐT hoặc CCCD 12 số") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("crm_dispute_lookup_input")
+                    )
+                    OutlinedButton(
+                        onClick = { onLookup(lookupKey.trim().takeIf { it.isNotEmpty() }, prefillCareCycleId) },
+                        enabled = !loading,
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("crm_dispute_lookup_button")
+                    ) {
+                        Text("Tra cứu")
                     }
                 }
-            }
-            if (selectedEntryId != null) {
-                OutlinedTextField(
-                    value = reason,
-                    onValueChange = { reason = it.take(1500) },
-                    label = { Text("Lý do khiếu nại (10–1500 ký tự) *") },
-                    minLines = 2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("crm_dispute_reason_input")
-                )
-                Button(
-                    onClick = {
-                        selectedEntryId?.let { eid ->
-                            onSubmitDispute(eid, reason, prefillCareCycleId)
-                            reason = ""
-                            selectedEntryId = null
+                lookupItems.forEach { item ->
+                    val isSelected = selectedEntryId == item.entryId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hrpMutedTile(
+                                cornerRadius = 10.dp,
+                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                else SemanticColors.SurfaceSubtle
+                            )
+                            .clickable(enabled = !item.hasOpenDisputeByMe) { selectedEntryId = item.entryId }
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = buildString {
+                                    append("${item.workerName ?: "NLĐ"} (${item.employeeCode})")
+                                    item.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${item.projectName} · Ngày làm: ${HomeContract.formatShortDateVi(item.firstWorkDate)}",
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    },
-                    enabled = !busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .testTag("crm_dispute_submit_button")
-                ) {
-                    Text("Gửi khiếu nại ghi công")
+                        if (item.hasOpenDisputeByMe) {
+                            HrpStatusBadge("Đang chờ duyệt", SemanticColors.WarningBg, SemanticColors.WarningText)
+                        }
+                    }
+                }
+                if (selectedEntryId != null) {
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it.take(1500) },
+                        label = { Text("Lý do khiếu nại (10–1500 ký tự) *") },
+                        minLines = 2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("crm_dispute_reason_input")
+                    )
+                    Button(
+                        onClick = {
+                            selectedEntryId?.let { eid ->
+                                onSubmitDispute(eid, reason, prefillCareCycleId)
+                                reason = ""
+                                selectedEntryId = null
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("crm_dispute_submit_button")
+                    ) {
+                        Text("Gửi khiếu nại ghi công")
+                    }
                 }
             }
             val disputes = disputesPage?.items.orEmpty()
             if (disputes.isNotEmpty()) {
                 HorizontalDivider(color = SemanticColors.SurfaceBorder)
                 Text(
-                    text = "Danh sách khiếu nại của tôi (${disputesPage?.total ?: disputes.size})",
+                    text = if (canResolveDisputes) {
+                        "Danh sách khiếu nại ghi công (${disputesPage?.total ?: disputes.size})"
+                    } else {
+                        "Danh sách khiếu nại của tôi (${disputesPage?.total ?: disputes.size})"
+                    },
                     style = MaterialTheme.typography.titleSmall.tabularNums(),
                     fontWeight = FontWeight.Bold
                 )
                 disputes.forEach { d ->
-                    val statusVi = CrmContract.DISPUTE_STATUS_LABELS[d.status] ?: d.status
+                    val statusVi = CrmContract.disputeStatusLabelVi(d.status)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2571,16 +2904,93 @@ private fun CrmDisputesBottomSheet(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${d.workerName ?: "NLĐ"} (${d.employeeCode})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = buildString {
+                                    append("${d.workerName ?: "NLĐ"} (${d.employeeCode})")
+                                    d.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
                             HrpStatusBadge(statusVi, SemanticColors.SurfaceLight, MaterialTheme.colorScheme.onSurface)
                         }
+                        if (!d.qldaResponseStatus.isNullOrBlank()) {
+                            Text(
+                                text = "QLDA: ${CrmContract.qldaDisputeStatusLabelVi(d.qldaResponseStatus)}" +
+                                    (d.qldaResponseNote?.let { " — $it" }.orEmpty()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SemanticColors.InfoText
+                            )
+                        }
                         Text(d.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (canResolveDisputes && d.status == "OPEN" && onResolveDispute != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        resolveTarget = d to "APPROVED_FOR_CLAIMANT"
+                                        resolveNote = ""
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) {
+                                    Text("Chấp nhận ghi công", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        resolveTarget = d to "REJECTED"
+                                        resolveNote = ""
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) {
+                                    Text("Bác khiếu nại", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
+                                }
+                            }
+                        }
                     }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    resolveTarget?.let { (item, decision) ->
+        AlertDialog(
+            onDismissRequest = { resolveTarget = null },
+            title = {
+                Text(
+                    text = if (decision == "APPROVED_FOR_CLAIMANT") "Chấp nhận khiếu nại ghi công" else "Bác khiếu nại ghi công",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = resolveNote,
+                    onValueChange = { resolveNote = it.take(1500) },
+                    label = { Text("Ghi chú xử lý (3–1500 ký tự) *") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy && resolveNote.trim().length in 3..1500,
+                    onClick = {
+                        val note = resolveNote.trim()
+                        resolveTarget = null
+                        onResolveDispute?.invoke(item.disputeId, decision, note, item.version)
+                    }
+                ) { Text("Xác nhận") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resolveTarget = null }) { Text("Hủy") }
+            }
+        )
     }
 }

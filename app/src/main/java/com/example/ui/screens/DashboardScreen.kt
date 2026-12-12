@@ -807,6 +807,25 @@ internal fun GeneralOverviewSection(snapshot: GeneralOverviewSnapshot) {
                     )
                 }
 
+                if (snapshot.temporaryLoanActiveCount > 0 || snapshot.temporaryLoanHiredCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SemanticColors.InfoBg,
+                        border = BorderStroke(1.dp, SemanticColors.InfoText.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("overview_temporary_loan_chip")
+                    ) {
+                        Text(
+                            text = "Tăng cường: Đang làm ${snapshot.temporaryLoanActiveCount} · Tuyển kỳ ${snapshot.temporaryLoanHiredCount}",
+                            style = MaterialTheme.typography.labelMedium.tabularNums(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.InfoText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 PeriodBalanceSummaryBanner(
                     fromDate = snapshot.periodFromDate,
                     toDate = snapshot.periodToDate,

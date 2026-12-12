@@ -113,7 +113,8 @@ data class HomeCapabilitiesSummary(
     val canViewAdmin: Boolean,
     val hasWorkReportObligations: Boolean,
     val canAccessLeave: Boolean,
-    val allowedWorkerTabs: List<String>
+    val allowedWorkerTabs: List<String>,
+    val canResolveCrmDisputes: Boolean = false
 )
 
 data class HomeProfileBanner(
@@ -178,6 +179,23 @@ data class HomeCrmManagedProjectAppointment(
     val locationText: String?
 )
 
+data class HomeCrmAdvisorDisputeAttentionItem(
+    val itemKind: String, // "OPEN_DISPUTE" | "INTAKE_MISMATCH"
+    val disputeId: String?,
+    val careCycleId: String?,
+    val entryId: String?,
+    val workerCode: String?,
+    val employeeCode: String?,
+    val fullName: String,
+    val projectName: String?,
+    val targetProjectName: String?,
+    val actualRecruiterName: String?,
+    val qldaResponseStatus: String?, // "PENDING" | "HANDLED" | "DECLINED" | null
+    val qldaResponseNote: String?,
+    val reason: String?,
+    val createdAt: String
+)
+
 data class HomeCardCrmOperate(
     val scopeMode: String = "MINE",
     val overdueCount: Int,
@@ -187,7 +205,9 @@ data class HomeCardCrmOperate(
     val totalActiveCount: Int,
     val items: List<HomeCrmOperateItem>,
     val inboxItems: List<HomeCrmOperateInboxItem>,
-    val managedProjectAppointments: List<HomeCrmManagedProjectAppointment>
+    val managedProjectAppointments: List<HomeCrmManagedProjectAppointment>,
+    val mismatchOrDisputeCount: Int = 0,
+    val disputeAttentionItems: List<HomeCrmAdvisorDisputeAttentionItem> = emptyList()
 )
 
 // Card 2: card_crm_manage
@@ -211,6 +231,23 @@ data class HomeCrmManageUnassignedInboxItem(
     val lastMessageAt: String?
 )
 
+data class HomeCrmManageOpenDisputeItem(
+    val disputeId: String,
+    val careCycleId: String?,
+    val entryId: String,
+    val workerCode: String?,
+    val employeeCode: String,
+    val fullName: String,
+    val projectName: String?,
+    val claimantDisplayName: String,
+    val liveEntryRecruiterName: String?,
+    val qldaResponseStatus: String, // "PENDING" | "HANDLED" | "DECLINED"
+    val qldaResponseNote: String?,
+    val reason: String,
+    val version: Int,
+    val createdAt: String
+)
+
 data class HomeCardCrmManage(
     val commonPoolQueued: Int,
     val vendorQueuedAvailable: Int,
@@ -220,7 +257,9 @@ data class HomeCardCrmManage(
     val inboxNeedsAssignmentCount: Int,
     val inboxSlaBreachedCount: Int,
     val reconcileItems: List<HomeCrmManageReconcileItem>,
-    val unassignedInboxItems: List<HomeCrmManageUnassignedInboxItem>
+    val unassignedInboxItems: List<HomeCrmManageUnassignedInboxItem>,
+    val resolverOnlyMode: Boolean = false,
+    val openDisputeItems: List<HomeCrmManageOpenDisputeItem> = emptyList()
 )
 
 // Card 3: card_recruit_ops
@@ -232,8 +271,18 @@ data class HomeRecruitOpsPendingItem(
     val projectName: String?,
     val issueKind: String,
     val notificationId: String?,
-    val firstWorkDate: String?
-)
+    val firstWorkDate: String?,
+    val sourceProjectName: String? = null,
+    val targetEntryId: String? = null,
+    val targetProjectId: String? = null,
+    val targetProjectName: String? = null,
+    val notificationKind: String? = null,
+    val deepLinkPath: String? = null
+) {
+    val isTemporaryLoan: Boolean
+        get() = issueKind == "TEMPORARY_LOAN_NOTIFICATION" ||
+            notificationKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+}
 
 data class HomeQldaSalaryAdvanceAttentionItem(
     val requestId: String,
@@ -271,7 +320,8 @@ data class HomeCardRecruitOps(
     val transferUnreadCount: Int,
     val pendingItems: List<HomeRecruitOpsPendingItem>,
     val qldaSalaryAdvanceAttention: HomeQldaSalaryAdvanceAttention?,
-    val workerAttendanceAnomalies: HomeWorkerAttendanceAnomalies?
+    val workerAttendanceAnomalies: HomeWorkerAttendanceAnomalies?,
+    val crmPendingHandoffs: CrmPendingHandoffsResponse? = null
 )
 
 // Card 4: card_manager_people
@@ -672,6 +722,7 @@ object HomeContract {
         "NEW" to "Mới tiếp nhận",
         "CONTACTING" to "Đang chăm sóc",
         "INTERVIEW_SCHEDULED" to "Hẹn phỏng vấn",
+        "PENDING_INTAKE" to "Chờ dự án tiếp nhận",
         "CONVERTED" to "Đã chuyển đổi",
         "CLOSED_NO_CONVERT" to "Đã đóng"
     )
@@ -683,6 +734,7 @@ object HomeContract {
     )
 
     val RECRUIT_ISSUE_LABELS: Map<String, String> = mapOf(
+        "TEMPORARY_LOAN_NOTIFICATION" to "Đề nghị tăng cường tạm thời",
         "TRANSFER_NOTIFICATION" to "Điều chuyển cần cho nghỉ",
         "PENDING_CONFIRMATION" to "Chờ xác nhận đầu vào",
         "CCCD_MISMATCH" to "Lệch thông tin CCCD",
@@ -900,11 +952,12 @@ object HomeContract {
                 val c = summary.cardCrmOperate ?: return Triple(0, 0, 0)
                 val sla = asSafePosInt(c.slaBreachedCount)
                 val overdue = asSafePosInt(c.overdueCount)
-                val urgent = sla + overdue
+                val mismatchOrDispute = asSafePosInt(c.mismatchOrDisputeCount)
+                val urgent = sla + overdue + mismatchOrDispute
                 val active = asSafePosInt(c.dueTodayCount) +
                     asSafePosInt(c.todayAppointmentsCount) +
                     asSafePosInt(c.totalActiveCount)
-                Triple(urgent, active, sla * 100 + overdue * 60 + active)
+                Triple(urgent, active, sla * 100 + overdue * 60 + mismatchOrDispute * 70 + active)
             }
             "card_crm_manage" -> {
                 val c = summary.cardCrmManage ?: return Triple(0, 0, 0)
@@ -918,7 +971,8 @@ object HomeContract {
             }
             "card_recruit_ops" -> {
                 val c = summary.cardRecruitOps ?: return Triple(0, 0, 0)
-                val transfer = asSafePosInt(c.transferUnreadCount)
+                val pendingLoanItems = c.pendingItems.count { it.isTemporaryLoan }
+                val transfer = maxOf(asSafePosInt(c.transferUnreadCount), pendingLoanItems)
                 val adv = c.qldaSalaryAdvanceAttention?.let {
                     asSafePosInt(it.needsInfoCount) +
                         asSafePosInt(it.retakeRequiredCount) +
@@ -927,7 +981,8 @@ object HomeContract {
                 val cccd = asSafePosInt(c.cccdNeedsReviewCount)
                 val anomalies = asSafePosInt(c.workerAttendanceAnomalies?.openCount ?: 0)
                 val urgent = transfer + adv + cccd + anomalies
-                val active = asSafePosInt(c.pendingConfirmationCount) + asSafePosInt(c.myOpenPostsCount)
+                val handoffs = asSafePosInt(c.crmPendingHandoffs?.actionableTotalCount ?: 0)
+                val active = asSafePosInt(c.pendingConfirmationCount) + asSafePosInt(c.myOpenPostsCount) + handoffs
                 Triple(urgent, active, transfer * 90 + adv * 80 + cccd * 55 + anomalies * 40 + active)
             }
             "card_manager_people" -> {
@@ -1002,7 +1057,7 @@ object HomeContract {
             "recruitment-posts" -> caps.canDirectEntry || caps.isProjectManager || caps.isFullAdmin || caps.isBod
             "cccd-review" -> caps.canDirectEntry || caps.isFullAdmin || caps.isBod
             "worker-attendance-report" -> caps.isProjectManager || caps.isFullAdmin || caps.isBod
-            "crm-management" -> isCrmAvailable && (caps.canManageCrm || caps.canViewCrmBodAnalytics)
+            "crm-management" -> isCrmAvailable && (caps.canManageCrm || caps.canResolveCrmDisputes || caps.canViewCrmBodAnalytics)
             "leave-approvals" -> caps.canApproveLeaveAndExplanations
             "attendance-report" -> caps.canViewAttendanceReport
             "work-report-reviews" -> caps.canReviewWorkReports
@@ -1310,7 +1365,8 @@ object HomeContract {
             canViewAdmin = capsObj.optBoolean("can_view_admin", false),
             hasWorkReportObligations = capsObj.optBoolean("has_work_report_obligations", false),
             canAccessLeave = capsObj.optBoolean("can_access_leave", false),
-            allowedWorkerTabs = capsObj.optStringList("allowed_worker_tabs")
+            allowedWorkerTabs = capsObj.optStringList("allowed_worker_tabs"),
+            canResolveCrmDisputes = capsObj.optBoolean("can_resolve_crm_disputes", false)
         )
 
         val statusMap = LinkedHashMap<String, HomeCardStatus>()
@@ -1474,6 +1530,25 @@ object HomeContract {
                     assignedDisplayName = appt.optNullString("assigned_display_name"),
                     locationText = appt.optNullString("location_text")
                 )
+            },
+            mismatchOrDisputeCount = obj.optInt("mismatch_or_dispute_count", 0).coerceAtLeast(0),
+            disputeAttentionItems = obj.optJSONArray("dispute_attention_items").mapObjects { d ->
+                HomeCrmAdvisorDisputeAttentionItem(
+                    itemKind = d.optString("item_kind", "INTAKE_MISMATCH"),
+                    disputeId = d.optNullString("dispute_id"),
+                    careCycleId = d.optNullString("care_cycle_id"),
+                    entryId = d.optNullString("entry_id"),
+                    workerCode = d.optNullString("worker_code"),
+                    employeeCode = d.optNullString("employee_code"),
+                    fullName = d.optString("full_name", ""),
+                    projectName = d.optNullString("project_name"),
+                    targetProjectName = d.optNullString("target_project_name"),
+                    actualRecruiterName = d.optNullString("actual_recruiter_name"),
+                    qldaResponseStatus = d.optNullString("qlda_response_status"),
+                    qldaResponseNote = d.optNullString("qlda_response_note"),
+                    reason = d.optNullString("reason"),
+                    createdAt = d.optString("created_at", "")
+                )
             }
         )
     }
@@ -1508,6 +1583,25 @@ object HomeContract {
                     waitingAgentReplySince = conv.optNullString("waiting_agent_reply_since"),
                     lastMessageAt = conv.optNullString("last_message_at")
                 )
+            },
+            resolverOnlyMode = obj.optBoolean("resolver_only_mode", false),
+            openDisputeItems = obj.optJSONArray("open_dispute_items").mapObjects { d ->
+                HomeCrmManageOpenDisputeItem(
+                    disputeId = d.optString("dispute_id", ""),
+                    careCycleId = d.optNullString("care_cycle_id"),
+                    entryId = d.optString("entry_id", ""),
+                    workerCode = d.optNullString("worker_code"),
+                    employeeCode = d.optString("employee_code", ""),
+                    fullName = d.optString("full_name", ""),
+                    projectName = d.optNullString("project_name"),
+                    claimantDisplayName = d.optString("claimant_display_name", ""),
+                    liveEntryRecruiterName = d.optNullString("live_entry_recruiter_name"),
+                    qldaResponseStatus = d.optString("qlda_response_status", "PENDING"),
+                    qldaResponseNote = d.optNullString("qlda_response_note"),
+                    reason = d.optString("reason", ""),
+                    version = d.optInt("version", 1).coerceAtLeast(1),
+                    createdAt = d.optString("created_at", "")
+                )
             }
         )
     }
@@ -1531,7 +1625,13 @@ object HomeContract {
                     projectName = item.optNullString("project_name"),
                     issueKind = item.optString("issue_kind", "PENDING_CONFIRMATION"),
                     notificationId = item.optNullString("notification_id"),
-                    firstWorkDate = item.optNullString("first_work_date")
+                    firstWorkDate = item.optNullString("first_work_date"),
+                    sourceProjectName = item.optNullString("source_project_name"),
+                    targetEntryId = item.optNullString("target_entry_id"),
+                    targetProjectId = item.optNullString("target_project_id"),
+                    targetProjectName = item.optNullString("target_project_name"),
+                    notificationKind = item.optNullString("notification_kind"),
+                    deepLinkPath = item.optNullString("deep_link_path")
                 )
             },
             qldaSalaryAdvanceAttention = obj.optJSONObject("qlda_salary_advance_attention")?.let { sa ->
@@ -1560,6 +1660,9 @@ object HomeContract {
                     missingCheckoutCount = wa.optInt("missing_checkout_count", 0),
                     projectChangedMidShiftCount = wa.optInt("project_changed_mid_shift_count", 0)
                 )
+            },
+            crmPendingHandoffs = obj.optJSONObject("crm_pending_handoffs")?.let { handoffsObj ->
+                CrmContract.parsePendingHandoffsResponse(JSONObject().put("ok", true).put("data", handoffsObj))
             }
         )
     }

@@ -81,6 +81,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
@@ -89,6 +90,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,6 +128,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.AppActor
 import com.example.data.CccdQrDecoder
+import com.example.data.CrmContract
+import com.example.data.CrmPendingHandoffItem
+import com.example.data.CrmPendingHandoffsResponse
+import com.example.data.CrmQldaPendingDisputeItem
 import com.example.data.DirectEditFileState
 import com.example.data.DirectEditFileStatus
 import com.example.data.DirectEditFormInput
@@ -1189,6 +1195,7 @@ internal fun ProfileAndPhotoSyncStatusCards(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkerMultiEntryCard(
     rowNumber: Int,
@@ -1670,6 +1677,94 @@ private fun WorkerMultiEntryCard(
                                         modifier = Modifier.testTag("row_${rowNumber}_toggle_edit_personal")
                                     )
                                 }
+                                if (draft.lookupLoanHomeCandidates.isNotEmpty()) {
+                                    HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                                    Text(
+                                        text = "Hình thức phân công dự án",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SemanticColors.TextPrimary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.testTag("row_${rowNumber}_assignment_mode_selector")
+                                    ) {
+                                        FilterChip(
+                                            selected = !draft.isTemporaryLoanAssignment,
+                                            onClick = {
+                                                onUpdate(
+                                                    draft.copy(
+                                                        assignmentKind = "STANDARD",
+                                                        loanHomeEntryId = null
+                                                    )
+                                                )
+                                            },
+                                            label = { Text("Chuyển dự án chính thức", style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag("row_${rowNumber}_mode_standard")
+                                        )
+                                        FilterChip(
+                                            selected = draft.isTemporaryLoanAssignment,
+                                            onClick = {
+                                                val singleHomeId = if (draft.lookupLoanHomeCandidates.size == 1) {
+                                                    draft.lookupLoanHomeCandidates.first().entryId
+                                                } else {
+                                                    draft.loanHomeEntryId
+                                                }
+                                                onUpdate(
+                                                    draft.copy(
+                                                        assignmentKind = "TEMPORARY_LOAN",
+                                                        loanHomeEntryId = singleHomeId,
+                                                        sourceMode = WorkerSourceMode.HRP_DIRECT,
+                                                        providerType = "hrp",
+                                                        collaboratorId = "",
+                                                        collaboratorDisplayName = "",
+                                                        employmentStatusUi = "Đang làm"
+                                                    )
+                                                )
+                                            },
+                                            label = { Text("Tăng cường tạm thời", style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag("row_${rowNumber}_mode_temporary_loan")
+                                        )
+                                    }
+                                    if (draft.isTemporaryLoanAssignment) {
+                                        Text(
+                                            text = "Áp dụng cho lao động nội bộ HRP đang làm việc (ON). Không tính trùng KPI 30 ngày.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SemanticColors.InfoText
+                                        )
+                                        if (draft.lookupLoanHomeCandidates.size > 1) {
+                                            val selectedCandidate = draft.lookupLoanHomeCandidates.firstOrNull {
+                                                it.entryId == draft.loanHomeEntryId
+                                            }
+                                            KeyedSelectDropdownField(
+                                                label = "Dự án chính (cho mượn) *",
+                                                selectedLabel = selectedCandidate?.let {
+                                                    "${it.projectName ?: it.projectId} (${DirectEntryContract.isoDateToUiDate(it.firstWorkDate)})"
+                                                }.orEmpty(),
+                                                placeholder = "Chọn đúng dự án chính đang hoạt động",
+                                                options = draft.lookupLoanHomeCandidates.map { cand ->
+                                                    DropdownOptionItem(
+                                                        id = cand.entryId,
+                                                        label = "${cand.projectName ?: cand.projectId} (${DirectEntryContract.isoDateToUiDate(cand.firstWorkDate)})"
+                                                    )
+                                                },
+                                                onSelect = { opt ->
+                                                    onUpdate(draft.copy(loanHomeEntryId = opt.id))
+                                                },
+                                                testTag = "row_${rowNumber}_loan_home_picker"
+                                            )
+                                        } else {
+                                            val onlyCand = draft.lookupLoanHomeCandidates.first()
+                                            Text(
+                                                text = "Dự án chính: ${onlyCand.projectName ?: onlyCand.projectId} (từ ${DirectEntryContract.isoDateToUiDate(onlyCand.firstWorkDate)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SemanticColors.TextPrimary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         WorkerLookupState.NOT_FOUND -> {
@@ -1784,6 +1879,7 @@ private fun WorkerMultiEntryCard(
                         testTag = "row_${rowNumber}_gender"
                     )
 
+                    val draftPhoneMasked = draft.isLookupPhoneMasked
                     OutlinedTextField(
                         value = draft.phone,
                         onValueChange = {
@@ -1793,7 +1889,20 @@ private fun WorkerMultiEntryCard(
                         },
                         readOnly = personalFieldsReadOnly,
                         label = { Text("Số điện thoại") },
-                        placeholder = { Text("09xxxxxxxx") },
+                        placeholder = {
+                            Text(
+                                if (draftPhoneMasked) {
+                                    "Đã ẩn (${draft.lookupMaskedPhoneDisplay ?: "***"}) — nhập số mới nếu cần đổi"
+                                } else {
+                                    "09xxxxxxxx"
+                                }
+                            )
+                        },
+                        supportingText = if (draftPhoneMasked) {
+                            { Text("Để trống để giữ nguyên số điện thoại hiện tại.") }
+                        } else {
+                            null
+                        },
                         textStyle = LocalTextStyle.current.tabularNums(),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -2753,7 +2862,13 @@ fun WorkersAndDirectEntryScreen(
     val transferNotificationUnreadCount by viewModel.transferNotificationUnreadCount.collectAsStateWithLifecycle()
     val unattachedSearchMatches by viewModel.workerSearchUnattachedMatches.collectAsStateWithLifecycle()
     val selectedWorkerProfileDetail by viewModel.selectedWorkerProfileDetail.collectAsStateWithLifecycle()
+    val standaloneWorkerProfileDetail by viewModel.standaloneWorkerProfileDetail.collectAsStateWithLifecycle()
     val workerProfileDetailLoading by viewModel.workerProfileDetailLoading.collectAsStateWithLifecycle()
+    val crmPendingHandoffs by viewModel.crmPendingHandoffs.collectAsStateWithLifecycle()
+    val crmPendingHandoffsLoading by viewModel.crmPendingHandoffsLoading.collectAsStateWithLifecycle()
+    val crmHandoffsSheetOpen by viewModel.crmHandoffsSheetOpen.collectAsStateWithLifecycle()
+    val crmMutationBusy by viewModel.crmMutationBusy.collectAsStateWithLifecycle()
+    val loanDecisionBusy by viewModel.temporaryLoanDecisionBusy.collectAsStateWithLifecycle()
     var showTransferNotificationsDialog by remember { mutableStateOf(false) }
 
     val visibleTabs = remember(actor) { resolveVisibleWorkerTabs(actor) }
@@ -2952,6 +3067,47 @@ fun WorkersAndDirectEntryScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    crmPendingHandoffs?.takeIf { it.actionableTotalCount > 0 || it.items.isNotEmpty() || it.qldaDisputes.isNotEmpty() }?.let { handoffs ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SemanticColors.InfoBg,
+                            border = BorderStroke(1.dp, SemanticColors.InfoBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.openCrmHandoffsSheet(projectId = selectedProjectId) }
+                                .testTag("workers_crm_handoffs_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Bàn giao CRM & Khiếu nại QLDA (${handoffs.actionableTotalCount})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SemanticColors.InfoText
+                                    )
+                                    Text(
+                                        text = "${handoffs.totalCount} chờ tiếp nhận · ${handoffs.qldaDisputesCount} khiếu nại ghi công",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SemanticColors.TextSecondary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.openCrmHandoffsSheet(projectId = selectedProjectId) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) {
+                                    Text("Mở hàng đợi", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -3266,15 +3422,37 @@ fun WorkersAndDirectEntryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .hrpCardSurface(cornerRadius = 14.dp)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .clickable {
+                                    viewModel.openStandaloneWorkerProfileDetail(match.workerId, actorOverride = actor)
+                                }
+                                .padding(12.dp)
+                                .testTag("unattached_worker_card_${match.workerId}"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = match.displayName.ifBlank { match.workerCode },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = SemanticColors.TextPrimary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = match.displayName.ifBlank { match.workerCode },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.openStandaloneWorkerProfileDetail(match.workerId, actorOverride = actor)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .testTag("unattached_worker_detail_${match.workerId}")
+                                ) {
+                                    Text("Xem chi tiết", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                             Text(
                                 text = listOfNotNull(
                                     "Mã NLĐ: ${match.workerCode}",
@@ -3364,7 +3542,44 @@ fun WorkersAndDirectEntryScreen(
             onClickItem = { notif ->
                 showTransferNotificationsDialog = false
                 viewModel.openTransferNotificationDeepLink(notif)
-            }
+            },
+            onApproveTemporaryLoan = { notif ->
+                notif.targetEntryId?.takeIf { it.isNotBlank() }?.let { targetId ->
+                    showTransferNotificationsDialog = false
+                    viewModel.submitTemporaryLoanDecision(
+                        targetEntryId = targetId,
+                        decision = "APPROVE",
+                        notificationId = notif.notificationId
+                    )
+                }
+            },
+            onRejectTemporaryLoan = { notif ->
+                showTransferNotificationsDialog = false
+                viewModel.openTransferNotificationDeepLink(notif)
+            },
+            loanDecisionBusy = loanDecisionBusy
+        )
+    }
+
+    if (crmHandoffsSheetOpen) {
+        CrmQldaHandoffsBottomSheet(
+            handoffs = crmPendingHandoffs,
+            loading = crmPendingHandoffsLoading,
+            busy = crmMutationBusy,
+            onRefresh = { viewModel.loadCrmPendingHandoffs(projectId = selectedProjectId, actorOverride = actor) },
+            onAcceptHandoff = { viewModel.acceptCrmHandoffToNewEntry(it) },
+            onRejectHandoff = { conversionId, reason -> viewModel.rejectCrmHandoff(conversionId, reason) },
+            onRespondQldaDispute = { disputeId, decision, note ->
+                viewModel.submitQldaDisputeResponse(disputeId, decision, note)
+            },
+            onDismiss = { viewModel.closeCrmHandoffsSheet() }
+        )
+    }
+
+    standaloneWorkerProfileDetail?.let { profile ->
+        StandaloneWorkerProfileDetailDialog(
+            profile = profile,
+            onDismiss = { viewModel.closeStandaloneWorkerProfileDetail() }
         )
     }
 
@@ -3706,6 +3921,37 @@ internal fun WorkerOperationsRowCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                val loanBadges = buildList {
+                    worker.activeLoanOutProjectName?.takeIf { it.isNotBlank() }?.let {
+                        add("Đang tăng cường tại $it" to true)
+                    }
+                    worker.pendingLoanTargetProjectName?.takeIf { it.isNotBlank() }?.let {
+                        add("Chờ duyệt tăng cường tại $it" to false)
+                    }
+                    if (worker.isTemporaryLoan) {
+                        add("Tăng cường từ ${worker.loanHomeProjectName?.takeIf { it.isNotBlank() } ?: "dự án chính"}" to true)
+                        if (worker.intakeConfirmationStatus.equals("PENDING", ignoreCase = true)) {
+                            add("Chờ dự án chính duyệt" to false)
+                        }
+                        if (!worker.countsForRecruitmentKpi) {
+                            add("Không tính trùng KPI 30 ngày" to false)
+                        }
+                    }
+                }
+                if (loanBadges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        loanBadges.forEach { (label, isInfo) ->
+                            HrpStatusBadge(
+                                text = label,
+                                containerColor = if (isInfo) SemanticColors.InfoBg else SemanticColors.WarningBg,
+                                contentColor = if (isInfo) SemanticColors.InfoText else SemanticColors.WarningText
+                            )
+                        }
+                    }
+                }
             }
 
             Column(
@@ -3796,20 +4042,34 @@ internal fun WorkerOperationsRowCard(
                         }
 
                         if (actions.view) {
-                            Box(
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SemanticColors.SurfaceSubtle,
+                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
                                 modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(onClick = onViewDetail)
-                                    .testTag("worker_detail_${worker.entryId}"),
-                                contentAlignment = Alignment.Center
+                                    .testTag("worker_detail_${worker.entryId}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ChevronRight,
-                                    contentDescription = "Xem chi tiết",
-                                    tint = SemanticColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Xem chi tiết",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -3981,7 +4241,10 @@ internal fun WorkerEntryDetailDialog(
                         } ?: "—",
                         tabular = true
                     )
-                    DetailItemRow("Số điện thoại", detail.phone?.trim()?.ifEmpty { null } ?: "—", tabular = true)
+                    val detailPhoneDisplay = detail.phone?.trim()?.ifEmpty { null }?.let { raw ->
+                        if (detail.isPhoneMasked) "$raw (đã ẩn một phần)" else raw
+                    } ?: "—"
+                    DetailItemRow("Số điện thoại", detailPhoneDisplay, tabular = true)
                     val displayCccd = detail.nationalId?.trim()?.ifEmpty { null }
                         ?: workerProfileDetail?.nationalIdMasked?.trim()?.ifEmpty { null }
                         ?: "—"
@@ -4028,6 +4291,29 @@ internal fun WorkerEntryDetailDialog(
                     val effectiveDateUi = detail.employmentEffectiveDate.trim().takeIf { it.isNotEmpty() }?.let {
                         DirectEntryContract.isoDateToUiDate(it)
                     }.orEmpty()
+                    if (detail.isTemporaryLoan ||
+                        !detail.activeLoanOutProjectName.isNullOrBlank() ||
+                        !detail.pendingLoanTargetProjectName.isNullOrBlank()
+                    ) {
+                        if (detail.isTemporaryLoan) {
+                            DetailItemRow("Hình thức phân công", "Tăng cường tạm thời")
+                            detail.loanHomeProjectName?.takeIf { it.isNotBlank() }?.let {
+                                DetailItemRow("Tăng cường từ", it)
+                            }
+                            if (detail.intakeConfirmationStatus.equals("PENDING", ignoreCase = true)) {
+                                DetailItemRow("Trạng thái duyệt", "Chờ dự án chính duyệt")
+                            }
+                            if (!detail.countsForRecruitmentKpi) {
+                                DetailItemRow("Ghi nhận KPI", "Không tính trùng KPI 30 ngày")
+                            }
+                        }
+                        detail.activeLoanOutProjectName?.takeIf { it.isNotBlank() }?.let {
+                            DetailItemRow("Đang tăng cường tại", it)
+                        }
+                        detail.pendingLoanTargetProjectName?.takeIf { it.isNotBlank() }?.let {
+                            DetailItemRow("Chờ duyệt tăng cường tại", it)
+                        }
+                    }
                     DetailItemRow(
                         "Trạng thái",
                         if (effectiveDateUi.isNotEmpty()) "$statusLabel ($effectiveDateUi)" else statusLabel,
@@ -4256,8 +4542,10 @@ internal fun WorkerProposeChangeDialog(
     var displayName by remember(worker.entryId) {
         mutableStateOf(baselineDetail?.displayName ?: worker.displayName)
     }
+    val proposePhoneMasked = baselineDetail?.isPhoneMasked == true
+    val proposeMaskedPhoneDisplay = if (proposePhoneMasked) baselineDetail?.phone?.trim()?.ifEmpty { null } else null
     var phone by remember(worker.entryId) {
-        mutableStateOf(baselineDetail?.phone.orEmpty())
+        mutableStateOf(if (proposePhoneMasked) "" else baselineDetail?.phone.orEmpty())
     }
     var sourceMode by remember(worker.entryId) {
         mutableStateOf(
@@ -4297,7 +4585,7 @@ internal fun WorkerProposeChangeDialog(
             firstWorkDateUi = DirectEntryContract.isoDateToUiDate(baselineDetail.firstWorkDate)
             laborTypeKey = baselineDetail.laborType
             displayName = baselineDetail.displayName
-            phone = baselineDetail.phone.orEmpty()
+            phone = if (baselineDetail.isPhoneMasked) "" else baselineDetail.phone.orEmpty()
             sourceMode = WorkerSourceMode.fromServer(baselineDetail.providerType, baselineDetail.collaboratorId)
             recruiterId = baselineDetail.recruiterId
             collaboratorId = baselineDetail.collaboratorId
@@ -4508,9 +4796,21 @@ internal fun WorkerProposeChangeDialog(
                                 value = phone,
                                 onValueChange = { phone = sanitizePhoneInput(it) },
                                 label = { Text("Số điện thoại") },
+                                placeholder = if (proposePhoneMasked) {
+                                    { Text("Đã ẩn (${proposeMaskedPhoneDisplay ?: "***"}) — nhập số mới nếu cần đổi") }
+                                } else {
+                                    null
+                                },
+                                supportingText = if (proposePhoneMasked) {
+                                    { Text("Để trống để giữ nguyên số điện thoại hiện tại.") }
+                                } else {
+                                    null
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("propose_change_phone_input")
                             )
                         }
                     }
@@ -5180,6 +5480,11 @@ internal fun WorkerPrivilegedEditDialog(
                                 WORK_STATUS_FILTER_OPTIONS
                                     .filter { (code, _) -> code in selectableStatusCodes }
                                     .forEach { (code, label) ->
+                                        val chipLabel = if (baselineDetail.isTemporaryLoan && code == "OFF") {
+                                            "Kết thúc tăng cường"
+                                        } else {
+                                            label
+                                        }
                                         FilterChip(
                                             selected = form.employmentStatus == code,
                                             onClick = {
@@ -5202,10 +5507,17 @@ internal fun WorkerPrivilegedEditDialog(
                                                     )
                                                 }
                                             },
-                                            label = { Text(label) },
+                                            label = { Text(chipLabel) },
                                             modifier = Modifier.testTag("direct_edit_status_chip_$code")
                                         )
                                     }
+                            }
+                            if (baselineDetail.isTemporaryLoan && form.employmentStatus == "OFF") {
+                                Text(
+                                    text = "Kết thúc tăng cường sẽ chỉ đóng đợt tăng cường này và giữ nguyên hồ sơ tại dự án chính.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.InfoText
+                                )
                             }
                             if (baselineDetail.employmentStatus == "OFF") {
                                 Text(
@@ -5235,7 +5547,9 @@ internal fun WorkerPrivilegedEditDialog(
                                     onValueChange = {
                                         form = form.copy(employmentLeaveReason = sanitizeMultiLineInput(it, 4000))
                                     },
-                                    label = { Text("Lý do nghỉ *") },
+                                    label = {
+                                        Text(if (baselineDetail.isTemporaryLoan) "Lý do kết thúc tăng cường *" else "Lý do nghỉ *")
+                                    },
                                     isError = fieldErrors.containsKey("employment_leave_reason"),
                                     supportingText = fieldErrors["employment_leave_reason"]?.let { msg ->
                                         { Text(msg) }
@@ -5327,12 +5641,25 @@ internal fun WorkerPrivilegedEditDialog(
                                         .weight(1f)
                                         .testTag("direct_edit_dob_input")
                                 )
+                                val editPhoneMasked = form.phoneMasked || baselineDetail.isPhoneMasked
+                                val editMaskedDisplay = form.maskedPhoneDisplay ?: baselineDetail.phone?.takeIf { editPhoneMasked }
                                 OutlinedTextField(
                                     value = form.phone,
                                     onValueChange = {
                                         form = form.copy(phone = sanitizePhoneInput(it))
                                     },
                                     label = { Text("Số điện thoại") },
+                                    placeholder = if (editPhoneMasked) {
+                                        { Text("Đã ẩn (${editMaskedDisplay ?: "***"}) — nhập số mới nếu cần đổi") }
+                                    } else {
+                                        null
+                                    },
+                                    isError = fieldErrors.containsKey("phone"),
+                                    supportingText = when {
+                                        fieldErrors["phone"] != null -> ({ Text(fieldErrors["phone"]!!) })
+                                        editPhoneMasked -> ({ Text("Để trống để giữ nguyên số điện thoại hiện tại.") })
+                                        else -> null
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                     modifier = Modifier
@@ -5400,9 +5727,10 @@ internal fun WorkerPrivilegedEditDialog(
                                     .testTag("direct_edit_address_input")
                             )
 
-                            if (baselineDetail.workerId != null) {
+                            if (baselineDetail.workerId != null || baselineDetail.employmentStatus == "OFF") {
                                 val rootChanged = form.nationalId.trim() != baselineDetail.nationalId.orEmpty().trim() ||
                                     form.displayName.trim() != baselineDetail.displayName.trim()
+                                val reasonRequired = rootChanged || fieldErrors.containsKey("reason")
                                 OutlinedTextField(
                                     value = form.reason,
                                     onValueChange = {
@@ -5410,10 +5738,12 @@ internal fun WorkerPrivilegedEditDialog(
                                     },
                                     label = {
                                         Text(
-                                            if (rootChanged) "Lý do chỉnh sửa định danh / CCCD *" else "Lý do chỉnh sửa (nếu có)"
+                                            if (reasonRequired) "Lý do chỉnh sửa *" else "Lý do chỉnh sửa (nếu có)"
                                         )
                                     },
-                                    placeholder = { Text("Bắt buộc khi thay đổi CCCD hoặc thông tin định danh gốc") },
+                                    placeholder = { Text("Bắt buộc khi đổi CCCD/định danh gốc hoặc chỉnh sửa trạng thái nghỉ việc") },
+                                    isError = fieldErrors.containsKey("reason"),
+                                    supportingText = fieldErrors["reason"]?.let { msg -> { Text(msg) } },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("direct_edit_reason_input")
@@ -5888,7 +6218,10 @@ internal fun WorkerTransferNotificationsDialog(
     unreadCount: Int,
     onDismiss: () -> Unit,
     onMarkAllRead: () -> Unit,
-    onClickItem: (WorkerTransferNotificationItem) -> Unit
+    onClickItem: (WorkerTransferNotificationItem) -> Unit,
+    onApproveTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
+    onRejectTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
+    loanDecisionBusy: Boolean = false
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -5901,7 +6234,7 @@ internal fun WorkerTransferNotificationsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Thông báo chuyển dự án",
+                    text = "Điều chuyển & Tăng cường",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -5937,7 +6270,9 @@ internal fun WorkerTransferNotificationsDialog(
                                 .fillMaxWidth()
                                 .hrpMutedTile(
                                     cornerRadius = 10.dp,
-                                    containerColor = if (isUnread) SemanticColors.WarningBg else SemanticColors.SurfaceSubtle
+                                    containerColor = if (notif.isTemporaryLoan) SemanticColors.InfoBg
+                                    else if (isUnread) SemanticColors.WarningBg
+                                    else SemanticColors.SurfaceSubtle
                                 )
                                 .clickable { onClickItem(notif) }
                                 .padding(10.dp)
@@ -5949,13 +6284,25 @@ internal fun WorkerTransferNotificationsDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = notif.workerDisplayName.ifBlank { "NLĐ chuyển dự án" },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SemanticColors.TextPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HrpStatusBadge(
+                                        text = if (notif.isTemporaryLoan) "Tăng cường" else "Điều chuyển",
+                                        containerColor = if (notif.isTemporaryLoan) MaterialTheme.colorScheme.primaryContainer else SemanticColors.WarningBg,
+                                        contentColor = if (notif.isTemporaryLoan) MaterialTheme.colorScheme.primary else SemanticColors.WarningText
+                                    )
+                                    Text(
+                                        text = notif.workerDisplayName.ifBlank { "NLĐ chuyển dự án" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SemanticColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 if (isUnread) {
                                     HrpStatusBadge(
                                         text = "Mới",
@@ -5965,18 +6312,49 @@ internal fun WorkerTransferNotificationsDialog(
                                 }
                             }
                             if (!notif.sourceProjectName.isNullOrBlank()) {
+                                val targetSuffix = notif.targetProjectName?.takeIf { it.isNotBlank() }?.let { " → $it" }.orEmpty()
                                 Text(
-                                    text = "Dự án nguồn: ${notif.sourceProjectName}",
+                                    text = (if (notif.isTemporaryLoan) "Dự án chính: " else "Dự án nguồn: ") +
+                                        notif.sourceProjectName + targetSuffix,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = SemanticColors.TextPrimary
                                 )
                             }
                             Text(
-                                text = notif.actionSummary.ifBlank { "Nhân sự đã được gắn sang dự án mới — cần chốt nghỉ ở dự án nguồn." },
+                                text = notif.actionSummary.ifBlank {
+                                    if (notif.isTemporaryLoan) {
+                                        "Đề nghị tăng cường tạm thời — vui lòng xác nhận đồng ý hoặc từ chối."
+                                    } else {
+                                        "Nhân sự đã được gắn sang dự án mới — cần chốt nghỉ ở dự án nguồn."
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextSecondary
                             )
+                            if (notif.isTemporaryLoan && !notif.targetEntryId.isNullOrBlank() && notif.resolvedAt == null) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Button(
+                                        enabled = !loanDecisionBusy,
+                                        onClick = { onApproveTemporaryLoan?.invoke(notif) ?: onClickItem(notif) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 34.dp)
+                                    ) {
+                                        Text("Đồng ý tăng cường", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        enabled = !loanDecisionBusy,
+                                        onClick = { onRejectTemporaryLoan?.invoke(notif) ?: onClickItem(notif) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 34.dp)
+                                    ) {
+                                        Text("Từ chối tăng cường", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
                             if (timeUi.isNotBlank()) {
                                 Text(
                                     text = timeUi,
@@ -5993,6 +6371,336 @@ internal fun WorkerTransferNotificationsDialog(
             Button(onClick = onDismiss) {
                 Text("Đóng")
             }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CrmQldaHandoffsBottomSheet(
+    handoffs: CrmPendingHandoffsResponse?,
+    loading: Boolean,
+    busy: Boolean,
+    onRefresh: () -> Unit,
+    onAcceptHandoff: (CrmPendingHandoffItem) -> Unit,
+    onRejectHandoff: (String, String) -> Unit,
+    onRespondQldaDispute: (String, String, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var rejectTarget by remember { mutableStateOf<CrmPendingHandoffItem?>(null) }
+    var rejectReason by remember { mutableStateOf("") }
+    var declineTarget by remember { mutableStateOf<CrmQldaPendingDisputeItem?>(null) }
+    var declineNote by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState())
+                .testTag("crm_qlda_handoffs_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bàn giao nhận việc CRM & Khiếu nại QLDA",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onRefresh, enabled = !loading) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Tải lại")
+                }
+            }
+            if (loading && handoffs == null) {
+                Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                val items = handoffs?.items.orEmpty()
+                val disputes = handoffs?.qldaDisputes.orEmpty()
+                if (items.isEmpty() && disputes.isEmpty()) {
+                    Text(
+                        text = "Hiện không có ứng viên chờ tiếp nhận hoặc khiếu nại ghi công cần QLDA xử lý.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextSecondary
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    Text(
+                        text = "Chờ tiếp nhận vào dự án (${items.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    items.forEach { h ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(cornerRadius = 10.dp)
+                                .padding(10.dp)
+                                .testTag("qlda_handoff_item_${h.conversionId}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(h.fullName)
+                                    h.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    "Dự án: ${h.targetProjectName ?: h.targetProjectId}",
+                                    "NVTV: ${h.advisorDisplayName}",
+                                    h.nationalIdMasked?.let { "CCCD: $it" }
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            h.handoffNote?.takeIf { it.isNotBlank() }?.let {
+                                Text("Ghi chú: $it", style = MaterialTheme.typography.bodySmall, color = SemanticColors.TextSecondary)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = { onAcceptHandoff(h) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("qlda_handoff_accept_${h.conversionId}")
+                                ) {
+                                    Text("Tiếp nhận", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        rejectTarget = h
+                                        rejectReason = ""
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("qlda_handoff_reject_${h.conversionId}")
+                                ) {
+                                    Text("Từ chối", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (disputes.isNotEmpty()) {
+                    HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                    Text(
+                        text = "Khiếu nại ghi công chờ QLDA phản hồi (${disputes.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SemanticColors.WarningText
+                    )
+                    disputes.forEach { d ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.WarningBg)
+                                .padding(10.dp)
+                                .testTag("qlda_dispute_item_${d.disputeId}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("${d.fullName} (${d.employeeCode})")
+                                        d.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HrpStatusBadge(
+                                    text = CrmContract.qldaDisputeStatusLabelVi(d.qldaResponseStatus),
+                                    containerColor = SemanticColors.SurfaceLight,
+                                    contentColor = SemanticColors.TextPrimary
+                                )
+                            }
+                            Text(
+                                text = "NVTV khiếu nại: ${d.claimantDisplayName} · Dự án: ${d.projectName ?: d.projectId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            Text(d.reason, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = { onRespondQldaDispute(d.disputeId, "HANDLED", null) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("qlda_dispute_handled_${d.disputeId}")
+                                ) {
+                                    Text("Đã xử lý", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        declineTarget = d
+                                        declineNote = ""
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .testTag("qlda_dispute_declined_${d.disputeId}")
+                                ) {
+                                    Text("Từ chối", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    rejectTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { rejectTarget = null },
+            title = { Text("Từ chối bàn giao nhận việc", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = rejectReason,
+                    onValueChange = { rejectReason = it.take(500) },
+                    label = { Text("Lý do từ chối (3–500 ký tự) *") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy && rejectReason.trim().length in 3..500,
+                    onClick = {
+                        val r = rejectReason.trim()
+                        rejectTarget = null
+                        onRejectHandoff(target.conversionId, r)
+                    }
+                ) { Text("Xác nhận từ chối") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rejectTarget = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    declineTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { declineTarget = null },
+            title = { Text("Từ chối khiếu nại ghi công", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = declineNote,
+                    onValueChange = { declineNote = it.take(1000) },
+                    label = { Text("Lý do từ chối (3–1000 ký tự) *") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy && declineNote.trim().length in 3..1000,
+                    onClick = {
+                        val n = declineNote.trim()
+                        declineTarget = null
+                        onRespondQldaDispute(target.disputeId, "DECLINED", n)
+                    }
+                ) { Text("Gửi từ chối") }
+            },
+            dismissButton = {
+                TextButton(onClick = { declineTarget = null }) { Text("Hủy") }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun StandaloneWorkerProfileDetailDialog(
+    profile: WorkerProfileSummary,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SemanticColors.SurfaceLight,
+        shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+        modifier = Modifier.testTag("standalone_worker_profile_detail_dialog"),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = profile.displayName.ifBlank { profile.workerCode },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                HrpStatusBadge(
+                    text = "Mã NLĐ: ${profile.workerCode}",
+                    containerColor = SemanticColors.SuccessBg,
+                    contentColor = SemanticColors.SuccessText
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DetailItemRow("Giới tính", DirectEntryContract.genderUiLabel(profile.gender))
+                DetailItemRow(
+                    "Ngày sinh",
+                    profile.dateOfBirth?.let { DirectEntryContract.isoDateToUiDate(it) } ?: "—",
+                    tabular = true
+                )
+                val phoneDisp = profile.phone?.trim()?.ifEmpty { null }?.let {
+                    if (profile.isPhoneMasked) "$it (đã ẩn một phần)" else it
+                } ?: "—"
+                DetailItemRow("Số điện thoại", phoneDisp, tabular = true)
+                DetailItemRow("Số CCCD", profile.nationalId ?: profile.nationalIdMasked ?: "—", tabular = true)
+                DetailItemRow("Địa chỉ", profile.address?.trim()?.ifEmpty { null } ?: "—")
+                if (profile.episodes.isNotEmpty()) {
+                    HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                    Text(
+                        text = "Lịch sử đợt làm việc (${profile.episodes.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    profile.episodes.take(10).forEach { ep ->
+                        val loanSuffix = if (ep.assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)) {
+                            " · Tăng cường"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "• ${ep.projectName ?: ep.projectId} (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)}$loanSuffix) · ${DirectEntryContract.isoDateToUiDate(ep.firstWorkDate)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SemanticColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Đóng") }
         }
     )
 }

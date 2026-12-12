@@ -178,7 +178,9 @@ data class GeneralOverviewSnapshot(
     val periodOnInflow: Int? = null,
     val periodOffInflow: Int? = null,
     val periodNetOnChange: Int? = null,
-    val hiredInPeriodCount: Int? = null
+    val hiredInPeriodCount: Int? = null,
+    val temporaryLoanActiveCount: Int = 0,
+    val temporaryLoanHiredCount: Int = 0
 )
 
 data class ReportingOverviewResult(
@@ -419,6 +421,13 @@ data class WorkerProfileAllowedActions(
     val canAttachProject: Boolean = false
 )
 
+data class WorkerLoanHomeCandidate(
+    val entryId: String,
+    val projectId: String,
+    val projectName: String? = null,
+    val firstWorkDate: String
+)
+
 data class WorkerEpisodeSummary(
     val entryId: String,
     val employeeCode: String,
@@ -433,7 +442,9 @@ data class WorkerEpisodeSummary(
     val recruiterId: String? = null,
     val teamId: String? = null,
     val version: Int = 1,
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val assignmentKind: String = "STANDARD",
+    val loanHomeEntryId: String? = null
 )
 
 data class WorkerProfileRevisionItem(
@@ -454,6 +465,7 @@ data class WorkerProfileSummary(
     val dateOfBirth: String? = null,
     val gender: String? = null,
     val phone: String? = null,
+    val phoneMasked: Boolean = false,
     val address: String? = null,
     val nationalId: String? = null,
     val nationalIdMasked: String? = null,
@@ -465,8 +477,12 @@ data class WorkerProfileSummary(
     val episodeCount: Int = 0,
     val activeEpisodes: List<WorkerEpisodeSummary> = emptyList(),
     val episodes: List<WorkerEpisodeSummary> = emptyList(),
-    val revisions: List<WorkerProfileRevisionItem> = emptyList()
-)
+    val revisions: List<WorkerProfileRevisionItem> = emptyList(),
+    val loanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList()
+) {
+    val isPhoneMasked: Boolean
+        get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
+}
 
 data class WorkerReconciliationInfo(
     val reason: String, // "HOLD_OPEN" | "UNMAPPED_LEGACY_ENTRIES"
@@ -531,7 +547,26 @@ data class WorkerAttachProjectResult(
     val intakeConfirmedAt: String? = null,
     val transferSourceEntryId: String? = null,
     val conflictingEpisode: WorkerConflictingEpisode? = null,
-    val reconciliationHoldId: String? = null
+    val reconciliationHoldId: String? = null,
+    val assignmentKind: String = "STANDARD",
+    val loanHomeEntryId: String? = null,
+    val countsForRecruitmentKpi: Boolean = true
+)
+
+data class TemporaryLoanDecisionResult(
+    val decision: String, // "APPROVE" | "REJECT"
+    val changed: Boolean,
+    val replayed: Boolean,
+    val alreadyConfirmed: Boolean = false,
+    val alreadyRejected: Boolean = false,
+    val targetEntryId: String,
+    val homeEntryId: String? = null,
+    val homeProjectName: String? = null,
+    val targetProjectName: String? = null,
+    val intakeConfirmationStatus: String? = null,
+    val countsForRecruitmentKpi: Boolean = false,
+    val duplicateKpiSuppressed: Boolean = false,
+    val notificationsResolvedCount: Int = 0
 )
 
 data class WorkerProfileSearchItem(
@@ -541,6 +576,7 @@ data class WorkerProfileSearchItem(
     val nationalId: String? = null,
     val nationalIdMasked: String? = null,
     val phone: String? = null,
+    val phoneMasked: Boolean = false,
     val address: String? = null,
     val version: Int = 1,
     val cccdLocked: Boolean = false,
@@ -549,7 +585,10 @@ data class WorkerProfileSearchItem(
     val offEpisodeCount: Int? = null,
     val matchedVia: String = "LIST",
     val matchedEntryId: String? = null
-)
+) {
+    val isPhoneMasked: Boolean
+        get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
+}
 
 data class WorkerProfileSearchPage(
     val items: List<WorkerProfileSearchItem>,
@@ -568,6 +607,8 @@ data class WorkerTransferNotificationItem(
     val sourceProjectName: String? = null,
     val targetEntryId: String? = null,
     val targetProjectId: String? = null,
+    val targetProjectName: String? = null,
+    val notificationKind: String = "PERMANENT_TRANSFER", // "PERMANENT_TRANSFER" | "TEMPORARY_LOAN"
     val actionSummary: String,
     val deepLinkPath: String? = null,
     val channelState: String? = null,
@@ -575,7 +616,10 @@ data class WorkerTransferNotificationItem(
     val resolvedAt: String? = null,
     val resolutionReason: String? = null,
     val createdAt: String
-)
+) {
+    val isTemporaryLoan: Boolean
+        get() = notificationKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+}
 
 data class WorkerTransferNotificationsPage(
     val unreadCount: Int,
@@ -630,10 +674,15 @@ data class NewWorkerEntryDraft(
     val lookupBaselineGenderUi: String? = null,
     val lookupBaselineBirthDateUi: String? = null,
     val lookupBaselinePhone: String? = null,
+    val lookupPhoneMasked: Boolean = false,
+    val lookupMaskedPhoneDisplay: String? = null,
     val lookupBaselineAddress: String? = null,
     val lookupBaselineIssueDateUi: String? = null,
     val lookupBaselineIssuePlace: String? = null,
     val lookupActiveEpisodes: List<WorkerEpisodeSummary> = emptyList(),
+    val lookupLoanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList(),
+    val assignmentKind: String = "STANDARD", // "STANDARD" | "TEMPORARY_LOAN"
+    val loanHomeEntryId: String? = null,
     val createIdempotencyKey: String? = null,
     val patchIdempotencyKey: String? = null,
     val attachIdempotencyKey: String? = null,
@@ -641,6 +690,11 @@ data class NewWorkerEntryDraft(
     val patchPayloadFingerprint: String? = null,
     val attachPayloadFingerprint: String? = null
 ) {
+    val isLookupPhoneMasked: Boolean
+        get() = DirectEntryContract.isMaskedPhone(lookupMaskedPhoneDisplay ?: lookupBaselinePhone, lookupPhoneMasked)
+
+    val isTemporaryLoanAssignment: Boolean
+        get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
     val effectiveSourceMode: WorkerSourceMode?
         get() {
             if (sourceMode != null) return sourceMode
@@ -670,6 +724,7 @@ data class NewWorkerEntryDraft(
                 DirectEntryContract.isValidFreeDateText(birthDateUi) &&
                 DirectEntryContract.isValidFreeDateText(cccdIssueDateUi) &&
                 phone.trim().length <= 64 &&
+                !phone.contains('*') &&
                 address.trim().length <= 1024 &&
                 note.trim().length <= 4000 &&
                 bankAccountNumber.trim().length <= 64 &&
@@ -861,8 +916,22 @@ data class WorkerEntryDetail(
     val intakeConfirmationStatus: String? = null,
     val intakeConfirmedAt: String? = null,
     val transferSourceEntryId: String? = null,
-    val canSelfWithdraw: Boolean = false
-)
+    val canSelfWithdraw: Boolean = false,
+    val phoneMasked: Boolean = false,
+    val assignmentKind: String = "STANDARD",
+    val loanHomeEntryId: String? = null,
+    val loanHomeProjectName: String? = null,
+    val countsForRecruitmentKpi: Boolean = true,
+    val activeLoanOutProjectName: String? = null,
+    val pendingLoanTargetEntryId: String? = null,
+    val pendingLoanTargetProjectName: String? = null
+) {
+    val isPhoneMasked: Boolean
+        get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
+
+    val isTemporaryLoan: Boolean
+        get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+}
 
 data class VietQrBankCatalogDefinition(
     val bankId: String,
@@ -939,8 +1008,14 @@ data class DirectEditFormInput(
     val reason: String = "",
     val sourceMode: WorkerSourceMode? = null,
     val collaboratorId: String? = null,
-    val collaboratorDisplayName: String? = null
-)
+    val collaboratorDisplayName: String? = null,
+    val phoneMasked: Boolean = false,
+    val maskedPhoneDisplay: String? = null,
+    val assignmentKind: String = "STANDARD"
+) {
+    val isTemporaryLoan: Boolean
+        get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+}
 
 data class CccdDecodedQrPayload(
     val cccd12: String,
@@ -1244,8 +1319,18 @@ data class WorkerProfileEntity(
     val intakeConfirmationStatus: String? = null,
     val intakeConfirmedAt: String? = null,
     val transferSourceEntryId: String? = null,
-    val canSelfWithdraw: Boolean = false
+    val canSelfWithdraw: Boolean = false,
+    val assignmentKind: String = "STANDARD",
+    val loanHomeEntryId: String? = null,
+    val loanHomeProjectName: String? = null,
+    val countsForRecruitmentKpi: Boolean = true,
+    val activeLoanOutProjectName: String? = null,
+    val pendingLoanTargetEntryId: String? = null,
+    val pendingLoanTargetProjectName: String? = null
 ) {
+    val isTemporaryLoan: Boolean
+        get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+
     val allowedActions: WorkerAllowedActions
         get() = WorkerAllowedActions(
             view = canView,
@@ -1323,7 +1408,7 @@ interface MiniBiDao {
         WorkReportObligationEntity::class,
         WorkerProfileEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class MiniBiDatabase : RoomDatabase() {
@@ -1369,6 +1454,18 @@ abstract class MiniBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN assignmentKind TEXT NOT NULL DEFAULT 'STANDARD'")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN loanHomeEntryId TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN loanHomeProjectName TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN countsForRecruitmentKpi INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN activeLoanOutProjectName TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN pendingLoanTargetEntryId TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN pendingLoanTargetProjectName TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniBiDatabase? = null
 
@@ -1379,7 +1476,7 @@ abstract class MiniBiDatabase : RoomDatabase() {
                     MiniBiDatabase::class.java,
                     "mini_bi_hrpartner.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

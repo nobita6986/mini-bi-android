@@ -673,9 +673,13 @@ class EncryptedDirectEntryDraftStore(
         put("lookup_baseline_gender_ui", d.lookupBaselineGenderUi ?: JSONObject.NULL)
         put("lookup_baseline_birth_date_ui", d.lookupBaselineBirthDateUi ?: JSONObject.NULL)
         put("lookup_baseline_phone", d.lookupBaselinePhone ?: JSONObject.NULL)
+        put("lookup_phone_masked", d.lookupPhoneMasked)
+        put("lookup_masked_phone_display", d.lookupMaskedPhoneDisplay ?: JSONObject.NULL)
         put("lookup_baseline_address", d.lookupBaselineAddress ?: JSONObject.NULL)
         put("lookup_baseline_issue_date_ui", d.lookupBaselineIssueDateUi ?: JSONObject.NULL)
         put("lookup_baseline_issue_place", d.lookupBaselineIssuePlace ?: JSONObject.NULL)
+        put("assignment_kind", d.assignmentKind)
+        put("loan_home_entry_id", d.loanHomeEntryId ?: JSONObject.NULL)
         put("create_idempotency_key", d.createIdempotencyKey ?: JSONObject.NULL)
         put("patch_idempotency_key", d.patchIdempotencyKey ?: JSONObject.NULL)
         put("attach_idempotency_key", d.attachIdempotencyKey ?: JSONObject.NULL)
@@ -742,9 +746,13 @@ class EncryptedDirectEntryDraftStore(
             lookupBaselineGenderUi = optNullStr("lookup_baseline_gender_ui"),
             lookupBaselineBirthDateUi = optNullStr("lookup_baseline_birth_date_ui"),
             lookupBaselinePhone = optNullStr("lookup_baseline_phone"),
+            lookupPhoneMasked = obj.optBoolean("lookup_phone_masked", false),
+            lookupMaskedPhoneDisplay = optNullStr("lookup_masked_phone_display"),
             lookupBaselineAddress = optNullStr("lookup_baseline_address"),
             lookupBaselineIssueDateUi = optNullStr("lookup_baseline_issue_date_ui"),
             lookupBaselineIssuePlace = optNullStr("lookup_baseline_issue_place"),
+            assignmentKind = optNullStr("assignment_kind") ?: "STANDARD",
+            loanHomeEntryId = optNullStr("loan_home_entry_id"),
             createIdempotencyKey = optNullStr("create_idempotency_key"),
             patchIdempotencyKey = optNullStr("patch_idempotency_key"),
             attachIdempotencyKey = optNullStr("attach_idempotency_key"),
@@ -931,6 +939,11 @@ class MiniBiRepository(
 
     private val _activeActor = MutableStateFlow<AppActor?>(null)
     val currentActorFlow: StateFlow<AppActor?> = _activeActor.asStateFlow()
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedLegacyPartnerActorForTest(actor: AppActor) {
+        _activeActor.value = actor
+    }
     private val authSessionEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     private data class InFlightBootstrap(
@@ -1058,6 +1071,10 @@ class MiniBiRepository(
         }
 
         val result = flight.deferred.await()
+        val failureCode = (result.exceptionOrNull() as? BackendApiException)?.backendCode
+        if (failureCode == "AUTH_LOGIN_MODE_MISMATCH" || failureCode == "ACCOUNT_NOT_AVAILABLE") {
+            return@withContext result
+        }
         if (authSessionEpoch.get() != startEpoch) {
             return@withContext buildSessionSupersededFailure()
         }
@@ -1118,14 +1135,11 @@ class MiniBiRepository(
         }
 
         if (current != null && current.appUserId.equals(cleanUserId, ignoreCase = true)) {
+            if (current.isPartner) return
             if (current.displayName != cleanName) {
                 _activeActor.value = current.copy(displayName = cleanName)
             }
-            val savedAccountType = if (current.isPartner) {
-                SavedLoginAccount.ACCOUNT_TYPE_PARTNER
-            } else {
-                SavedLoginAccount.ACCOUNT_TYPE_HRP
-            }
+            val savedAccountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
             var credsUpdated = false
             current.displayIdentifier?.let { idHint ->
                 if (savedCredentialsStore.updateDisplayName(idHint, cleanName, accountType = savedAccountType)) {
@@ -1157,6 +1171,11 @@ class MiniBiRepository(
                 return buildSessionSupersededFailure()
             }
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayHint)
+            if (parsedActor.isPartner) {
+                runCatching { httpClient.postNoContent("/api/auth/logout") }
+                clearLocalSessionAndCache()
+                return Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
+            }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
             if (authSessionEpoch.get() != startEpoch) {
                 return buildSessionSupersededFailure()
@@ -1201,7 +1220,7 @@ class MiniBiRepository(
         rawIdentifier: String,
         password: String,
         rememberAccount: Boolean = true,
-        loginMode: String? = null
+        loginMode: String? = "hrp"
     ): Result<AppActor> = withContext(Dispatchers.IO) {
         val trimmedIdentifier = rawIdentifier.trim()
         if (trimmedIdentifier.isBlank() || password.isEmpty()) {
@@ -1215,12 +1234,13 @@ class MiniBiRepository(
             )
         }
 
+        val effectiveLoginMode = loginMode?.trim()?.takeIf { it.isNotEmpty() } ?: "hrp"
         val loginEpoch = authSessionEpoch.incrementAndGet()
         try {
             val payloadJson = PartnerPortalContract.buildLoginPayload(
                 identifier = trimmedIdentifier,
                 password = password,
-                loginMode = loginMode
+                loginMode = effectiveLoginMode
             )
             val json = httpClient.postJson(
                 path = "/api/auth/login",
@@ -1240,15 +1260,16 @@ class MiniBiRepository(
             }
             val displayId = formatDisplayIdentifier(trimmedIdentifier)
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayId)
+            if (parsedActor.isPartner) {
+                runCatching { httpClient.postNoContent("/api/auth/logout") }
+                clearLocalSessionAndCache()
+                return@withContext Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
+            }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
             prefsDataStore.edit { prefs ->
                 prefs[KEY_DISPLAY_IDENTIFIER] = displayId
             }
-            val savedAccountType = if (actor.isPartner) {
-                SavedLoginAccount.ACCOUNT_TYPE_PARTNER
-            } else {
-                SavedLoginAccount.ACCOUNT_TYPE_HRP
-            }
+            val savedAccountType = SavedLoginAccount.ACCOUNT_TYPE_HRP
             if (rememberAccount) {
                 savedCredentialsStore.saveAccount(
                     identifier = trimmedIdentifier,

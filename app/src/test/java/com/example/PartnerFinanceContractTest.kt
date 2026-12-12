@@ -4,10 +4,12 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendFailureKind
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
+import com.example.data.PartnerAccount
 import com.example.data.PartnerFinanceContract
 import com.example.data.PartnerFinanceErrorKind
 import com.example.ui.MiniBiViewModel
@@ -914,8 +916,17 @@ class PartnerFinanceContractTest {
         }
 
         val vm = createViewModel()
-        vm.login("VND_STALE", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId }
+        waitUntil { !vm.sessionBootstrapping.value }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "Vendor Stale Test",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "VND_STALE", "ACTIVE", false)
+            )
+        )
 
         // Fire slow request #1
         vm.loadPartnerFinanceOverview(projectId = "PRJ_SLOW", contractType = "SEASONAL")
@@ -967,8 +978,17 @@ class PartnerFinanceContractTest {
         }
 
         val vm = createViewModel()
-        vm.login("VND_401", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId }
+        waitUntil { !vm.sessionBootstrapping.value }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "Vendor 401 Test",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "VND_401", "ACTIVE", false)
+            )
+        )
 
         vm.loadPartnerFinanceOverview()
         vm.loadPartnerFinanceTransactions()
@@ -1039,8 +1059,24 @@ class PartnerFinanceContractTest {
         }
 
         val vm = createViewModel()
-        vm.login("VND_A", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorAId }
+        waitUntil { !vm.sessionBootstrapping.value }
+        val vendorAActor = AppActor(
+            appUserId = vendorAId,
+            displayName = "Vendor A",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "VND_A", "ACTIVE", false)
+        )
+        val vendorBActor = AppActor(
+            appUserId = vendorBId,
+            displayName = "Vendor B",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "VND_B", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(vendorAActor)
 
         vm.loadPartnerFinanceOverview()
         vm.loadPartnerFinanceTransactions()
@@ -1061,10 +1097,9 @@ class PartnerFinanceContractTest {
         assertNull(vm.partnerFinanceTransactions.value)
         assertNull(vm.partnerFinanceMonthly.value)
 
-        // Login as Vendor B -> must start completely clean, zero Vendor A leakage
+        // Switch to Vendor B -> must start completely clean, zero Vendor A leakage
         activeVendor.set("B")
-        vm.login("VND_B", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorBId }
+        vm.seedLegacyPartnerActorForTest(vendorBActor)
         assertNull(vm.partnerFinanceOverview.value)
         assertTrue(vm.partnerFinanceAvailableProjects.value.isEmpty())
         assertNull(vm.partnerFinanceTransactions.value)
@@ -1077,8 +1112,7 @@ class PartnerFinanceContractTest {
 
         // Direct switch back to Vendor A (without explicit logout) must also wipe Vendor B state
         activeVendor.set("A")
-        vm.login("VND_A", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorAId }
+        vm.seedLegacyPartnerActorForTest(vendorAActor)
         assertNull(vm.partnerFinanceOverview.value)
         assertTrue(vm.partnerFinanceAvailableProjects.value.isEmpty())
         assertNull(vm.partnerFinanceTransactions.value)
@@ -1128,8 +1162,16 @@ class PartnerFinanceContractTest {
 
         // 2. Collaborator (CTV) -> 0 calls to /api/partner/finance*
         loginRole.set("CTV")
-        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
-        waitUntil { !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = ctvId,
+                displayName = "CTV Minh Anh",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("COLLABORATOR", "CTV_009", "ACTIVE", false)
+            )
+        )
         assertTrue(vm.currentActor.value?.isCollaborator == true)
         assertFalse(vm.currentActor.value?.isVendor == true)
 

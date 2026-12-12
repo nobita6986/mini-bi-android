@@ -10679,12 +10679,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
-        val vendorActor = vm.currentActor.value!!
+        val vendorActor = AppActor(
+            appUserId = vendorId,
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(vendorActor)
         assertEquals("VD DHR", vendorActor.displayName)
         vm.clearBanner()
 
@@ -10797,8 +10804,7 @@ class WorkerUiAuthorizationRobolectricTest {
         assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
         composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
 
-        // Verify Partner login + browsing NEVER hit internal HRP endpoints
-        assertTrue(recordedPaths.any { it.startsWith("/api/auth/login") })
+        // Verify legacy Partner browsing NEVER hits internal HRP endpoints
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/recruitment/summary") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/workers") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/finance") })
@@ -11275,12 +11281,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+            !vm.sessionBootstrapping.value
         }
-        val ctvActor = vm.currentActor.value!!
+        val ctvActor = AppActor(
+            appUserId = ctvId,
+            displayName = "CTV Minh Anh",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("COLLABORATOR", "CTV_009", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(ctvActor)
         vm.clearBanner()
 
         composeTestRule.setContent {
@@ -11457,12 +11470,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
-        val vendorActor = vm.currentActor.value!!
+        val vendorActor = AppActor(
+            appUserId = vendorId,
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(vendorActor)
         vm.clearBanner()
 
         composeTestRule.setContent {
@@ -11574,6 +11594,12 @@ class WorkerUiAuthorizationRobolectricTest {
                         .setHeader("Content-Type", "application/json")
                         .setBody("""{"ok":true,"data":{"unread_count":0,"items":[]}}""")
                 }
+                if (request.method == "POST" && path == "/api/auth/logout") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
                 if (path.startsWith("/api/partner/recruitment/summary")) {
                     return MockResponse()
                         .setResponseCode(200)
@@ -11683,7 +11709,7 @@ class WorkerUiAuthorizationRobolectricTest {
         assertEquals(1, loginPayloads.size)
         val loginBody = JSONObject(loginPayloads.single())
         assertEquals("nv.hrp@hrpartner.vn", loginBody.getString("email"))
-        assertFalse("HRP LoginScreen must never send login_mode", loginBody.has("login_mode"))
+        assertEquals("HRP LoginScreen must explicitly send login_mode=hrp (PR #99 T1.1)", "hrp", loginBody.getString("login_mode"))
         assertTrue(internalRecordedPaths.any { it == "/api/auth/login" })
         assertEquals(com.example.ui.MainDestination.ATTENDANCE, vm.currentDestination.value)
     }
@@ -11723,6 +11749,12 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                }
+                if (request.method == "POST" && path == "/api/auth/logout") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
                 }
                 if (path.startsWith("/api/partner/recruitment/summary")) {
                     return MockResponse()
@@ -11828,92 +11860,34 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Partner login portal UI is removed from LoginScreen; exercise PartnerPortalRootScreen via ViewModel login contract
+        // PR #99 T1.1: Partner portal is closed on mobile — MiniBiAppRoot MUST fail closed on actor.isPartner,
+        // never route to PartnerPortalRootScreen, purge session via /api/auth/logout, and surface HRP-only error.
         composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
         composeTestRule.runOnIdle {
             vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         }
 
-        // WITHOUT clicking "Áp dụng bộ lọc", Vendor lands on Tổng quan and auto-fetches recruitment summary
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value &&
-                vm.currentActor.value?.isVendor == true &&
-                vm.partnerRecruitmentSummary.value != null &&
-                !vm.partnerRecruitmentLoading.value
+            !vm.loginBusy.value && vm.loginError.value != null
         }
         composeTestRule.waitForIdle()
 
+        assertNull("Partner actor must NEVER stay authenticated in MiniBiAppRoot", vm.currentActor.value)
         assertTrue(
-            "Expected auto-fetch of /api/partner/recruitment/summary on first Vendor login, got=$internalRecordedPaths",
+            "Expected fail-closed HRP-only error message, got=${vm.loginError.value}",
+            vm.loginError.value.orEmpty().contains("HRP", ignoreCase = true)
+        )
+        assertTrue(
+            "Expected best-effort /api/auth/logout on fail-closed partner login, got=$internalRecordedPaths",
+            internalRecordedPaths.any { it == "/api/auth/logout" }
+        )
+        assertFalse(
+            "Fail-closed partner login must NEVER fetch /api/partner/recruitment/summary, got=$internalRecordedPaths",
             internalRecordedPaths.any { it.startsWith("/api/partner/recruitment/summary") }
         )
-
-        // UAT #2: Unfiltered header uses "Tất cả thời gian" (never "— → —") and KPI counts render immediately
-        composeTestRule.onNodeWithText("Tổng quan (Tất cả thời gian)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tổng quan (— → —)").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Tổng NLĐ").assertIsDisplayed()
-        composeTestRule.onNodeWithText("148").assertIsDisplayed()
-        composeTestRule.onNodeWithText("84").assertIsDisplayed()
-        composeTestRule.onNodeWithText("64").assertIsDisplayed()
-
-        // UAT #1: All 3 period chips fit simultaneously within the 360dp viewport with zero horizontal clipping
-        val rootWidth = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot.right
-        val chipRowBounds = composeTestRule.onNodeWithTag("partner_recruitment_period_chips")
-            .assertIsDisplayed()
-            .fetchSemanticsNode()
-            .boundsInRoot
-        assertTrue(
-            "Expected period chip row left (${chipRowBounds.left}) >= 0",
-            chipRowBounds.left >= 0f
-        )
-        assertTrue(
-            "Expected period chip row right (${chipRowBounds.right}) <= rootWidth ($rootWidth)",
-            chipRowBounds.right <= rootWidth + 1f
-        )
-
-        val expectedChips = listOf(
-            "partner_recruitment_group_month" to "Theo tháng",
-            "partner_recruitment_group_week" to "Theo tuần",
-            "partner_recruitment_group_day" to "Theo ngày"
-        )
-        val chipBounds = expectedChips.map { (tag, label) ->
-            val node = composeTestRule.onNodeWithTag(tag)
-            node.assertIsDisplayed()
-            node.assertTextEquals(label)
-            val bounds = node.fetchSemanticsNode().boundsInRoot
-            assertTrue("Chip $tag left (${bounds.left}) must be >= 0", bounds.left >= 0f)
-            assertTrue(
-                "Chip $tag right (${bounds.right}) must fit within viewport ($rootWidth) without clipping",
-                bounds.right <= rootWidth + 1f
-            )
-            assertTrue(
-                "Chip $tag right (${bounds.right}) must fit within chip row (${chipRowBounds.right})",
-                bounds.right <= chipRowBounds.right + 1f
-            )
-            assertTrue("Chip $tag must have positive width (${bounds.width})", bounds.width > 0f)
-            bounds
-        }
-        assertTrue(
-            "Expected Theo tháng (${chipBounds[0].right}) to sit left of Theo tuần (${chipBounds[1].left})",
-            chipBounds[0].right <= chipBounds[1].left + 1f
-        )
-        assertTrue(
-            "Expected Theo tuần (${chipBounds[1].right}) to sit left of Theo ngày (${chipBounds[2].left})",
-            chipBounds[1].right <= chipBounds[2].left + 1f
-        )
-
-        // All 5 Vendor footer tabs remain displayed inside 360dp viewport
-        PartnerFooterTab.entries.forEach { tab ->
-            val tabBounds = composeTestRule.onNodeWithTag("partner_bottom_nav_${tab.route}")
-                .assertIsDisplayed()
-                .fetchSemanticsNode()
-                .boundsInRoot
-            assertTrue(
-                "Bottom tab ${tab.route} right (${tabBounds.right}) must fit within viewport ($rootWidth)",
-                tabBounds.right <= rootWidth + 1f
-            )
-        }
+        composeTestRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_overview").assertDoesNotExist()
     }
 
     @Test
@@ -12355,11 +12329,20 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "VD DHR",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+            )
+        )
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -12586,11 +12569,20 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "VD DHR",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+            )
+        )
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -12694,12 +12686,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+            !vm.sessionBootstrapping.value
         }
-        val ctvActor = vm.currentActor.value!!
+        val ctvActor = AppActor(
+            appUserId = ctvId,
+            displayName = "CTV Minh Anh",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("COLLABORATOR", "CTV_009", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(ctvActor)
 
         composeTestRule.setContent {
             MyApplicationTheme {

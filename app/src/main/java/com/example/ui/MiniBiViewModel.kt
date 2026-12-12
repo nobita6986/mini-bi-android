@@ -23,6 +23,7 @@ import com.example.data.AttendanceMyExplanationsOverviewProjection
 import com.example.data.AttendanceTimeContract
 import com.example.data.BackendApiException
 import com.example.data.BackendFailureKind
+import com.example.data.BackendHttpClient
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.BiBucketItem
 import com.example.data.CapturedAttendanceTime
@@ -42,10 +43,13 @@ import com.example.data.CrmFilterPreset
 import com.example.data.CrmLeadsFilterState
 import com.example.data.CrmLeadsPage
 import com.example.data.CrmNotificationItem
+import com.example.data.CrmPendingHandoffItem
+import com.example.data.CrmPendingHandoffsResponse
 import com.example.data.CrmPhoneCheckResult
 import com.example.data.CrmRecordAttemptInput
 import com.example.data.CrmUpsertAppointmentInput
 import com.example.data.HomeContract
+import com.example.data.HomeRecruitOpsPendingItem
 import com.example.data.HomeSummaryPayload
 import com.example.data.HrpProfilePayload
 import com.example.data.PendingCrmDialSession
@@ -237,6 +241,15 @@ data class GpsSnapshot(
     val accuracyMeters: Float,
     val addressHint: String,
     val capturedAtMillis: Long = System.currentTimeMillis()
+)
+
+data class TemporaryLoanDecisionTarget(
+    val targetEntryId: String,
+    val workerDisplayName: String,
+    val sourceProjectName: String? = null,
+    val targetProjectName: String? = null,
+    val actionSummary: String = "",
+    val notificationId: String? = null
 )
 
 class MiniBiViewModel internal constructor(
@@ -484,6 +497,9 @@ class MiniBiViewModel internal constructor(
     private val _selectedWorkerProfileDetail = MutableStateFlow<WorkerProfileSummary?>(null)
     val selectedWorkerProfileDetail: StateFlow<WorkerProfileSummary?> = _selectedWorkerProfileDetail.asStateFlow()
 
+    private val _standaloneWorkerProfileDetail = MutableStateFlow<WorkerProfileSummary?>(null)
+    val standaloneWorkerProfileDetail: StateFlow<WorkerProfileSummary?> = _standaloneWorkerProfileDetail.asStateFlow()
+
     private val _workerProfileDetailLoading = MutableStateFlow(false)
     val workerProfileDetailLoading: StateFlow<Boolean> = _workerProfileDetailLoading.asStateFlow()
 
@@ -495,6 +511,12 @@ class MiniBiViewModel internal constructor(
 
     private val _transferNotificationsLoading = MutableStateFlow(false)
     val transferNotificationsLoading: StateFlow<Boolean> = _transferNotificationsLoading.asStateFlow()
+
+    private val _temporaryLoanDecisionTarget = MutableStateFlow<TemporaryLoanDecisionTarget?>(null)
+    val temporaryLoanDecisionTarget: StateFlow<TemporaryLoanDecisionTarget?> = _temporaryLoanDecisionTarget.asStateFlow()
+
+    private val _temporaryLoanDecisionBusy = MutableStateFlow(false)
+    val temporaryLoanDecisionBusy: StateFlow<Boolean> = _temporaryLoanDecisionBusy.asStateFlow()
 
     private var transferNotificationsJob: Job? = null
     private var transferNotificationsToken: Long = 0L
@@ -607,6 +629,18 @@ class MiniBiViewModel internal constructor(
     private val _crmDisputesLoading = MutableStateFlow(false)
     val crmDisputesLoading: StateFlow<Boolean> = _crmDisputesLoading.asStateFlow()
 
+    private val _crmDisputesSheetOpen = MutableStateFlow(false)
+    val crmDisputesSheetOpen: StateFlow<Boolean> = _crmDisputesSheetOpen.asStateFlow()
+
+    private val _crmPendingHandoffs = MutableStateFlow<CrmPendingHandoffsResponse?>(null)
+    val crmPendingHandoffs: StateFlow<CrmPendingHandoffsResponse?> = _crmPendingHandoffs.asStateFlow()
+
+    private val _crmPendingHandoffsLoading = MutableStateFlow(false)
+    val crmPendingHandoffsLoading: StateFlow<Boolean> = _crmPendingHandoffsLoading.asStateFlow()
+
+    private val _crmHandoffsSheetOpen = MutableStateFlow(false)
+    val crmHandoffsSheetOpen: StateFlow<Boolean> = _crmHandoffsSheetOpen.asStateFlow()
+
     private var pendingCrmDialSession: PendingCrmDialSession? = null
     private val _activeCrmQuickLogTarget = MutableStateFlow<PendingCrmDialSession?>(null)
     val activeCrmQuickLogTarget: StateFlow<PendingCrmDialSession?> = _activeCrmQuickLogTarget.asStateFlow()
@@ -704,10 +738,15 @@ class MiniBiViewModel internal constructor(
                 lookupBaselineGenderUi = null,
                 lookupBaselineBirthDateUi = null,
                 lookupBaselinePhone = null,
+                lookupPhoneMasked = false,
+                lookupMaskedPhoneDisplay = null,
                 lookupBaselineAddress = null,
                 lookupBaselineIssueDateUi = null,
                 lookupBaselineIssuePlace = null,
                 lookupActiveEpisodes = emptyList(),
+                lookupLoanHomeCandidates = emptyList(),
+                assignmentKind = "STANDARD",
+                loanHomeEntryId = null,
                 createIdempotencyKey = null,
                 patchIdempotencyKey = null,
                 attachIdempotencyKey = null,
@@ -729,7 +768,7 @@ class MiniBiViewModel internal constructor(
                     fullName = row.lookupBaselineFullName ?: row.fullName,
                     genderUi = row.lookupBaselineGenderUi ?: row.genderUi,
                     birthDateUi = row.lookupBaselineBirthDateUi ?: row.birthDateUi,
-                    phone = row.lookupBaselinePhone ?: row.phone,
+                    phone = if (row.isLookupPhoneMasked) "" else (row.lookupBaselinePhone ?: row.phone),
                     address = row.lookupBaselineAddress ?: row.address,
                     cccdIssueDateUi = row.lookupBaselineIssueDateUi ?: row.cccdIssueDateUi,
                     cccdIssuePlace = row.lookupBaselineIssuePlace ?: row.cccdIssuePlace,
@@ -766,7 +805,12 @@ class MiniBiViewModel internal constructor(
                     workerProfileVersion = null,
                     cccdLocked = false,
                     editingExistingPersonalInfo = false,
-                    lookupActiveEpisodes = emptyList()
+                    lookupPhoneMasked = false,
+                    lookupMaskedPhoneDisplay = null,
+                    lookupActiveEpisodes = emptyList(),
+                    lookupLoanHomeCandidates = emptyList(),
+                    assignmentKind = "STANDARD",
+                    loanHomeEntryId = null
                 )
             }
             return
@@ -814,9 +858,12 @@ class MiniBiViewModel internal constructor(
                         }
                         val dobUi = p.dateOfBirth?.let { DirectEntryContract.isoDateToUiDate(it) }.orEmpty()
                         val issuedAtUi = p.nationalIdIssuedAt?.let { DirectEntryContract.isoDateToUiDate(it) }.orEmpty()
-                        val phoneVal = p.phone.orEmpty()
+                        val isPhoneMasked = p.isPhoneMasked
+                        val phoneVal = if (isPhoneMasked) "" else p.phone.orEmpty()
+                        val maskedPhoneDisplay = if (isPhoneMasked) p.phone?.trim()?.ifEmpty { null } else null
                         val addrVal = p.address.orEmpty()
                         val placeVal = p.nationalIdIssuedPlace.orEmpty()
+                        val autoLoanHomeId = if (p.loanHomeCandidates.size == 1) p.loanHomeCandidates.first().entryId else null
                         updateDraftRow(localId) { row ->
                             row.copy(
                                 cccd = p.nationalId ?: cleanCccd,
@@ -840,11 +887,16 @@ class MiniBiViewModel internal constructor(
                                 lookupBaselineFullName = p.displayName,
                                 lookupBaselineGenderUi = genderUi,
                                 lookupBaselineBirthDateUi = dobUi,
-                                lookupBaselinePhone = phoneVal,
+                                lookupBaselinePhone = if (isPhoneMasked) null else phoneVal,
+                                lookupPhoneMasked = isPhoneMasked,
+                                lookupMaskedPhoneDisplay = maskedPhoneDisplay,
                                 lookupBaselineAddress = addrVal,
                                 lookupBaselineIssueDateUi = issuedAtUi,
                                 lookupBaselineIssuePlace = placeVal,
-                                lookupActiveEpisodes = p.activeEpisodes
+                                lookupActiveEpisodes = p.activeEpisodes,
+                                lookupLoanHomeCandidates = p.loanHomeCandidates,
+                                assignmentKind = "STANDARD",
+                                loanHomeEntryId = autoLoanHomeId
                             )
                         }
                     }
@@ -1654,6 +1706,13 @@ class MiniBiViewModel internal constructor(
 
     internal fun isLogoutInProgressForTest(): Boolean = logoutJob?.isActive == true
 
+    @androidx.annotation.VisibleForTesting
+    internal fun seedLegacyPartnerActorForTest(actor: AppActor) {
+        ++sessionGeneration
+        resetPartnerPortalState()
+        repository.seedLegacyPartnerActorForTest(actor)
+    }
+
     internal fun cancelScopeForTest() {
         clearBanner()
         ++sessionGeneration
@@ -1734,6 +1793,9 @@ class MiniBiViewModel internal constructor(
             MainDestination.WORKERS -> {
                 ensureInitialWorkerTabLoaded(actor)
                 loadTransferNotifications(actorOverride = actor)
+                if ("managed" in actor.safeAllowedWorkerTabs || actor.hasCapability("entry_admin")) {
+                    loadCrmPendingHandoffs(actorOverride = actor)
+                }
                 if (actor.canAttemptPmSalaryAdvanceContext()) {
                     loadSalaryAdvanceContextIfNeeded(actor = actor)
                 }
@@ -1764,15 +1826,10 @@ class MiniBiViewModel internal constructor(
                 if (res.isSuccess) {
                     val baseActor = res.getOrThrow()
                     if (baseActor.isPartner) {
-                        bindActorGeneration(baseActor)
-                        if (!isSessionValid(expectedGen, baseActor.appUserId)) return@launch
+                        repository.logout()
+                        resetPartnerPortalState()
+                        _loginError.value = BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH").message
                         _sessionBootstrapping.value = false
-                        if (baseActor.isVendorPartner() &&
-                            _partnerRecruitmentSummary.value == null &&
-                            !_partnerRecruitmentLoading.value
-                        ) {
-                            loadPartnerRecruitmentSummary()
-                        }
                         return@launch
                     }
                     val resolvedActor = repository.syncDirectEntrySession(baseActor)
@@ -1890,6 +1947,9 @@ class MiniBiViewModel internal constructor(
             MainDestination.WORKERS -> {
                 ensureInitialWorkerTabLoaded(actor)
                 loadTransferNotifications(actorOverride = actor)
+                if ("managed" in actor.safeAllowedWorkerTabs || actor.hasCapability("entry_admin")) {
+                    loadCrmPendingHandoffs(actorOverride = actor)
+                }
                 if (actor.canAttemptPmSalaryAdvanceContext()) {
                     loadSalaryAdvanceContextIfNeeded(actor = actor)
                 }
@@ -1971,7 +2031,7 @@ class MiniBiViewModel internal constructor(
         identifier: String,
         password: String,
         rememberAccount: Boolean = true,
-        loginMode: String? = null
+        loginMode: String? = "hrp"
     ) {
         if (_loginBusy.value) return
         _loginBusy.value = true
@@ -2042,16 +2102,9 @@ class MiniBiViewModel internal constructor(
                     }
                     val postResetGen = sessionGeneration
                     if (actor.isPartner) {
-                        bindActorGeneration(actor)
-                        if (!isSessionValid(postResetGen, actor.appUserId)) return@onSuccess
-                        _loginError.value = null
-                        showBanner("Xin chào ${actor.displayName}")
-                        if (actor.isVendorPartner() &&
-                            _partnerRecruitmentSummary.value == null &&
-                            !_partnerRecruitmentLoading.value
-                        ) {
-                            loadPartnerRecruitmentSummary()
-                        }
+                        repository.logout()
+                        resetPartnerPortalState()
+                        _loginError.value = BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH").message
                         return@onSuccess
                     }
                     val resolvedActor = repository.syncDirectEntrySession(actor)
@@ -5351,13 +5404,17 @@ class MiniBiViewModel internal constructor(
                                     )
                                     if (!isMutationSessionStillValid(sessionGuard)) return@launch
                                     profileVersion = patched.version
+                                    val updatedPhoneMasked = patched.profile.isPhoneMasked
                                     draft = draft.copy(
                                         workerProfileVersion = profileVersion,
                                         editingExistingPersonalInfo = false,
+                                        phone = if (updatedPhoneMasked) "" else patched.profile.phone.orEmpty(),
                                         lookupBaselineFullName = draft.fullName.trim(),
                                         lookupBaselineGenderUi = draft.genderUi,
                                         lookupBaselineBirthDateUi = draft.birthDateUi,
-                                        lookupBaselinePhone = draft.phone,
+                                        lookupBaselinePhone = if (updatedPhoneMasked) null else patched.profile.phone.orEmpty(),
+                                        lookupPhoneMasked = updatedPhoneMasked,
+                                        lookupMaskedPhoneDisplay = if (updatedPhoneMasked) patched.profile.phone else null,
                                         lookupBaselineAddress = draft.address,
                                         lookupBaselineIssueDateUi = draft.cccdIssueDateUi,
                                         lookupBaselineIssuePlace = draft.cccdIssuePlace,
@@ -6342,6 +6399,45 @@ class MiniBiViewModel internal constructor(
         _workerProfileDetailLoading.value = false
     }
 
+    fun openStandaloneWorkerProfileDetail(workerId: String, actorOverride: AppActor? = null) {
+        val cleanId = workerId.trim()
+        if (!DirectEntryContract.isUuid(cleanId)) return
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++workerProfileDetailToken
+        workerProfileDetailJob?.cancel()
+        workerProfileDetailJob = viewModelScope.launch {
+            _workerProfileDetailLoading.value = true
+            try {
+                val summary = repository.directEntryService.getWorkerProfile(
+                    workerId = cleanId,
+                    includeRevisions = true
+                )
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _standaloneWorkerProfileDetail.value = summary
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner(
+                        (e as? BackendApiException)?.message ?: "Không thể tải chi tiết hồ sơ định danh NLĐ.",
+                        isError = true
+                    )
+                }
+            } finally {
+                if (workerProfileDetailToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _workerProfileDetailLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun closeStandaloneWorkerProfileDetail() {
+        _standaloneWorkerProfileDetail.value = null
+    }
+
     fun loadWorkerProfileRevisions(workerId: String, actorOverride: AppActor? = null) {
         val cleanId = workerId.trim()
         if (!DirectEntryContract.isUuid(cleanId)) return
@@ -6482,10 +6578,10 @@ class MiniBiViewModel internal constructor(
     }
 
     /**
-     * Deep-links from a PM transfer alert directly to the source episode on `PRJ_A`:
-     * marks read, switches to `WORKERS` (`managed` tab with `project_id` + `entry_id`),
-     * fetches `GET /api/direct-entry/entries/{source_entry_id}`, and opens Direct Edit for offboarding
-     * (or handles `PM_B` `403 WORKER_DIRECTORY_DENIED` / `PRIVILEGED_EDIT_DENIED` cleanly).
+     * Deep-links from a PM transfer/loan alert:
+     * - CRITICAL PR #101 SAFETY GUARD: When `notificationKind == "TEMPORARY_LOAN"`, NEVER open
+     *   Offboarding Direct Edit! Route to the Temporary Loan Approve/Reject dialog using `targetEntryId`.
+     * - For `PERMANENT_TRANSFER`: marks read, switches to `WORKERS` (`managed` tab) and opens Direct Edit on `sourceEntryId`.
      */
     fun openTransferNotificationDeepLink(item: WorkerTransferNotificationItem) {
         val actor = currentActor.value ?: return
@@ -6494,6 +6590,22 @@ class MiniBiViewModel internal constructor(
         val expectedActorId = actor.appUserId
         if (item.readAt == null) {
             markTransferNotificationRead(item.notificationId)
+        }
+        if (item.isTemporaryLoan) {
+            val targetId = item.targetEntryId?.trim().orEmpty()
+            if (DirectEntryContract.isUuid(targetId)) {
+                _temporaryLoanDecisionTarget.value = TemporaryLoanDecisionTarget(
+                    targetEntryId = targetId,
+                    workerDisplayName = item.workerDisplayName,
+                    sourceProjectName = item.sourceProjectName,
+                    targetProjectName = item.targetProjectName,
+                    actionSummary = item.actionSummary,
+                    notificationId = item.notificationId
+                )
+            } else {
+                showBanner("Không tìm thấy mã hồ sơ tăng cường để duyệt.", isError = true)
+            }
+            return
         }
         val canManaged = "managed" in actor.safeAllowedWorkerTabs
         navigateTo(MainDestination.WORKERS)
@@ -6569,6 +6681,95 @@ class MiniBiViewModel internal constructor(
                 e.rethrowIfCancelled()
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 showBanner(e.message ?: "Không thể mở hồ sơ nguồn từ thông báo chuyển dự án.", isError = true)
+            }
+        }
+    }
+
+    fun openTemporaryLoanDecisionFromHomeItem(item: HomeRecruitOpsPendingItem) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val targetId = item.targetEntryId?.trim().orEmpty()
+        if (!DirectEntryContract.isUuid(targetId)) {
+            showBanner("Không tìm thấy mã hồ sơ tăng cường để duyệt.", isError = true)
+            return
+        }
+        _temporaryLoanDecisionTarget.value = TemporaryLoanDecisionTarget(
+            targetEntryId = targetId,
+            workerDisplayName = item.workerName,
+            sourceProjectName = item.sourceProjectName,
+            targetProjectName = item.targetProjectName ?: item.projectName,
+            actionSummary = "NLĐ ${item.workerName} được dự án ${item.targetProjectName ?: item.projectName.orEmpty()} đề nghị đi làm tăng cường (giữ nguyên biên chế tại dự án ${item.sourceProjectName.orEmpty()}).",
+            notificationId = item.notificationId
+        )
+    }
+
+    fun dismissTemporaryLoanDecisionTarget() {
+        _temporaryLoanDecisionTarget.value = null
+    }
+
+    fun submitTemporaryLoanDecision(
+        targetEntryId: String,
+        decision: String,
+        note: String? = null,
+        notificationId: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner || _temporaryLoanDecisionBusy.value) return
+        val cleanTargetId = targetEntryId.trim()
+        if (!DirectEntryContract.isUuid(cleanTargetId)) {
+            showBanner("Mã hồ sơ tăng cường không hợp lệ.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val normalizedDecision = decision.trim().uppercase(Locale.ROOT)
+        val slot = "loan_decision:$cleanTargetId:$normalizedDecision"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanTargetId|$normalizedDecision|${note.orEmpty().trim()}", "loan_dec")
+        viewModelScope.launch {
+            _temporaryLoanDecisionBusy.value = true
+            try {
+                val res = repository.directEntryService.submitTemporaryLoanDecision(
+                    targetEntryId = cleanTargetId,
+                    decision = normalizedDecision,
+                    note = note,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                _temporaryLoanDecisionTarget.value = null
+                notificationId?.takeIf { DirectEntryContract.isUuid(it) }?.let { markTransferNotificationRead(it) }
+                val bannerMsg = when {
+                    res.alreadyConfirmed -> "Đề nghị tăng cường này đã được xác nhận trước đó."
+                    res.alreadyRejected -> "Đề nghị tăng cường này đã bị từ chối trước đó."
+                    normalizedDecision == "APPROVE" && res.duplicateKpiSuppressed ->
+                        "Đã xác nhận tăng cường tạm thời (Không tính trùng KPI 30 ngày)."
+                    normalizedDecision == "APPROVE" ->
+                        "Đã xác nhận cho NLĐ tăng cường tạm thời."
+                    else ->
+                        "Đã từ chối đề nghị tăng cường tạm thời."
+                }
+                showBanner(bannerMsg)
+                loadTransferNotifications(actorOverride = actor, force = true)
+                if (_homeSummary.value != null) {
+                    loadHomeSummary(fresh = true, actorOverride = actor)
+                }
+                if (_currentDestination.value == MainDestination.WORKERS && _activeWorkerTabKey.value.isNotBlank()) {
+                    selectWorkerTab(_activeWorkerTabKey.value, actorOverride = actor)
+                }
+                onSuccess()
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner(
+                        (e as? BackendApiException)?.message ?: "Không thể xử lý đề nghị tăng cường tạm thời.",
+                        isError = true
+                    )
+                }
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _temporaryLoanDecisionBusy.value = false
+                }
             }
         }
     }
@@ -10999,6 +11200,13 @@ class MiniBiViewModel internal constructor(
         _crmDisputeLookupResults.value = emptyList()
         _crmDisputesPage.value = null
         _crmDisputesLoading.value = false
+        _crmDisputesSheetOpen.value = false
+        _crmPendingHandoffs.value = null
+        _crmPendingHandoffsLoading.value = false
+        _crmHandoffsSheetOpen.value = false
+        _temporaryLoanDecisionTarget.value = null
+        _temporaryLoanDecisionBusy.value = false
+        _standaloneWorkerProfileDetail.value = null
         pendingCrmDialSession = null
         _activeCrmQuickLogTarget.value = null
         stickyCrmIdempotencyKeys.clear()
@@ -11383,7 +11591,12 @@ class MiniBiViewModel internal constructor(
             openCrmHub(tab = "management", careCycleId = null)
             return
         }
-        val routeToWorkers = item.deepLinkPath.startsWith("/direct-entry/workers") ||
+        val path = item.deepLinkPath.trim()
+        val isQldaHandoffDeepLink = path.startsWith("/workforce/workers") ||
+            path.startsWith("/direct-entry/workers") ||
+            item.kind == "PROJECT_HANDOFF"
+        val opensHandoffTab = path.contains("tab=crm-handoff", ignoreCase = true) || item.kind == "PROJECT_HANDOFF"
+        val routeToWorkers = isQldaHandoffDeepLink ||
             (access?.canAccess != true && item.kind == "PROJECT_APPOINTMENT")
         if (routeToWorkers && canAccessWorkersDestination(actor)) {
             navigateTo(MainDestination.WORKERS)
@@ -11399,14 +11612,34 @@ class MiniBiViewModel internal constructor(
                     actorOverride = actor
                 )
             }
+            if (opensHandoffTab) {
+                openCrmHandoffsSheet(projectId = item.projectId)
+            }
             return
         }
-        if (item.deepLinkPath.startsWith("/crm/management") && access?.canManageCrm == true) {
+        val queryCycleId = Regex("[?&]open_cycle_id=([^&]+)").find(path)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: item.careCycleId
+        val opensDispute = path.contains("open_dispute=1", ignoreCase = true) ||
+            item.kind == "ATTRIBUTION_DISPUTE_OPENED" ||
+            item.kind == "ATTRIBUTION_DISPUTE_RESOLVED"
+        if (path.startsWith("/crm/management") && (access?.canManageCrm == true || access?.canResolveDisputes == true)) {
             openCrmHub(tab = "management", careCycleId = null)
+            if (opensDispute || path.contains("tab=reconcile", ignoreCase = true)) {
+                openCrmDisputesSheet()
+            }
+            return
+        }
+        if (opensDispute && (access?.canOperateLeads == true || access?.canManageCrm == true || access?.canResolveDisputes == true)) {
+            val targetTab = if (access.canOperateLeads) "leads" else "management"
+            openCrmHub(tab = targetTab, careCycleId = null)
+            openCrmDisputesSheet()
             return
         }
         if (access?.canOperateLeads == true) {
-            openCrmHub(tab = "leads", careCycleId = item.careCycleId)
+            openCrmHub(tab = "leads", careCycleId = queryCycleId)
+        } else if (access?.canResolveDisputes == true || access?.canManageCrm == true) {
+            openCrmHub(tab = "management", careCycleId = null)
+            if (opensDispute) openCrmDisputesSheet()
         }
     }
 
@@ -11417,9 +11650,11 @@ class MiniBiViewModel internal constructor(
         if (access?.canAccess != true) return
         val resolvedTab = when {
             access.isPureBodViewer -> "management"
-            tab == "management" && (access.canManageCrm || access.canViewBodAnalytics) -> "management"
+            access.isResolverOnly -> "management"
+            tab == "management" && (access.canManageCrm || access.canResolveDisputes || access.canViewBodAnalytics) -> "management"
             tab == "inbox" && (access.canOperateLeads || access.canManageCrm) -> "inbox"
-            else -> "leads"
+            access.canOperateLeads -> "leads"
+            else -> "management"
         }
         _crmActiveHubTab.value = resolvedTab
         navigateTo(MainDestination.CRM)
@@ -11432,11 +11667,11 @@ class MiniBiViewModel internal constructor(
         val actor = currentActor.value ?: return
         if (actor.isPartner) return
         val access = _crmAccess.value ?: return
-        if (access.isPureBodViewer) {
+        if (access.isPureBodViewer || access.isResolverOnly) {
             _crmActiveHubTab.value = "management"
             return
         }
-        if (tab == "management" && !access.canManageCrm && !access.canViewBodAnalytics) return
+        if (tab == "management" && !access.canManageCrm && !access.canResolveDisputes && !access.canViewBodAnalytics) return
         _crmActiveHubTab.value = tab
         if (tab == "leads" && access.canOperateLeads && _crmLeadsPage.value == null && !_crmLeadsLoading.value) {
             loadCrmLeads()
@@ -11920,14 +12155,33 @@ class MiniBiViewModel internal constructor(
         if (actor.isPartner) return
         val access = _crmAccess.value ?: return
         if (!access.canOperateLeads || access.isPureBodViewer) return
-        val cleanCccd = CrmContract.normalizeCccd12OrNull(input.cccd)
-        if (cleanCccd == null || input.displayName.isBlank()) {
-            showBanner("Số CCCD phải gồm đúng 12 chữ số hợp lệ và đầy đủ họ tên.", isError = true)
+        val cleanProjectId = input.targetProjectId?.trim().orEmpty()
+        if (cleanProjectId.isEmpty()) {
+            showBanner("Vui lòng chọn dự án bàn giao vào làm trước khi gửi.", isError = true)
             return
+        }
+        val useLinked = input.useLinkedWorkerCccd && input.cccd.isNullOrBlank()
+        val normalizedInput = if (useLinked) {
+            input.copy(
+                cccd = null,
+                targetProjectId = cleanProjectId,
+                useLinkedWorkerCccd = true
+            )
+        } else {
+            val cleanCccd = CrmContract.normalizeCccd12OrNull(input.cccd)
+            if (cleanCccd == null || input.displayName.isNullOrBlank()) {
+                showBanner("Số CCCD phải gồm đúng 12 chữ số hợp lệ và đầy đủ họ tên.", isError = true)
+                return
+            }
+            input.copy(
+                cccd = cleanCccd,
+                displayName = input.displayName.trim(),
+                targetProjectId = cleanProjectId,
+                useLinkedWorkerCccd = false
+            )
         }
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
-        val normalizedInput = input.copy(cccd = cleanCccd)
         val slot = "convert_cccd:$careCycleId"
         val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|$normalizedInput", "crm_cccd")
         viewModelScope.launch {
@@ -11940,9 +12194,12 @@ class MiniBiViewModel internal constructor(
                 )
                 clearStickyCrmIdempotencyKey(slot)
                 if (isSessionValid(expectedGen, expectedActorId)) {
-                    showBanner("Đã chốt nhận việc theo CCCD (12 số).")
+                    showBanner("Đã bàn giao hồ sơ vào làm theo CCCD.")
                     openCrmLeadDetail(careCycleId)
                     loadCrmLeads(actorOverride = actor)
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
                     onSuccess()
                 }
             } catch (e: Exception) {
@@ -11952,6 +12209,324 @@ class MiniBiViewModel internal constructor(
                 _crmMutationBusy.value = false
             }
         }
+    }
+
+    fun acknowledgeCrmMismatch(
+        careCycleId: String,
+        note: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "ack_mismatch:$careCycleId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|${note.orEmpty().trim()}", "crm_ack")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.acknowledgeMismatch(
+                    careCycleId = careCycleId,
+                    note = note,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã xác nhận đồng ý kết quả tiếp nhận.")
+                    openCrmLeadDetail(careCycleId)
+                    loadCrmLeads(actorOverride = actor)
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể xác nhận đồng ý kết quả.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun recheckCrmDispute(
+        careCycleId: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canOperateLeads || access.isPureBodViewer) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "recheck_dispute:$careCycleId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$careCycleId|${System.currentTimeMillis() / 10_000L}", "crm_recheck")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmService.recheckCycleDispute(
+                    careCycleId = careCycleId,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    val msg = when (res.outcome) {
+                        "CONFIRMED_FOR_ADVISOR" -> "Đã đối khớp lại và xác nhận ghi công cho bạn!"
+                        "CLOSED_NO_CONVERT" -> "Hồ sơ đã được chốt đóng theo kết quả đối soát."
+                        else -> "Đã kiểm tra lại — hồ sơ vẫn đang chờ xử lý."
+                    }
+                    showBanner(msg)
+                    openCrmLeadDetail(careCycleId)
+                    loadCrmLeads(actorOverride = actor)
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể kiểm tra lại trạng thái khiếu nại.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun openCrmHandoffsSheet(projectId: String? = null) {
+        _crmHandoffsSheetOpen.value = true
+        loadCrmPendingHandoffs(projectId = projectId)
+    }
+
+    fun closeCrmHandoffsSheet() {
+        _crmHandoffsSheetOpen.value = false
+    }
+
+    fun loadCrmPendingHandoffs(
+        projectId: String? = null,
+        actorOverride: AppActor? = null
+    ) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            _crmPendingHandoffsLoading.value = true
+            try {
+                val res = repository.crmService.fetchPendingHandoffs(
+                    projectId = projectId,
+                    clearSessionOn401 = false
+                )
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmPendingHandoffs.value = res
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmPendingHandoffsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun acceptCrmHandoffToNewEntry(handoff: CrmPendingHandoffItem) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        if (!actor.canAccessNewEntryScreen()) {
+            showBanner("Tài khoản của bạn chưa có quyền nhập hồ sơ NLĐ mới.", isError = true)
+            return
+        }
+        val cleanCccd = handoff.nationalId?.filter { it.isDigit() }?.take(12).orEmpty()
+        val cleanPhone = if (DirectEntryContract.isMaskedPhone(handoff.phone, false)) "" else handoff.phone.orEmpty()
+        val matchedProject = _catalog.value?.projects?.firstOrNull { it.projectId == handoff.targetProjectId }
+        val recruiterId = handoff.advisorRecruiterId?.trim()?.takeIf { DirectEntryContract.isUuid(it) }.orEmpty()
+        val matchedRecruiter = _catalog.value?.recruiters?.firstOrNull { it.recruiterId == recruiterId }
+        val todayUi = DirectEntryContract.isoDateToUiDate(DirectEntryContract.todayIsoInHcm())
+        val reuseIdx = newWorkerDraftRows.indexOfFirst { !it.isStarted }
+        val targetLocalId = if (reuseIdx >= 0) {
+            newWorkerDraftRows[reuseIdx].localId
+        } else {
+            val fresh = NewWorkerEntryDraft(localId = UUID.randomUUID().toString(), firstWorkDateUi = todayUi)
+            newWorkerDraftRows.add(0, fresh)
+            fresh.localId
+        }
+        updateDraftRow(targetLocalId) { row ->
+            row.copy(
+                projectId = handoff.targetProjectId,
+                projectDisplay = matchedProject?.displayName ?: handoff.targetProjectName.orEmpty(),
+                sourceMode = WorkerSourceMode.HRP_DIRECT,
+                providerType = "hrp",
+                recruiterId = recruiterId,
+                recruiterDisplay = matchedRecruiter?.label ?: handoff.advisorDisplayName,
+                firstWorkDateUi = row.firstWorkDateUi.ifBlank { todayUi },
+                employmentStatusUi = "Đang làm",
+                fullName = handoff.fullName,
+                phone = cleanPhone,
+                cccd = cleanCccd,
+                note = handoff.handoffNote.orEmpty(),
+                isExpanded = true
+            )
+        }
+        _crmHandoffsSheetOpen.value = false
+        navigateTo(MainDestination.NEW_ENTRY)
+        if (DirectEntryContract.isValidCccd12(cleanCccd)) {
+            scheduleWorkerProfileLookup(targetLocalId, cleanCccd, immediate = true, actorOverride = actor)
+        }
+        showBanner("Đã điền sẵn hồ sơ bàn giao của ${handoff.fullName}.")
+    }
+
+    fun rejectCrmHandoff(
+        conversionId: String,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val cleanReason = reason.trim()
+        if (cleanReason.length !in 3..500) {
+            showBanner("Lý do từ chối tiếp nhận phải có từ 3 đến 500 ký tự.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "reject_handoff:$conversionId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$conversionId|$cleanReason", "crm_rej_ho")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.rejectPendingHandoff(
+                    conversionId = conversionId,
+                    reason = cleanReason,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã từ chối bàn giao nhận việc và phản hồi lại NVTV.")
+                    loadCrmPendingHandoffs(actorOverride = actor)
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể từ chối bàn giao.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitQldaDisputeResponse(
+        disputeId: String,
+        decision: String,
+        note: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val normDecision = decision.trim().uppercase(Locale.ROOT)
+        val cleanNote = note?.trim()?.ifEmpty { null }
+        if (normDecision == "DECLINED" && (cleanNote == null || cleanNote.length !in 3..1000)) {
+            showBanner("Khi từ chối khiếu nại, vui lòng nhập lý do từ 3 đến 1000 ký tự.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "qlda_dispute:$disputeId:$normDecision"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$disputeId|$normDecision|${cleanNote.orEmpty()}", "crm_qlda_d")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.respondQldaDispute(
+                    disputeId = disputeId,
+                    decision = normDecision,
+                    note = cleanNote,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    val msg = if (normDecision == "HANDLED") {
+                        "Đã xác nhận xử lý và đồng bộ ghi công cho NVTV."
+                    } else {
+                        "Đã gửi phản hồi từ chối khiếu nại tới Quản lý đối soát."
+                    }
+                    showBanner(msg)
+                    loadCrmPendingHandoffs(actorOverride = actor)
+                    if (_crmDisputesPage.value != null) {
+                        loadCrmDisputes()
+                    }
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể phản hồi khiếu nại ghi công.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun submitResolveCrmDispute(
+        disputeId: String,
+        decision: String,
+        resolutionNote: String,
+        expectedVersion: Int,
+        onSuccess: () -> Unit = {}
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val access = _crmAccess.value ?: return
+        if (!access.canManageCrm && !access.canResolveDisputes) return
+        val cleanNote = resolutionNote.trim()
+        if (cleanNote.length !in 3..1500) {
+            showBanner("Vui lòng nhập ghi chú xử lý từ 3 đến 1500 ký tự.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "resolve_dispute:$disputeId:$decision"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$disputeId|$decision|$cleanNote|$expectedVersion", "crm_res_d")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                repository.crmService.resolveDispute(
+                    disputeId = disputeId,
+                    decision = decision,
+                    resolutionNote = cleanNote,
+                    expectedVersion = expectedVersion,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Đã cập nhật kết quả giải quyết khiếu nại ghi công.")
+                    loadCrmDisputes()
+                    if (_homeSummary.value != null) {
+                        loadHomeSummary(fresh = true, actorOverride = actor)
+                    }
+                    onSuccess()
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể xử lý khiếu nại ghi công.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun openCrmDisputesSheet() {
+        _crmDisputesSheetOpen.value = true
+        loadCrmDisputes()
+    }
+
+    fun closeCrmDisputesSheet() {
+        _crmDisputesSheetOpen.value = false
     }
 
     fun submitCrmCycleTags(
@@ -12072,7 +12647,7 @@ class MiniBiViewModel internal constructor(
         val actor = currentActor.value ?: return
         if (actor.isPartner) return
         val access = _crmAccess.value ?: return
-        if (!access.canOperateLeads || access.isPureBodViewer) return
+        if ((!access.canOperateLeads && !access.canManageCrm && !access.canResolveDisputes) || access.isPureBodViewer) return
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         viewModelScope.launch {

@@ -80,7 +80,25 @@ class BackendHttpClient(
             "WORKER_CCCD_LOCKED_BY_ACCOUNT" to "Số CCCD đã được khóa gắn với tài khoản người lao động nên không thể thay đổi.",
             "WORKER_IDENTITY_DUPLICATE_CCCD" to "Số CCCD mới đã thuộc về một hồ sơ người lao động khác trên hệ thống.",
             "WORKER_PROFILE_MULTI_EPISODE_EDIT_DENIED" to "Hồ sơ này có nhiều đợt làm việc — tài khoản của bạn không có quyền sửa thông tin định danh gốc.",
-            "WORKER_EDIT_REASON_REQUIRED" to "Bắt buộc nhập lý do chỉnh sửa định danh người lao động.",
+            "WORKER_EDIT_REASON_REQUIRED" to "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
+            "WORKER_CLOSED_EPISODE_OVERLAP" to "Khoảng thời gian làm việc bị trùng với một đợt đã nghỉ việc trước đó của người lao động.",
+            "WORKER_PHONE_INVALID" to "Số điện thoại không hợp lệ (không được chứa ký tự che *).",
+            "ASSIGNMENT_KIND_INVALID" to "Loại phân công không hợp lệ.",
+            "LOAN_HOME_ENTRY_INVALID" to "Hồ sơ dự án chính cho đợt tăng cường không hợp lệ.",
+            "LOAN_INTERNAL_HRP_ONLY" to "Tăng cường tạm thời chỉ áp dụng cho lao động nội bộ HRP.",
+            "LOAN_REQUIRES_ACTIVE_STATUS" to "Tăng cường tạm thời yêu cầu trạng thái đang làm việc (ON).",
+            "LOAN_HOME_ENTRY_REQUIRED" to "NLĐ chưa có đợt làm việc chính đang hoạt động để tăng cường.",
+            "LOAN_HOME_ENTRY_NOT_ACTIVE" to "Đợt làm việc tại dự án chính không còn đang hoạt động.",
+            "LOAN_HOME_ENTRY_AMBIGUOUS" to "NLĐ đang làm việc ở nhiều dự án chính — vui lòng chọn đúng dự án chính.",
+            "LOAN_ALREADY_ACTIVE_AT_PROJECT" to "NLĐ đang có đợt làm việc hoạt động tại dự án này.",
+            "LOAN_TARGET_ENTRY_INVALID" to "Mã hồ sơ tăng cường không hợp lệ.",
+            "LOAN_DECISION_INVALID" to "Quyết định duyệt tăng cường không hợp lệ.",
+            "LOAN_NOTE_INVALID" to "Ghi chú duyệt tăng cường không hợp lệ (tối đa 1000 ký tự).",
+            "LOAN_APPROVAL_DENIED" to "Bạn không có quyền duyệt đề nghị tăng cường của dự án chính này.",
+            "LOAN_TARGET_NOT_FOUND" to "Không tìm thấy đề nghị tăng cường tạm thời.",
+            "LOAN_ALREADY_CONFIRMED" to "Đề nghị tăng cường này đã được xác nhận trước đó.",
+            "LOAN_ALREADY_REJECTED" to "Đề nghị tăng cường này đã bị từ chối trước đó.",
+            "AUTH_LOGIN_MODE_MISMATCH" to "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP. Tài khoản Đối tác (Vendor/CTV) không còn đăng nhập được tại đây.",
             "WORKER_PRIVILEGED_EDIT_DENIED" to "Bạn không có quyền chỉnh sửa đặc quyền hồ sơ định danh người lao động này.",
             "WORKER_PROFILE_ACCESS_DENIED" to "Bạn không có quyền tra cứu hoặc xem hồ sơ định danh người lao động này.",
             "WORKER_IDENTITY_ACCESS_DENIED" to "Bạn không có quyền tìm kiếm định danh người lao động.",
@@ -182,7 +200,14 @@ class BackendHttpClient(
             "CHANNEL_SEND_FAILED" to "Gửi tin nhắn qua kênh thất bại. Vui lòng thử lại.",
             "CHANNEL_TOKEN_MISSING" to "Kênh chưa được cấu hình mã kết nối.",
             "CRM_TOKEN_CRYPTO_NOT_CONFIGURED" to "Máy chủ chưa cấu hình khóa mã hóa cho kênh kết nối.",
-            "CRM_TOKEN_DECRYPT_FAILED" to "Không giải mã được khóa kết nối kênh. Vui lòng cập nhật lại trong phần Cài đặt."
+            "CRM_TOKEN_DECRYPT_FAILED" to "Không giải mã được khóa kết nối kênh. Vui lòng cập nhật lại trong phần Cài đặt.",
+            // CRM PR #99 & PR #104 forward-compat codes
+            "TARGET_PROJECT_REQUIRED" to "Vui lòng chọn dự án bàn giao vào làm trước khi gửi.",
+            "HANDOFF_NOT_PENDING" to "Yêu cầu bàn giao này đã được xử lý trước đó.",
+            "MISMATCH_NOT_PENDING" to "Kết quả tiếp nhận này đã được xác nhận hoặc đối soát trước đó.",
+            "DISPUTE_OPEN_CANNOT_ACKNOWLEDGE" to "Hồ sơ đang có khiếu nại ghi công chờ duyệt nên chưa thể bấm Đồng ý kết quả.",
+            "DISPUTE_QLDA_ALREADY_RESPONDED" to "QLDA đã phản hồi khiếu nại ghi công này trước đó.",
+            "CRM_ADS_LOCKED" to "Trạng thái nguồn Ads của hồ sơ này đã bị khóa chỉnh sửa."
         )
 
         internal fun extractErrorCodeAndMessage(bodyStr: String): Pair<String?, String?> {
@@ -277,7 +302,8 @@ class BackendHttpClient(
                     statusCode = 403,
                     backendCode = backendCode ?: "FORBIDDEN",
                     message = when (backendCode) {
-                        "ACCOUNT_NOT_AVAILABLE" -> "Tài khoản hiện không khả dụng trên hệ thống."
+                        "AUTH_LOGIN_MODE_MISMATCH" -> "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP. Tài khoản Đối tác (Vendor/CTV) không còn đăng nhập được tại đây."
+                        "ACCOUNT_NOT_AVAILABLE" -> "Tài khoản không khả dụng hoặc không thuộc phạm vi ứng dụng HRP BI."
                         "CSRF_REJECTED" -> "Yêu cầu bị từ chối do nguồn gửi (Origin) không hợp lệ."
                         else -> knownBusinessMsg
                             ?: backendMessage?.takeIf { it.isNotBlank() }
@@ -608,7 +634,11 @@ class BackendHttpClient(
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val (code, msg) = extractErrorCodeAndMessage(bodyStr)
-                    if (response.code == 401 && clearSessionOn401) {
+                    val shouldPurgeSession = clearSessionOn401 && (
+                        response.code == 401 ||
+                            (response.code == 403 && code in setOf("ACCOUNT_NOT_AVAILABLE", "AUTH_LOGIN_MODE_MISMATCH"))
+                        )
+                    if (shouldPurgeSession) {
                         onUnauthorizedResponse?.invoke()
                     }
                     throw mapHttpError(response.code, code, msg)

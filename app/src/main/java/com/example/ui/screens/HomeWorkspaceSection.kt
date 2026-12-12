@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,7 +75,10 @@ import com.example.data.AttendanceAreaTab
 import com.example.data.BackendHttpClient
 import com.example.data.CrmContract
 import com.example.data.CrmNotificationItem
+import com.example.data.CrmPendingHandoffItem
+import com.example.data.CrmQldaPendingDisputeItem
 import com.example.data.DirectEntryContract
+import com.example.ui.TemporaryLoanDecisionTarget
 import com.example.data.HOME_QUICK_LAUNCH_MAX_PINS
 import com.example.data.HOME_QUICK_LAUNCH_MAX_SLOTS
 import com.example.data.HomeCardAdmin
@@ -1085,6 +1089,67 @@ private fun HomeCrmOperateCardView(
             HomeKpiChip("Lịch hẹn hôm nay", data.todayAppointmentsCount.toString())
             HomeKpiChip("Quá hạn 10 phút", data.slaBreachedCount.toString(), highlightDanger = data.slaBreachedCount > 0)
             HomeKpiChip("Tổng hồ sơ mở", data.totalActiveCount.toString())
+            if (data.mismatchOrDisputeCount > 0) {
+                HomeKpiChip("Lệch / Khiếu nại", data.mismatchOrDisputeCount.toString(), highlightDanger = true)
+            }
+        }
+        data.disputeAttentionItems.take(4).forEach { attention ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.WarningBg)
+                    .padding(10.dp)
+                    .testTag("home_crm_dispute_attention_${attention.disputeId ?: attention.careCycleId ?: attention.fullName}"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = buildString {
+                            append(attention.fullName)
+                            attention.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HrpStatusBadge(
+                        text = if (attention.itemKind == "OPEN_DISPUTE") {
+                            CrmContract.qldaDisputeStatusLabelVi(attention.qldaResponseStatus)
+                        } else {
+                            "Lệch tiếp nhận dự án"
+                        },
+                        containerColor = SemanticColors.ErrorBg,
+                        contentColor = SemanticColors.ErrorText
+                    )
+                }
+                val projectInfo = listOfNotNull(
+                    attention.targetProjectName?.let { "Dự kiến: $it" },
+                    attention.projectName?.let { "Thực tế: $it" },
+                    attention.actualRecruiterName?.let { "NVTD: $it" }
+                ).joinToString(" · ")
+                if (projectInfo.isNotBlank()) {
+                    Text(projectInfo, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                }
+                attention.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text("Phản hồi QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextPrimary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!attention.careCycleId.isNullOrBlank()) {
+                        HomeCompactCtaButton("Xử lý ngay") {
+                            viewModel.openCrmHub(tab = "leads", careCycleId = attention.careCycleId)
+                        }
+                    } else {
+                        HomeCompactCtaButton("Mở khiếu nại") {
+                            viewModel.openCrmHub(tab = "leads", careCycleId = null)
+                            viewModel.openCrmDisputesSheet()
+                        }
+                    }
+                }
+            }
         }
         data.items.take(4).forEach { item ->
             val phoneMasked = item.primaryPhone?.contains('*') == true
@@ -1249,13 +1314,23 @@ private fun HomeCrmManageCardView(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         HomeCardHeaderRow(
-            title = "Điều hành & Đối soát CRM",
+            title = if (data.resolverOnlyMode) "Giải quyết khiếu nại ghi công" else "Điều hành & Đối soát CRM",
             actions = {
-                HomeCompactCtaButton("Đối soát") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=reconcile")
-                }
-                HomeCompactCtaButton("Điều phối kho") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=queue")
+                if (data.resolverOnlyMode) {
+                    HomeCompactCtaButton(
+                        label = "Khiếu nại mở",
+                        testTag = "home_crm_resolver_open_disputes_cta"
+                    ) {
+                        viewModel.openCrmHub(tab = "management")
+                        viewModel.openCrmDisputesSheet()
+                    }
+                } else {
+                    HomeCompactCtaButton("Đối soát") {
+                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=reconcile")
+                    }
+                    HomeCompactCtaButton("Điều phối kho") {
+                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=queue")
+                    }
                 }
             }
         )
@@ -1263,31 +1338,80 @@ private fun HomeCrmManageCardView(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            HomeKpiChip("Kho Lead chung", data.commonPoolQueued.toString())
-            HomeKpiChip("Chờ gán hộp thư", data.inboxNeedsAssignmentCount.toString(), highlightDanger = data.inboxNeedsAssignmentCount > 0)
-            HomeKpiChip("Chờ đối soát", data.pendingReconcileCount.toString(), highlightDanger = data.pendingReconcileCount > 0)
-            HomeKpiChip("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0)
-            HomeKpiChip("Đề xuất ngừng chăm sóc", data.stopCareProposedCount.toString())
+            if (data.resolverOnlyMode) {
+                HomeKpiChip("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0)
+            } else {
+                HomeKpiChip("Kho Lead chung", data.commonPoolQueued.toString())
+                HomeKpiChip("Chờ gán hộp thư", data.inboxNeedsAssignmentCount.toString(), highlightDanger = data.inboxNeedsAssignmentCount > 0)
+                HomeKpiChip("Chờ đối soát", data.pendingReconcileCount.toString(), highlightDanger = data.pendingReconcileCount > 0)
+                HomeKpiChip("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0)
+                HomeKpiChip("Đề xuất ngừng chăm sóc", data.stopCareProposedCount.toString())
+            }
         }
-        data.reconcileItems.take(4).forEach { item ->
-            Row(
+        data.openDisputeItems.take(4).forEach { dispute ->
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(10.dp)
+                    .testTag("home_crm_manage_dispute_${dispute.disputeId}"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = HomeContract.RECONCILE_TIER_LABELS[item.matchTier] ?: "Chờ đối soát",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = buildString {
+                            append(dispute.fullName)
+                            dispute.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HrpStatusBadge(
+                        text = CrmContract.qldaDisputeStatusLabelVi(dispute.qldaResponseStatus),
+                        containerColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorBg else SemanticColors.WarningBg,
+                        contentColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorText else SemanticColors.WarningText
                     )
                 }
-                HomeCompactCtaButton("Mở đối soát") {
+                Text(
+                    text = "NVTV: ${dispute.claimantDisplayName} · Dự án: ${dispute.projectName ?: dispute.employeeCode}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                dispute.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text("QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                }
+                HomeCompactCtaButton("Mở duyệt khiếu nại") {
                     viewModel.openCrmHub(tab = "management")
+                    viewModel.openCrmDisputesSheet()
+                }
+            }
+        }
+        if (!data.resolverOnlyMode) {
+            data.reconcileItems.take(4).forEach { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 10.dp)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = HomeContract.RECONCILE_TIER_LABELS[item.matchTier] ?: "Chờ đối soát",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HomeCompactCtaButton("Mở đối soát") {
+                        viewModel.openCrmHub(tab = "management")
+                    }
                 }
             }
         }
@@ -1335,37 +1459,247 @@ private fun HomeRecruitOpsCardView(
             HomeKpiChip("Cần rà soát CCCD", data.cccdNeedsReviewCount.toString(), highlightDanger = data.cccdNeedsReviewCount > 0)
             HomeKpiChip("Điều chuyển", data.transferUnreadCount.toString(), highlightDanger = data.transferUnreadCount > 0)
         }
+        var rejectHandoffTarget by remember { mutableStateOf<CrmPendingHandoffItem?>(null) }
+        var rejectHandoffReason by remember { mutableStateOf("") }
+        var declineDisputeTarget by remember { mutableStateOf<CrmQldaPendingDisputeItem?>(null) }
+        var declineDisputeNote by remember { mutableStateOf("") }
+
         data.pendingItems.take(4).forEach { item ->
-            val ctaLabel = when (item.issueKind) {
-                "TRANSFER_NOTIFICATION" -> "Mở & Cho nghỉ"
-                "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "Rà soát"
-                else -> "Xem hồ sơ"
+            if (item.isTemporaryLoan) {
+                val loanTargetId = item.targetEntryId?.trim().orEmpty()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.InfoBg)
+                        .padding(10.dp)
+                        .testTag("home_recruit_loan_item_${loanTargetId.ifBlank { item.entryId }}"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${item.workerName} (${item.employeeCode})",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Đề nghị tăng cường tạm thời",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.InfoText
+                    )
+                    val routeLine = listOfNotNull(
+                        item.sourceProjectName?.let { "Dự án chính: $it" },
+                        (item.targetProjectName ?: item.projectName)?.let { "Tăng cường: $it" }
+                    ).joinToString(" → ")
+                    if (routeLine.isNotBlank()) {
+                        Text(routeLine, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HomeCompactCtaButton(
+                            label = "Đồng ý tăng cường",
+                            testTag = "home_loan_approve_$loanTargetId"
+                        ) {
+                            if (loanTargetId.isNotEmpty()) {
+                                viewModel.submitTemporaryLoanDecision(
+                                    targetEntryId = loanTargetId,
+                                    decision = "APPROVE",
+                                    notificationId = item.notificationId
+                                )
+                            } else {
+                                viewModel.openTemporaryLoanDecisionFromHomeItem(item)
+                            }
+                        }
+                        HomeCompactCtaButton(
+                            label = "Từ chối tăng cường",
+                            testTag = "home_loan_reject_$loanTargetId"
+                        ) {
+                            viewModel.openTemporaryLoanDecisionFromHomeItem(item)
+                        }
+                    }
+                }
+            } else {
+                val ctaLabel = when (item.issueKind) {
+                    "TRANSFER_NOTIFICATION" -> "Mở & Cho nghỉ"
+                    "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "Rà soát"
+                    else -> "Xem hồ sơ"
+                }
+                val targetPath = when (item.issueKind) {
+                    "TRANSFER_NOTIFICATION" -> "/direct-entry/workers?scope=managed"
+                    "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "/dashboard?tab=cccd-review"
+                    else -> "/direct-entry/workers?scope=recruited"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 10.dp)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${item.workerName} (${item.employeeCode})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Chờ xác nhận đầu vào",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SemanticColors.WarningText
+                        )
+                    }
+                    HomeCompactCtaButton(ctaLabel) {
+                        executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath)
+                    }
+                }
             }
-            val targetPath = when (item.issueKind) {
-                "TRANSFER_NOTIFICATION" -> "/direct-entry/workers?scope=managed"
-                "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "/dashboard?tab=cccd-review"
-                else -> "/direct-entry/workers?scope=recruited"
-            }
-            Row(
+        }
+        data.crmPendingHandoffs?.takeIf { it.actionableTotalCount > 0 || it.items.isNotEmpty() || it.qldaDisputes.isNotEmpty() }?.let { handoffs ->
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(10.dp)
+                    .testTag("home_recruit_crm_handoffs_section"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("${item.workerName} (${item.employeeCode})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Chờ xác nhận đầu vào",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SemanticColors.WarningText
+                        text = "Bàn giao CRM & Khiếu nại QLDA (${handoffs.actionableTotalCount})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
                     )
+                    HomeCompactCtaButton("Xem hàng đợi") {
+                        viewModel.openCrmHandoffsSheet()
+                    }
                 }
-                HomeCompactCtaButton(ctaLabel) {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath)
+                handoffs.items.take(4).forEach { h ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SemanticColors.SurfaceLight, RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(h.fullName)
+                                h.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Dự án: ${h.targetProjectName ?: h.targetProjectId} · NVTV: ${h.advisorDisplayName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SemanticColors.TextSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HomeCompactCtaButton("Tiếp nhận") {
+                                viewModel.acceptCrmHandoffToNewEntry(h)
+                            }
+                            HomeCompactCtaButton("Từ chối") {
+                                rejectHandoffTarget = h
+                                rejectHandoffReason = ""
+                            }
+                        }
+                    }
+                }
+                handoffs.qldaDisputes.take(4).forEach { d ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SemanticColors.WarningBg, RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Khiếu nại: ${d.fullName}${d.workerCode?.let { " · $it" }.orEmpty()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "NVTV: ${d.claimantDisplayName} · ${d.reason}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SemanticColors.TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HomeCompactCtaButton("Đã xử lý") {
+                                viewModel.submitQldaDisputeResponse(d.disputeId, "HANDLED")
+                            }
+                            HomeCompactCtaButton("Từ chối") {
+                                declineDisputeTarget = d
+                                declineDisputeNote = ""
+                            }
+                        }
+                    }
                 }
             }
+        }
+        rejectHandoffTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { rejectHandoffTarget = null },
+                title = { Text("Từ chối bàn giao nhận việc", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Ứng viên: ${target.fullName}", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = rejectHandoffReason,
+                            onValueChange = { rejectHandoffReason = it.take(500) },
+                            label = { Text("Lý do từ chối (3–500 ký tự) *") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = rejectHandoffReason.trim().length in 3..500,
+                        onClick = {
+                            val r = rejectHandoffReason.trim()
+                            rejectHandoffTarget = null
+                            viewModel.rejectCrmHandoff(target.conversionId, r)
+                        }
+                    ) { Text("Xác nhận từ chối") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { rejectHandoffTarget = null }) { Text("Hủy") }
+                }
+            )
+        }
+        declineDisputeTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { declineDisputeTarget = null },
+                title = { Text("Từ chối khiếu nại ghi công", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("NLĐ: ${target.fullName} · NVTV: ${target.claimantDisplayName}", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = declineDisputeNote,
+                            onValueChange = { declineDisputeNote = it.take(1000) },
+                            label = { Text("Lý do từ chối (3–1000 ký tự) *") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = declineDisputeNote.trim().length in 3..1000,
+                        onClick = {
+                            val n = declineDisputeNote.trim()
+                            declineDisputeTarget = null
+                            viewModel.submitQldaDisputeResponse(target.disputeId, "DECLINED", n)
+                        }
+                    ) { Text("Gửi từ chối") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { declineDisputeTarget = null }) { Text("Hủy") }
+                }
+            )
         }
         data.qldaSalaryAdvanceAttention?.items?.take(4)?.forEach { adv ->
             Row(
@@ -2019,7 +2353,10 @@ fun UnifiedNotificationsDialog(
     onDismiss: () -> Unit,
     onMarkAllRead: () -> Unit,
     onClickTransferItem: (WorkerTransferNotificationItem) -> Unit,
-    onClickCrmItem: (CrmNotificationItem) -> Unit
+    onClickCrmItem: (CrmNotificationItem) -> Unit,
+    onApproveTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
+    onRejectTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
+    loanDecisionBusy: Boolean = false
 ) {
     val totalUnread = transferUnreadCount + (if (isPureBodViewer) 0 else crmUnreadCount)
     val visibleCrmItems = if (isPureBodViewer) emptyList() else crmItems
@@ -2073,7 +2410,7 @@ fun UnifiedNotificationsDialog(
                     )
                     visibleCrmItems.forEach { item ->
                         val isUnread = !item.isRead
-                        val kindLabel = CrmContract.NOTIFICATION_KIND_LABELS[item.kind] ?: "Thông báo CRM"
+                        val kindLabel = CrmContract.notificationKindLabelVi(item.kind)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2122,7 +2459,7 @@ fun UnifiedNotificationsDialog(
                 }
                 if (transferItems.isNotEmpty()) {
                     Text(
-                        text = "Điều chuyển nhân sự",
+                        text = "Điều chuyển & Tăng cường nhân sự",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -2135,7 +2472,9 @@ fun UnifiedNotificationsDialog(
                                 .fillMaxWidth()
                                 .hrpMutedTile(
                                     cornerRadius = 10.dp,
-                                    containerColor = if (isUnread) SemanticColors.WarningBg else SemanticColors.SurfaceSubtle
+                                    containerColor = if (notif.isTemporaryLoan) SemanticColors.InfoBg
+                                    else if (isUnread) SemanticColors.WarningBg
+                                    else SemanticColors.SurfaceSubtle
                                 )
                                 .clickable { onClickTransferItem(notif) }
                                 .padding(10.dp)
@@ -2147,13 +2486,25 @@ fun UnifiedNotificationsDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = notif.workerDisplayName.ifBlank { "NLĐ chuyển dự án" },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SemanticColors.TextPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HrpStatusBadge(
+                                        text = if (notif.isTemporaryLoan) "Tăng cường" else "Điều chuyển",
+                                        containerColor = if (notif.isTemporaryLoan) MaterialTheme.colorScheme.primaryContainer else SemanticColors.WarningBg,
+                                        contentColor = if (notif.isTemporaryLoan) MaterialTheme.colorScheme.primary else SemanticColors.WarningText
+                                    )
+                                    Text(
+                                        text = notif.workerDisplayName.ifBlank { "NLĐ chuyển dự án" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SemanticColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 if (isUnread) {
                                     HrpStatusBadge(
                                         text = "Mới",
@@ -2163,8 +2514,10 @@ fun UnifiedNotificationsDialog(
                                 }
                             }
                             if (!notif.sourceProjectName.isNullOrBlank()) {
+                                val targetSuffix = notif.targetProjectName?.takeIf { it.isNotBlank() }?.let { " → $it" }.orEmpty()
                                 Text(
-                                    text = "Dự án nguồn: ${notif.sourceProjectName}",
+                                    text = (if (notif.isTemporaryLoan) "Dự án chính: " else "Dự án nguồn: ") +
+                                        notif.sourceProjectName + targetSuffix,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = SemanticColors.TextPrimary
@@ -2172,11 +2525,42 @@ fun UnifiedNotificationsDialog(
                             }
                             Text(
                                 text = notif.actionSummary.ifBlank {
-                                    "Nhân sự đã được gắn sang dự án mới — cần chốt nghỉ ở dự án nguồn."
+                                    if (notif.isTemporaryLoan) {
+                                        "Đề nghị tăng cường tạm thời — vui lòng xác nhận đồng ý hoặc từ chối."
+                                    } else {
+                                        "Nhân sự đã được gắn sang dự án mới — cần chốt nghỉ ở dự án nguồn."
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextSecondary
                             )
+                            if (notif.isTemporaryLoan && !notif.targetEntryId.isNullOrBlank() && notif.resolvedAt == null) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Button(
+                                        enabled = !loanDecisionBusy,
+                                        onClick = { onApproveTemporaryLoan?.invoke(notif) ?: onClickTransferItem(notif) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 34.dp)
+                                            .testTag("notif_loan_approve_${notif.targetEntryId}")
+                                    ) {
+                                        Text("Đồng ý tăng cường", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        enabled = !loanDecisionBusy,
+                                        onClick = { onRejectTemporaryLoan?.invoke(notif) ?: onClickTransferItem(notif) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 34.dp)
+                                            .testTag("notif_loan_reject_${notif.targetEntryId}")
+                                    ) {
+                                        Text("Từ chối tăng cường", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
                             if (timeUi.isNotBlank()) {
                                 Text(
                                     text = timeUi,
@@ -2195,6 +2579,93 @@ fun UnifiedNotificationsDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
                 Text("Đóng")
+            }
+        }
+    )
+}
+
+@Composable
+fun TemporaryLoanDecisionDialog(
+    target: TemporaryLoanDecisionTarget,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onApprove: (String?) -> Unit,
+    onReject: (String?) -> Unit
+) {
+    var note by remember(target.targetEntryId) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = SemanticColors.SurfaceLight,
+        shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+        modifier = Modifier.testTag("temporary_loan_decision_dialog"),
+        title = {
+            Text(
+                text = "Duyệt đề nghị tăng cường tạm thời",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "NLĐ: ${target.workerDisplayName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                val projectsLine = listOfNotNull(
+                    target.sourceProjectName?.takeIf { it.isNotBlank() }?.let { "Dự án chính: $it" },
+                    target.targetProjectName?.takeIf { it.isNotBlank() }?.let { "Dự án tăng cường: $it" }
+                ).joinToString("\n")
+                if (projectsLine.isNotBlank()) {
+                    Text(
+                        text = projectsLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextPrimary
+                    )
+                }
+                if (target.actionSummary.isNotBlank()) {
+                    Text(
+                        text = target.actionSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextSecondary
+                    )
+                }
+                Text(
+                    text = "Lưu ý: Xác nhận tăng cường vẫn giữ nguyên biên chế tại dự án chính và không chốt nghỉ hồ sơ gốc.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SemanticColors.InfoText
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(1000) },
+                    label = { Text("Ghi chú (không bắt buộc, tối đa 1000 ký tự)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    minLines = 2
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy,
+                onClick = { onApprove(note.trim().ifEmpty { null }) },
+                modifier = Modifier.testTag("loan_decision_approve_btn")
+            ) {
+                Text("Đồng ý tăng cường")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(enabled = !busy, onClick = onDismiss) {
+                    Text("Đóng")
+                }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { onReject(note.trim().ifEmpty { null }) },
+                    modifier = Modifier.testTag("loan_decision_reject_btn")
+                ) {
+                    Text("Từ chối tăng cường", color = SemanticColors.ErrorText)
+                }
             }
         }
     )

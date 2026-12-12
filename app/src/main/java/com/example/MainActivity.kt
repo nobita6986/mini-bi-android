@@ -113,10 +113,10 @@ import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
 import com.example.ui.screens.HrpChangePasswordDialog
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.PartnerPortalRootScreen
 import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
 import com.example.ui.screens.TaskReminderDialog
+import com.example.ui.screens.TemporaryLoanDecisionDialog
 import com.example.ui.screens.UnifiedNotificationsDialog
 import com.example.ui.screens.WorkReportsScreen
 import com.example.ui.screens.WorkersAndDirectEntryScreen
@@ -316,7 +316,7 @@ fun MiniBiAppRoot(
                     identifier = identifier,
                     password = password,
                     rememberAccount = rememberAccount,
-                    loginMode = null
+                    loginMode = "hrp"
                 )
             }
         )
@@ -324,15 +324,43 @@ fun MiniBiAppRoot(
     }
 
     if (authenticatedActor.isPartner) {
-        PartnerPortalRootScreen(
-            actor = authenticatedActor,
-            viewModel = viewModel,
-            brandBadgeLabel = brandBadgeLabel,
-            publicJobsContent = {
-                PublicJobsPortalContent(service = activePublicJobsService)
-            },
-            onLogout = { viewModel.logout() }
-        )
+        LaunchedEffect(authenticatedActor.appUserId) {
+            viewModel.logout()
+        }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .hrpCardSurface(cornerRadius = HrpDesignTokens.RadiusHero, shadowElevation = 1.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP. Tài khoản Đối tác (Vendor/CTV) không còn đăng nhập được tại đây.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
         return
     }
 
@@ -371,6 +399,8 @@ fun MiniBiAppRoot(
     val homeSummary by viewModel.homeSummary.collectAsStateWithLifecycle()
     val activeCrmQuickLogTarget by viewModel.activeCrmQuickLogTarget.collectAsStateWithLifecycle()
     val crmMutationBusy by viewModel.crmMutationBusy.collectAsStateWithLifecycle()
+    val temporaryLoanDecisionTarget by viewModel.temporaryLoanDecisionTarget.collectAsStateWithLifecycle()
+    val temporaryLoanDecisionBusy by viewModel.temporaryLoanDecisionBusy.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, authenticatedActor.appUserId) {
@@ -754,6 +784,45 @@ fun MiniBiAppRoot(
                 onClickCrmItem = { notif ->
                     transferNotifDialogOpen = false
                     viewModel.openCrmNotificationDeepLink(notif)
+                },
+                onApproveTemporaryLoan = { notif ->
+                    notif.targetEntryId?.takeIf { it.isNotBlank() }?.let { targetId ->
+                        transferNotifDialogOpen = false
+                        viewModel.submitTemporaryLoanDecision(
+                            targetEntryId = targetId,
+                            decision = "APPROVE",
+                            notificationId = notif.notificationId
+                        )
+                    }
+                },
+                onRejectTemporaryLoan = { notif ->
+                    transferNotifDialogOpen = false
+                    viewModel.openTransferNotificationDeepLink(notif)
+                },
+                loanDecisionBusy = temporaryLoanDecisionBusy
+            )
+        }
+
+        temporaryLoanDecisionTarget?.let { loanTarget ->
+            TemporaryLoanDecisionDialog(
+                target = loanTarget,
+                busy = temporaryLoanDecisionBusy,
+                onDismiss = { viewModel.dismissTemporaryLoanDecisionTarget() },
+                onApprove = { note ->
+                    viewModel.submitTemporaryLoanDecision(
+                        targetEntryId = loanTarget.targetEntryId,
+                        decision = "APPROVE",
+                        note = note,
+                        notificationId = loanTarget.notificationId
+                    )
+                },
+                onReject = { note ->
+                    viewModel.submitTemporaryLoanDecision(
+                        targetEntryId = loanTarget.targetEntryId,
+                        decision = "REJECT",
+                        note = note,
+                        notificationId = loanTarget.notificationId
+                    )
                 }
             )
         }

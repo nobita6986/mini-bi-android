@@ -433,7 +433,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
-            !partnerVm.sessionBootstrapping.value && partnerVm.currentActor.value?.isPartner == true
+            !partnerVm.sessionBootstrapping.value && partnerVm.currentActor.value == null
         }
         composeTestRule.runOnIdle {
             partnerVm.loadHomeSummary(fresh = true)
@@ -444,6 +444,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.waitForIdle()
 
         val recordedPartner = partnerPaths.toList()
+        assertTrue("Partner session fail-closed MUST call /api/auth/logout", recordedPartner.any { it.startsWith("/api/auth/logout") })
         assertFalse("Partner MUST make 0 calls to /api/home/**", recordedPartner.any { it.startsWith("/api/home") })
         assertFalse("Partner MUST make 0 calls to /api/hrp-profiles/**", recordedPartner.any { it.startsWith("/api/hrp-profiles") })
         assertFalse("Partner MUST make 0 calls to /api/crm/**", recordedPartner.any { it.startsWith("/api/crm") })
@@ -625,6 +626,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
                                   "contact_id": "ct_a",
                                   "queue_state": "ASSIGNED",
                                   "stage": "CONTACTING",
+                                  "target_project_id": "PRJ_01",
+                                  "target_project_name": "Samsung Bắc Ninh",
                                   "phone_masked": false,
                                   "tags": [],
                                   "version": 3
@@ -776,6 +779,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         val convertPayload = JSONObject(recordedMutations.first { it.first.endsWith("/convert-tier1") }.second)
         assertEquals("001098123456", convertPayload.getString("cccd"))
+        assertEquals("PRJ_01", convertPayload.getString("target_project_id"))
         assertEquals("1998-08-15", CrmContract.uiDateToIsoOrNull(qrDecoded.dateOfBirthUi))
     }
 

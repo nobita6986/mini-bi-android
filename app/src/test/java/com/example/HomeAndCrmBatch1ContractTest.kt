@@ -562,7 +562,11 @@ class HomeAndCrmBatch1ContractTest {
             )
             val convRes = repo.crmService.convertByCccd(
                 careCycleId = cycleId,
-                input = CrmConvertByCccdInput(cccd = "001099012345", displayName = "Trần Văn C"),
+                input = CrmConvertByCccdInput(
+                    cccd = "001099012345",
+                    displayName = "Trần Văn C",
+                    targetProjectId = "PRJ_01"
+                ),
                 idempotencyKey = "idem_cccd_1"
             )
             assertEquals("cv1", convRes.conversionId)
