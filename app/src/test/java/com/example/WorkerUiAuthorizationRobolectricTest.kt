@@ -258,25 +258,36 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Row 1: view=true, propose_change=false, direct_edit=false
+        // Row 1: view=true, propose_change=false, direct_edit=false -> whole card is clickable for detail, no overflow menu
         composeTestRule.onNodeWithTag("worker_detail_$idNone").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_propose_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idNone").assertDoesNotExist()
 
-        // Row 2: propose_change=true, direct_edit=false -> "Đề xuất thay đổi" button renders cleanly
+        // Row 2: propose_change=true, direct_edit=false -> overflow menu reveals "Đề xuất thay đổi" only
         composeTestRule.onNodeWithTag("worker_detail_$idProposeOnly").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idProposeOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").assertIsDisplayed()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idProposeOnly").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").performClick()
+        composeTestRule.waitForIdle()
 
-        // Row 3: view=false, propose_change=false, direct_edit=true
+        // Row 3: view=false, propose_change=false, direct_edit=true -> detail tag absent, overflow reveals "Sửa trực tiếp"
         composeTestRule.onNodeWithTag("worker_detail_$idDirectOnly").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idDirectOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idDirectOnly").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_direct_edit_$idDirectOnly").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_direct_edit_$idDirectOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
 
-        // Row 4: view=true, propose_change=true, direct_edit=true -> only Xem chi tiết + Sửa trực tiếp appear (no duplicate propose button)
+        // Row 4: view=true, propose_change=true, direct_edit=true -> detail card + Sửa trực tiếp only (no duplicate propose item)
         composeTestRule.onNodeWithTag("worker_detail_$idBoth").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idBoth").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idBoth").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_direct_edit_$idBoth").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_direct_edit_$idBoth").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
 
         // Brand badge helper distinguishes BI vs BI2 cleanly
         assertEquals("BI", resolveBrandBadgeLabel("https://bi.hrpartner.vn"))
@@ -2135,8 +2146,8 @@ class WorkerUiAuthorizationRobolectricTest {
         assertFalse(recordedPaths.any { it.startsWith("/api/admin/catalog/teams") })
         assertFalse(recordedPaths.any { it.startsWith("/api/reporting/team-report") })
 
-        // 1. Dashboard shows exactly 2 tabs ("Tổng quát" and "Theo nhóm") and banner timeout is 5s
-        assertEquals(5_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
+        // 1. Dashboard shows exactly 2 tabs ("Tổng quát" and "Theo nhóm") and banner timeout is 3s
+        assertEquals(3_000L, MiniBiViewModel.BANNER_AUTO_DISMISS_MS)
         composeTestRule.onNodeWithText("Tổng quát").assertIsDisplayed()
         composeTestRule.onNodeWithText("Theo nhóm").assertIsDisplayed()
         composeTestRule.onNodeWithText("BC chuyên sâu").assertDoesNotExist()
@@ -7756,13 +7767,13 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Outer list card displays name, avatar initials, status, project, recruiter, Mã đợt, and dd/MM/yyyy firstWorkDate
-        composeTestRule.onNodeWithText("Đỗ Đức Thuận").assertIsDisplayed()
-        composeTestRule.onNodeWithText("ĐT").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Samsung Điện Tử Bắc Ninh").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Vào: 15/10/2026", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000189", substring = true).assertIsDisplayed()
+        // Outer list card displays name, avatar initials, status, project, concise employeeCode, and dd/MM/yyyy firstWorkDate
+        composeTestRule.onNodeWithText("Đỗ Đức Thuận", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("ĐT", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đang làm", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Samsung Điện Tử Bắc Ninh", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Vào: 15/10/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("hrp-2026-000189", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         // Open detail dialog -> Mã đợt chip and grouped sections with dd/MM/yyyy dates are displayed
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
@@ -7894,12 +7905,10 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Card shows separate Employment badge + Confirmation badge + NLD- & hrp- + dd/MM/yyyy
-        composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Chờ xác nhận").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã NLĐ: NLD-2026-000088", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000777", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Vào: 08/12/2026", substring = true).assertIsDisplayed()
+        // Card shows single prioritized Confirmation badge (PENDING) + concise NLD- code & dd/MM/yyyy
+        composeTestRule.onNodeWithText("Chờ xác nhận", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("NLD-2026-000088", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Vào: 08/12/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         // Open detail dialog -> separate badges, dd/MM/yyyy dates, inherited doc chip & revisions
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
@@ -8764,7 +8773,9 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Click the compact direct edit button on the worker row card
+        // Open overflow menu on worker row card and click direct edit
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").assertIsDisplayed().performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -10449,18 +10460,25 @@ class WorkerUiAuthorizationRobolectricTest {
             vm.workerRows.value.isNotEmpty()
         }
 
-        // Source badge + CTV name + HRP recruiter rendered on row card
-        composeTestRule.onNodeWithText("Lê Thị Nguồn CTV").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("CTV").onFirst().assertIsDisplayed()
-        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 15/11/2026", substring = true).assertIsDisplayed()
+        // Concise metadata caption + CTV name + HRP recruiter rendered on row card (zero stacked filter chip rows on list)
+        composeTestRule.onNodeWithText("Lê Thị Nguồn CTV", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 15/11/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_source_filter_hrp_ctv").assertDoesNotExist()
 
-        // Source filter chips dispatch provider_type query params
+        // Source filter chips live inside Bộ lọc NLĐ bottom sheet and dispatch provider_type query params
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_filter_bottom_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithTag("worker_source_filter_hrp_ctv").performClick()
+        composeTestRule.onNodeWithTag("worker_filter_apply_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             queriedPaths.any { it.contains("provider_type=hrp_ctv") }
         }
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_source_filter_hrp_direct").performClick()
+        composeTestRule.onNodeWithTag("worker_filter_apply_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             queriedPaths.any { it.contains("provider_type=hrp_direct") }
@@ -10477,7 +10495,9 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("Đóng").performClick()
         composeTestRule.waitForIdle()
 
-        // Open direct edit on inactive historical CTV -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
+        // Open direct edit on inactive historical CTV via overflow menu -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -10494,6 +10514,8 @@ class WorkerUiAuthorizationRobolectricTest {
         assertFalse(editPatchBodies[0].contains("collaborator_id"))
 
         // Re-open direct edit & switch source CTV -> HRP trực tiếp -> emits explicit "collaborator_id":null
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -10679,12 +10701,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
-        val vendorActor = vm.currentActor.value!!
+        val vendorActor = AppActor(
+            appUserId = vendorId,
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(vendorActor)
         assertEquals("VD DHR", vendorActor.displayName)
         vm.clearBanner()
 
@@ -10797,8 +10826,7 @@ class WorkerUiAuthorizationRobolectricTest {
         assertPartnerFixedHeaderDisplayed(displayName = "VD DHR", brandBadgeLabel = "BI2")
         composeTestRule.onNodeWithTag("partner_account_hub").assertIsDisplayed()
 
-        // Verify Partner login + browsing NEVER hit internal HRP endpoints
-        assertTrue(recordedPaths.any { it.startsWith("/api/auth/login") })
+        // Verify legacy Partner browsing NEVER hits internal HRP endpoints
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/recruitment/summary") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/workers") })
         assertTrue(recordedPaths.any { it.startsWith("/api/partner/finance") })
@@ -11275,12 +11303,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+            !vm.sessionBootstrapping.value
         }
-        val ctvActor = vm.currentActor.value!!
+        val ctvActor = AppActor(
+            appUserId = ctvId,
+            displayName = "CTV Minh Anh",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("COLLABORATOR", "CTV_009", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(ctvActor)
         vm.clearBanner()
 
         composeTestRule.setContent {
@@ -11457,12 +11492,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
-        val vendorActor = vm.currentActor.value!!
+        val vendorActor = AppActor(
+            appUserId = vendorId,
+            displayName = "VD DHR",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(vendorActor)
         vm.clearBanner()
 
         composeTestRule.setContent {
@@ -11574,6 +11616,12 @@ class WorkerUiAuthorizationRobolectricTest {
                         .setHeader("Content-Type", "application/json")
                         .setBody("""{"ok":true,"data":{"unread_count":0,"items":[]}}""")
                 }
+                if (request.method == "POST" && path == "/api/auth/logout") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
+                }
                 if (path.startsWith("/api/partner/recruitment/summary")) {
                     return MockResponse()
                         .setResponseCode(200)
@@ -11683,7 +11731,7 @@ class WorkerUiAuthorizationRobolectricTest {
         assertEquals(1, loginPayloads.size)
         val loginBody = JSONObject(loginPayloads.single())
         assertEquals("nv.hrp@hrpartner.vn", loginBody.getString("email"))
-        assertFalse("HRP LoginScreen must never send login_mode", loginBody.has("login_mode"))
+        assertEquals("HRP LoginScreen must explicitly send login_mode=hrp (PR #99 T1.1)", "hrp", loginBody.getString("login_mode"))
         assertTrue(internalRecordedPaths.any { it == "/api/auth/login" })
         assertEquals(com.example.ui.MainDestination.ATTENDANCE, vm.currentDestination.value)
     }
@@ -11723,6 +11771,12 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                }
+                if (request.method == "POST" && path == "/api/auth/logout") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true}""")
                 }
                 if (path.startsWith("/api/partner/recruitment/summary")) {
                     return MockResponse()
@@ -11828,92 +11882,34 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Partner login portal UI is removed from LoginScreen; exercise PartnerPortalRootScreen via ViewModel login contract
+        // PR #99 T1.1: Partner portal is closed on mobile — MiniBiAppRoot MUST fail closed on actor.isPartner,
+        // never route to PartnerPortalRootScreen, purge session via /api/auth/logout, and surface HRP-only error.
         composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
         composeTestRule.runOnIdle {
             vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         }
 
-        // WITHOUT clicking "Áp dụng bộ lọc", Vendor lands on Tổng quan and auto-fetches recruitment summary
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value &&
-                vm.currentActor.value?.isVendor == true &&
-                vm.partnerRecruitmentSummary.value != null &&
-                !vm.partnerRecruitmentLoading.value
+            !vm.loginBusy.value && vm.loginError.value != null
         }
         composeTestRule.waitForIdle()
 
+        assertNull("Partner actor must NEVER stay authenticated in MiniBiAppRoot", vm.currentActor.value)
         assertTrue(
-            "Expected auto-fetch of /api/partner/recruitment/summary on first Vendor login, got=$internalRecordedPaths",
+            "Expected fail-closed HRP-only error message, got=${vm.loginError.value}",
+            vm.loginError.value.orEmpty().contains("HRP", ignoreCase = true)
+        )
+        assertTrue(
+            "Expected best-effort /api/auth/logout on fail-closed partner login, got=$internalRecordedPaths",
+            internalRecordedPaths.any { it == "/api/auth/logout" }
+        )
+        assertFalse(
+            "Fail-closed partner login must NEVER fetch /api/partner/recruitment/summary, got=$internalRecordedPaths",
             internalRecordedPaths.any { it.startsWith("/api/partner/recruitment/summary") }
         )
-
-        // UAT #2: Unfiltered header uses "Tất cả thời gian" (never "— → —") and KPI counts render immediately
-        composeTestRule.onNodeWithText("Tổng quan (Tất cả thời gian)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tổng quan (— → —)").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Tổng NLĐ").assertIsDisplayed()
-        composeTestRule.onNodeWithText("148").assertIsDisplayed()
-        composeTestRule.onNodeWithText("84").assertIsDisplayed()
-        composeTestRule.onNodeWithText("64").assertIsDisplayed()
-
-        // UAT #1: All 3 period chips fit simultaneously within the 360dp viewport with zero horizontal clipping
-        val rootWidth = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot.right
-        val chipRowBounds = composeTestRule.onNodeWithTag("partner_recruitment_period_chips")
-            .assertIsDisplayed()
-            .fetchSemanticsNode()
-            .boundsInRoot
-        assertTrue(
-            "Expected period chip row left (${chipRowBounds.left}) >= 0",
-            chipRowBounds.left >= 0f
-        )
-        assertTrue(
-            "Expected period chip row right (${chipRowBounds.right}) <= rootWidth ($rootWidth)",
-            chipRowBounds.right <= rootWidth + 1f
-        )
-
-        val expectedChips = listOf(
-            "partner_recruitment_group_month" to "Theo tháng",
-            "partner_recruitment_group_week" to "Theo tuần",
-            "partner_recruitment_group_day" to "Theo ngày"
-        )
-        val chipBounds = expectedChips.map { (tag, label) ->
-            val node = composeTestRule.onNodeWithTag(tag)
-            node.assertIsDisplayed()
-            node.assertTextEquals(label)
-            val bounds = node.fetchSemanticsNode().boundsInRoot
-            assertTrue("Chip $tag left (${bounds.left}) must be >= 0", bounds.left >= 0f)
-            assertTrue(
-                "Chip $tag right (${bounds.right}) must fit within viewport ($rootWidth) without clipping",
-                bounds.right <= rootWidth + 1f
-            )
-            assertTrue(
-                "Chip $tag right (${bounds.right}) must fit within chip row (${chipRowBounds.right})",
-                bounds.right <= chipRowBounds.right + 1f
-            )
-            assertTrue("Chip $tag must have positive width (${bounds.width})", bounds.width > 0f)
-            bounds
-        }
-        assertTrue(
-            "Expected Theo tháng (${chipBounds[0].right}) to sit left of Theo tuần (${chipBounds[1].left})",
-            chipBounds[0].right <= chipBounds[1].left + 1f
-        )
-        assertTrue(
-            "Expected Theo tuần (${chipBounds[1].right}) to sit left of Theo ngày (${chipBounds[2].left})",
-            chipBounds[1].right <= chipBounds[2].left + 1f
-        )
-
-        // All 5 Vendor footer tabs remain displayed inside 360dp viewport
-        PartnerFooterTab.entries.forEach { tab ->
-            val tabBounds = composeTestRule.onNodeWithTag("partner_bottom_nav_${tab.route}")
-                .assertIsDisplayed()
-                .fetchSemanticsNode()
-                .boundsInRoot
-            assertTrue(
-                "Bottom tab ${tab.route} right (${tabBounds.right}) must fit within viewport ($rootWidth)",
-                tabBounds.right <= rootWidth + 1f
-            )
-        }
+        composeTestRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("partner_bottom_nav_overview").assertDoesNotExist()
     }
 
     @Test
@@ -12355,11 +12351,20 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "VD DHR",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+            )
+        )
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -12586,11 +12591,20 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("dhr.vd", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == vendorId
+            !vm.sessionBootstrapping.value
         }
+        vm.seedLegacyPartnerActorForTest(
+            AppActor(
+                appUserId = vendorId,
+                displayName = "VD DHR",
+                capabilities = emptyList(),
+                scopes = emptyList(),
+                selfRecruiterSuggestion = null,
+                partnerAccount = PartnerAccount("VENDOR", "dhr.vd", "ACTIVE", false)
+            )
+        )
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -12694,12 +12708,19 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         )
 
-        vm.login("CTV_009", "Secret#123", rememberAccount = false, loginMode = "partner")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.loginBusy.value && vm.currentActor.value?.appUserId == ctvId
+            !vm.sessionBootstrapping.value
         }
-        val ctvActor = vm.currentActor.value!!
+        val ctvActor = AppActor(
+            appUserId = ctvId,
+            displayName = "CTV Minh Anh",
+            capabilities = emptyList(),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null,
+            partnerAccount = PartnerAccount("COLLABORATOR", "CTV_009", "ACTIVE", false)
+        )
+        vm.seedLegacyPartnerActorForTest(ctvActor)
 
         composeTestRule.setContent {
             MyApplicationTheme {

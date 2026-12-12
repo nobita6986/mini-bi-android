@@ -5,6 +5,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -291,7 +294,9 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("hrp_readonly_profile_sheet").assertIsDisplayed()
-        composeTestRule.onNodeWithText(MANDATORY_PROFILE_READ_ONLY_COPY).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText(MANDATORY_PROFILE_READ_ONLY_COPY) and hasAnyAncestor(hasTestTag("hrp_readonly_profile_sheet"))
+        ).assertIsDisplayed()
         composeTestRule.runOnIdle { vm.closeMyHrpProfileSheet() }
         composeTestRule.waitForIdle()
 
@@ -433,7 +438,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
-            !partnerVm.sessionBootstrapping.value && partnerVm.currentActor.value?.isPartner == true
+            !partnerVm.sessionBootstrapping.value && partnerVm.currentActor.value == null
         }
         composeTestRule.runOnIdle {
             partnerVm.loadHomeSummary(fresh = true)
@@ -444,6 +449,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.waitForIdle()
 
         val recordedPartner = partnerPaths.toList()
+        assertTrue("Partner session fail-closed MUST call /api/auth/logout", recordedPartner.any { it.startsWith("/api/auth/logout") })
         assertFalse("Partner MUST make 0 calls to /api/home/**", recordedPartner.any { it.startsWith("/api/home") })
         assertFalse("Partner MUST make 0 calls to /api/hrp-profiles/**", recordedPartner.any { it.startsWith("/api/hrp-profiles") })
         assertFalse("Partner MUST make 0 calls to /api/crm/**", recordedPartner.any { it.startsWith("/api/crm") })
@@ -625,6 +631,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
                                   "contact_id": "ct_a",
                                   "queue_state": "ASSIGNED",
                                   "stage": "CONTACTING",
+                                  "target_project_id": "PRJ_01",
+                                  "target_project_name": "Samsung Bắc Ninh",
                                   "phone_masked": false,
                                   "tags": [],
                                   "version": 3
@@ -739,7 +747,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.onNodeWithTag("crm_quicklog_submit_button").performScrollTo().performClick()
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
-            recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/attempts" }
+            recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/attempts" } &&
+                vm.activeCrmQuickLogTarget.value == null
         }
 
         // Verify >2h stale dial session expires cleanly without popping
@@ -776,6 +785,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         val convertPayload = JSONObject(recordedMutations.first { it.first.endsWith("/convert-tier1") }.second)
         assertEquals("001098123456", convertPayload.getString("cccd"))
+        assertEquals("PRJ_01", convertPayload.getString("target_project_id"))
         assertEquals("1998-08-15", CrmContract.uiDateToIsoOrNull(qrDecoded.dateOfBirthUi))
     }
 

@@ -17,14 +17,18 @@ data class CrmAccess(
     val canSelfClaimQueue: Boolean = false,
     val canManageCrm: Boolean = false,
     val canAdminCrm: Boolean = false,
+    val canResolveDisputes: Boolean = false,
     val canViewBodAnalytics: Boolean = false,
     val actorPersonId: String? = null
 ) {
     val isPureBodViewer: Boolean
-        get() = canAccess && !canOperateLeads && !canManageCrm && canViewBodAnalytics
+        get() = canAccess && !canOperateLeads && !canManageCrm && !canResolveDisputes && canViewBodAnalytics
 
     val isAgentOnly: Boolean
         get() = canOperateLeads && !canManageCrm
+
+    val isResolverOnly: Boolean
+        get() = canResolveDisputes && !canManageCrm && !canOperateLeads
 }
 
 data class CrmProjectOption(
@@ -125,6 +129,60 @@ data class CrmLeadsFilterState(
     val pageSize: Int = 20
 )
 
+data class CrmLinkedWorkerProfile(
+    val workerId: String,
+    val workerCode: String?,
+    val hasCccd12: Boolean,
+    val nationalId12: String?,
+    val displayName: String?,
+    val dateOfBirth: String?,
+    val gender: String?,
+    val address: String?
+)
+
+data class CrmCycleIntakeStatus(
+    val conversionId: String,
+    val conversionStatus: String, // "WAITING_ENTRY" | "PENDING_RECONCILE" | "CONFIRMED" | "REJECTED"
+    val matchTier: String,
+    val targetProjectId: String?,
+    val targetProjectName: String?,
+    val advisorAppUserId: String?,
+    val advisorDisplayName: String?,
+    val advisorRecruiterId: String? = null,
+    val handoffNote: String?,
+    val candidateEntryId: String?,
+    val actualEmployeeCode: String?,
+    val actualProjectId: String?,
+    val actualProjectName: String?,
+    val actualProviderType: String?,
+    val actualRecruiterId: String?,
+    val actualRecruiterName: String?,
+    val intakeConfirmationStatus: String?,
+    val firstWorkDate: String?,
+    val projectMismatch: Boolean,
+    val sourceMismatch: Boolean,
+    val hasMismatch: Boolean,
+    val matchConfidenceNote: String?,
+    val openDisputeId: String?,
+    val openDisputeQldaStatus: String? = null,
+    val openDisputeQldaNote: String? = null,
+    val openDisputeQldaResponderName: String? = null,
+    val canAcknowledgeOrDispute: Boolean
+)
+
+data class CrmAnalyticsFunnelSummary(
+    val totalCycles: Int = 0,
+    val contactedCount: Int = 0,
+    val interviewScheduledCount: Int = 0,
+    val pendingIntakeCount: Int = 0,
+    val convertedCount: Int = 0,
+    val closedNoConvertCount: Int = 0
+)
+
+data class CrmAnalyticsSummary(
+    val funnel: CrmAnalyticsFunnelSummary = CrmAnalyticsFunnelSummary()
+)
+
 data class CrmCareCycleItem(
     val careCycleId: String,
     val contactId: String,
@@ -135,7 +193,7 @@ data class CrmCareCycleItem(
     val workerId: String?,
     val workerCode: String?,
     val queueState: String, // "QUEUED" | "ASSIGNED" | "CLOSED"
-    val stage: String, // "NEW" | "CONTACTING" | "INTERVIEW_SCHEDULED" | "CONVERTED" | "CLOSED_NO_CONVERT"
+    val stage: String, // "NEW" | "CONTACTING" | "INTERVIEW_SCHEDULED" | "PENDING_INTAKE" | "CONVERTED" | "CLOSED_NO_CONVERT"
     val assignedAppUserId: String?,
     val assignedDisplayName: String?,
     val assignedAt: String?,
@@ -170,7 +228,8 @@ data class CrmCareCycleItem(
     val stopCareNote: String?,
     val tags: List<CrmTagRef>,
     val version: Int,
-    val createdAt: String
+    val createdAt: String,
+    val intakeStatus: CrmCycleIntakeStatus? = null
 )
 
 data class CrmLeadsPage(
@@ -310,7 +369,9 @@ data class CrmCareCycleDetail(
     val leadSources: List<CrmLeadSourceItem>,
     val attempts: List<CrmAttemptHistoryItem>,
     val appointments: List<CrmAppointmentItem>,
-    val conversions: List<CrmConversionItem>
+    val conversions: List<CrmConversionItem>,
+    val linkedWorkerProfile: CrmLinkedWorkerProfile? = null,
+    val intakeStatus: CrmCycleIntakeStatus? = cycle.intakeStatus
 )
 
 data class CrmRecordAttemptInput(
@@ -347,14 +408,15 @@ data class CrmUpsertAppointmentInput(
 )
 
 data class CrmConvertByCccdInput(
-    val cccd: String,
-    val displayName: String,
+    val cccd: String? = null,
+    val displayName: String? = null,
     val dateOfBirthIso: String? = null,
     val gender: String? = null,
     val phone: String? = null,
     val address: String? = null,
     val targetProjectId: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    val useLinkedWorkerCccd: Boolean = false
 )
 
 data class CrmConvertByCccdResult(
@@ -362,7 +424,107 @@ data class CrmConvertByCccdResult(
     val status: String,
     val workerId: String,
     val workerCode: String?,
-    val createdNewWorker: Boolean
+    val createdNewWorker: Boolean,
+    val cycleStage: String? = null,
+    val targetProjectId: String? = null,
+    val handoffNote: String? = null
+)
+
+data class CrmAcknowledgeMismatchResult(
+    val careCycleId: String,
+    val conversionId: String,
+    val conversionStatus: String, // "CONFIRMED" | "REJECTED"
+    val entryId: String?,
+    val cycleQueueState: String,
+    val cycleStage: String,
+    val replayed: Boolean = false
+)
+
+data class CrmRecheckDisputeResult(
+    val settled: Boolean,
+    val outcome: String, // "CONFIRMED_FOR_ADVISOR" | "CLOSED_NO_CONVERT" | "STILL_PENDING"
+    val autoFixed: Boolean,
+    val careCycleId: String,
+    val queueState: String,
+    val stage: String,
+    val intakeStatus: CrmCycleIntakeStatus?,
+    val replayed: Boolean = false
+)
+
+data class CrmPendingHandoffItem(
+    val conversionId: String,
+    val careCycleId: String,
+    val workerId: String,
+    val workerCode: String?,
+    val fullName: String,
+    val nationalId: String?,
+    val nationalIdMasked: String?,
+    val phone: String?,
+    val targetProjectId: String,
+    val targetProjectName: String?,
+    val advisorAppUserId: String,
+    val advisorDisplayName: String,
+    val advisorRecruiterId: String? = null,
+    val handoffNote: String?,
+    val createdAt: String,
+    val protectionExpiresAt: String? = null
+)
+
+data class CrmQldaPendingDisputeItem(
+    val disputeId: String,
+    val entryId: String,
+    val careCycleId: String?,
+    val workerId: String?,
+    val workerCode: String?,
+    val employeeCode: String,
+    val workerName: String,
+    val fullName: String,
+    val nationalIdMasked: String? = null,
+    val phone: String? = null,
+    val projectId: String,
+    val projectName: String?,
+    val targetProjectId: String?,
+    val targetProjectName: String?,
+    val firstWorkDate: String,
+    val liveEntryRecruiterName: String?,
+    val entryCreatedByDisplayName: String? = null,
+    val claimantAppUserId: String,
+    val claimantDisplayName: String,
+    val reason: String,
+    val qldaResponseStatus: String, // "PENDING" | "HANDLED" | "DECLINED"
+    val version: Int,
+    val createdAt: String
+)
+
+data class CrmPendingHandoffsResponse(
+    val totalCount: Int = 0,
+    val items: List<CrmPendingHandoffItem> = emptyList(),
+    val qldaDisputesCount: Int = 0,
+    val qldaDisputes: List<CrmQldaPendingDisputeItem> = emptyList(),
+    val actionableTotalCount: Int = totalCount + qldaDisputesCount
+)
+
+data class CrmRejectHandoffResult(
+    val conversionId: String,
+    val careCycleId: String,
+    val status: String,
+    val reason: String,
+    val cycleStage: String,
+    val replayed: Boolean = false
+)
+
+data class CrmQldaDisputeRespondResult(
+    val disputeId: String,
+    val entryId: String,
+    val careCycleId: String?,
+    val conversionId: String?,
+    val status: String, // "OPEN" | "APPROVED_FOR_CLAIMANT"
+    val qldaResponseStatus: String, // "HANDLED" | "DECLINED"
+    val qldaResponseNote: String?,
+    val entryRecruiterUpdated: Boolean = false,
+    val entryProjectUpdated: Boolean = false,
+    val version: Int = 1,
+    val replayed: Boolean = false
 )
 
 data class CrmDisputeLookupItem(
@@ -394,7 +556,13 @@ data class CrmDisputeItem(
     val reason: String,
     val resolutionNote: String?,
     val createdAt: String,
-    val version: Int
+    val version: Int,
+    val qldaResponseStatus: String? = null,
+    val qldaResponseNote: String? = null,
+    val qldaRespondedByAppUserId: String? = null,
+    val qldaRespondedByName: String? = null,
+    val qldaRespondedAt: String? = null,
+    val liveEntryRecruiterName: String? = null
 )
 
 data class CrmDisputesPage(
@@ -428,16 +596,37 @@ object CrmContract {
         "NEW" to "Mới tiếp nhận",
         "CONTACTING" to "Đang chăm sóc",
         "INTERVIEW_SCHEDULED" to "Hẹn phỏng vấn",
+        "PENDING_INTAKE" to "Chờ dự án tiếp nhận",
         "CONVERTED" to "Đã chuyển đổi",
         "CLOSED_NO_CONVERT" to "Đóng không chuyển đổi"
     )
 
+    // PR #99 CRM_KANBAN_STAGES: 4 active Kanban columns (`PENDING_INTAKE` replaced `CONVERTED` in col 4)
     val ACTIVE_FOUR_STAGES: List<String> = listOf(
         "NEW",
         "CONTACTING",
         "INTERVIEW_SCHEDULED",
+        "PENDING_INTAKE"
+    )
+
+    val FILTER_STAGE_ORDER: List<String> = listOf(
+        "NEW",
+        "CONTACTING",
+        "INTERVIEW_SCHEDULED",
+        "PENDING_INTAKE",
         "CONVERTED"
     )
+
+    val NON_MUTABLE_STAGES: Set<String> = setOf(
+        "PENDING_INTAKE",
+        "CONVERTED",
+        "CLOSED_NO_CONVERT"
+    )
+
+    fun canQuickMoveStage(stage: String?): Boolean {
+        val norm = stage?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        return norm.isNotEmpty() && norm !in NON_MUTABLE_STAGES
+    }
 
     val SOURCE_CHANNEL_LABELS: Map<String, String> = linkedMapOf(
         "WEB_PORTAL" to "Web hrpartner.vn",
@@ -517,11 +706,19 @@ object CrmContract {
         "TIER3_MANAGER_RECONCILED" to "Quản lý duyệt đối soát"
     )
 
+    val MATCH_TIER_LABELS: Map<String, String> = CONVERSION_MATCH_TIER_LABELS
+
     val CONVERSION_STATUS_LABELS: Map<String, String> = mapOf(
         "WAITING_ENTRY" to "Chờ QLDA nhập hồ sơ",
         "PENDING_RECONCILE" to "Chờ Quản lý đối soát",
         "CONFIRMED" to "Đã ghi công chính thức",
         "REJECTED" to "Đã từ chối đối soát"
+    )
+
+    val INTAKE_CONFIRMATION_LABELS: Map<String, String> = mapOf(
+        "CONFIRMED" to "Đã xác nhận tiếp nhận",
+        "PENDING" to "Chờ xác nhận đầu vào",
+        "REJECTED" to "Từ chối tiếp nhận"
     )
 
     val DISPUTE_STATUS_LABELS: Map<String, String> = mapOf(
@@ -531,11 +728,44 @@ object CrmContract {
         "CANCELLED" to "Đã hủy"
     )
 
+    val QLDA_DISPUTE_STATUS_LABELS: Map<String, String> = mapOf(
+        "PENDING" to "Chờ QLDA phản hồi",
+        "HANDLED" to "QLDA đã xử lý",
+        "DECLINED" to "QLDA từ chối"
+    )
+
     val NOTIFICATION_KIND_LABELS: Map<String, String> = mapOf(
         "PROJECT_APPOINTMENT" to "Lịch hẹn dự án",
+        "PROJECT_HANDOFF" to "Bàn giao nhận việc",
+        "PROJECT_HANDOFF_REJECTED" to "Từ chối tiếp nhận",
+        "INTAKE_MISMATCH_ALERT" to "Lệch tiếp nhận dự án",
         "ATTRIBUTION_DISPUTE_OPENED" to "Khiếu nại ghi công",
-        "ATTRIBUTION_DISPUTE_RESOLVED" to "Kết quả khiếu nại"
+        "ATTRIBUTION_DISPUTE_RESOLVED" to "Khiếu nại ghi công"
     )
+
+    fun sourceChannelLabelVi(code: String?): String =
+        SOURCE_CHANNEL_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Khác"
+
+    fun appointmentStatusLabelVi(code: String?): String =
+        APPOINTMENT_STATUSES.firstOrNull { it.first.equals(code?.trim(), ignoreCase = true) }?.second ?: "Chờ cập nhật"
+
+    fun conversionStatusLabelVi(code: String?): String =
+        CONVERSION_STATUS_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Chờ cập nhật"
+
+    fun matchTierLabelVi(code: String?): String =
+        MATCH_TIER_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Khác"
+
+    fun disputeStatusLabelVi(code: String?): String =
+        DISPUTE_STATUS_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Chờ cập nhật"
+
+    fun intakeConfirmationLabelVi(code: String?): String =
+        INTAKE_CONFIRMATION_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Chờ cập nhật"
+
+    fun qldaDisputeStatusLabelVi(code: String?): String =
+        QLDA_DISPUTE_STATUS_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Chờ QLDA phản hồi"
+
+    fun notificationKindLabelVi(code: String?): String =
+        NOTIFICATION_KIND_LABELS[code?.trim()?.uppercase(Locale.ROOT)] ?: "Thông báo CRM"
 
     val TAG_COLOR_HEX: Map<String, Long> = mapOf(
         "sky" to 0xFF0284C7,
@@ -703,17 +933,166 @@ object CrmContract {
         if (!rootJson.optBoolean("ok", false)) return CrmAccess()
         val data = rootJson.optJSONObject("data") ?: return CrmAccess()
         if (!data.has("can_access")) return CrmAccess()
+        val roles = data.optStringList("roles")
+        val canManageCrm = data.optBoolean("can_manage_crm", false)
+        val canResolveDisputes = if (data.has("can_resolve_disputes") && !data.isNull("can_resolve_disputes")) {
+            data.optBoolean("can_resolve_disputes", false)
+        } else {
+            canManageCrm || roles.contains("CRM_DISPUTE_RESOLVER")
+        }
         return CrmAccess(
-            canAccess = data.optBoolean("can_access", false),
+            canAccess = data.optBoolean("can_access", false) || canResolveDisputes,
             isFullAdmin = data.optBoolean("is_full_admin", false),
-            roles = data.optStringList("roles"),
+            roles = roles,
             canOperateLeads = data.optBoolean("can_operate_leads", false),
             canSelfClaimQueue = data.optBoolean("can_self_claim_queue", false),
-            canManageCrm = data.optBoolean("can_manage_crm", false),
+            canManageCrm = canManageCrm,
             canAdminCrm = data.optBoolean("can_admin_crm", false),
+            canResolveDisputes = canResolveDisputes,
             canViewBodAnalytics = data.optBoolean("can_view_bod_analytics", false),
             actorPersonId = data.optNullString("actor_person_id")
         )
+    }
+
+    fun parseAnalyticsSummary(rootJson: JSONObject): CrmAnalyticsSummary {
+        val data = rootJson.optJSONObject("data") ?: return CrmAnalyticsSummary()
+        val funnelObj = data.optJSONObject("funnel") ?: JSONObject()
+        return CrmAnalyticsSummary(
+            funnel = CrmAnalyticsFunnelSummary(
+                totalCycles = funnelObj.optInt("total_cycles", 0).coerceAtLeast(0),
+                contactedCount = funnelObj.optInt("contacting_count", funnelObj.optInt("contacted_count", 0)).coerceAtLeast(0),
+                interviewScheduledCount = funnelObj.optInt("interview_scheduled_count", 0).coerceAtLeast(0),
+                pendingIntakeCount = funnelObj.optInt("pending_intake_count", 0).coerceAtLeast(0),
+                convertedCount = funnelObj.optInt("converted_count", 0).coerceAtLeast(0),
+                closedNoConvertCount = funnelObj.optInt("closed_no_convert_count", 0).coerceAtLeast(0)
+            )
+        )
+    }
+
+    internal fun parseLinkedWorkerProfile(obj: JSONObject?): CrmLinkedWorkerProfile? {
+        if (obj == null) return null
+        val workerId = obj.optString("worker_id", "").trim()
+        if (workerId.isEmpty()) return null
+        return CrmLinkedWorkerProfile(
+            workerId = workerId,
+            workerCode = obj.optNullString("worker_code"),
+            hasCccd12 = obj.optBoolean("has_cccd_12", false),
+            nationalId12 = obj.optNullString("national_id_12"),
+            displayName = obj.optNullString("display_name"),
+            dateOfBirth = obj.optNullString("date_of_birth"),
+            gender = obj.optNullString("gender"),
+            address = obj.optNullString("address")
+        )
+    }
+
+    internal fun parseCycleIntakeStatus(obj: JSONObject?): CrmCycleIntakeStatus? {
+        if (obj == null) return null
+        val conversionId = obj.optString("conversion_id", "").trim()
+        if (conversionId.isEmpty()) return null
+        return CrmCycleIntakeStatus(
+            conversionId = conversionId,
+            conversionStatus = obj.optString("conversion_status", "WAITING_ENTRY").trim(),
+            matchTier = obj.optString("match_tier", "TIER1_WORKER_ID").trim(),
+            targetProjectId = obj.optNullString("target_project_id"),
+            targetProjectName = obj.optNullString("target_project_name"),
+            advisorAppUserId = obj.optNullString("advisor_app_user_id"),
+            advisorDisplayName = obj.optNullString("advisor_display_name"),
+            advisorRecruiterId = obj.optNullString("advisor_recruiter_id"),
+            handoffNote = obj.optNullString("handoff_note"),
+            candidateEntryId = obj.optNullString("candidate_entry_id"),
+            actualEmployeeCode = obj.optNullString("actual_employee_code"),
+            actualProjectId = obj.optNullString("actual_project_id"),
+            actualProjectName = obj.optNullString("actual_project_name"),
+            actualProviderType = obj.optNullString("actual_provider_type"),
+            actualRecruiterId = obj.optNullString("actual_recruiter_id"),
+            actualRecruiterName = obj.optNullString("actual_recruiter_name"),
+            intakeConfirmationStatus = obj.optNullString("intake_confirmation_status"),
+            firstWorkDate = obj.optNullString("first_work_date"),
+            projectMismatch = obj.optBoolean("project_mismatch", false),
+            sourceMismatch = obj.optBoolean("source_mismatch", false),
+            hasMismatch = obj.optBoolean("has_mismatch", false),
+            matchConfidenceNote = obj.optNullString("match_confidence_note"),
+            openDisputeId = obj.optNullString("open_dispute_id"),
+            openDisputeQldaStatus = obj.optNullString("open_dispute_qlda_status"),
+            openDisputeQldaNote = obj.optNullString("open_dispute_qlda_note"),
+            openDisputeQldaResponderName = obj.optNullString("open_dispute_qlda_responder_name"),
+            canAcknowledgeOrDispute = obj.optBoolean("can_acknowledge_or_dispute", false)
+        )
+    }
+
+    fun parsePendingHandoffsResponse(rootJson: JSONObject): CrmPendingHandoffsResponse {
+        val data = rootJson.optJSONObject("data") ?: return CrmPendingHandoffsResponse()
+        val items = data.optJSONArray("items").mapObjects { h ->
+            CrmPendingHandoffItem(
+                conversionId = h.optString("conversion_id", "").trim(),
+                careCycleId = h.optString("care_cycle_id", "").trim(),
+                workerId = h.optString("worker_id", "").trim(),
+                workerCode = h.optNullString("worker_code"),
+                fullName = h.optString("full_name", "").trim(),
+                nationalId = h.optNullString("national_id"),
+                nationalIdMasked = h.optNullString("national_id_masked"),
+                phone = h.optNullString("phone"),
+                targetProjectId = h.optString("target_project_id", "").trim(),
+                targetProjectName = h.optNullString("target_project_name"),
+                advisorAppUserId = h.optString("advisor_app_user_id", "").trim(),
+                advisorDisplayName = h.optString("advisor_display_name", "").trim(),
+                advisorRecruiterId = h.optNullString("advisor_recruiter_id"),
+                handoffNote = h.optNullString("handoff_note"),
+                createdAt = h.optString("created_at", "").trim(),
+                protectionExpiresAt = h.optNullString("protection_expires_at")
+            )
+        }.filter { it.conversionId.isNotEmpty() }
+
+        val qldaDisputes = data.optJSONArray("qlda_disputes").mapObjects { d ->
+            CrmQldaPendingDisputeItem(
+                disputeId = d.optString("dispute_id", "").trim(),
+                entryId = d.optString("entry_id", "").trim(),
+                careCycleId = d.optNullString("care_cycle_id"),
+                workerId = d.optNullString("worker_id"),
+                workerCode = d.optNullString("worker_code"),
+                employeeCode = d.optString("employee_code", "").trim(),
+                workerName = d.optString("worker_name", "").trim(),
+                fullName = d.optString("full_name", "").trim().ifEmpty { d.optString("worker_name", "").trim() },
+                nationalIdMasked = d.optNullString("national_id_masked"),
+                phone = d.optNullString("phone"),
+                projectId = d.optString("project_id", "").trim(),
+                projectName = d.optNullString("project_name"),
+                targetProjectId = d.optNullString("target_project_id"),
+                targetProjectName = d.optNullString("target_project_name"),
+                firstWorkDate = d.optString("first_work_date", "").trim(),
+                liveEntryRecruiterName = d.optNullString("live_entry_recruiter_name"),
+                entryCreatedByDisplayName = d.optNullString("entry_created_by_display_name"),
+                claimantAppUserId = d.optString("claimant_app_user_id", "").trim(),
+                claimantDisplayName = d.optString("claimant_display_name", "").trim(),
+                reason = d.optString("reason", "").trim(),
+                qldaResponseStatus = d.optString("qlda_response_status", "PENDING").trim(),
+                version = d.optInt("version", 1).coerceAtLeast(1),
+                createdAt = d.optString("created_at", "").trim()
+            )
+        }.filter { it.disputeId.isNotEmpty() }
+
+        val totalCount = data.optInt("total_count", items.size).coerceAtLeast(0)
+        val disputesCount = data.optInt("qlda_disputes_count", qldaDisputes.size).coerceAtLeast(0)
+        val actionableTotal = data.optInt("actionable_total_count", totalCount + disputesCount).coerceAtLeast(0)
+        return CrmPendingHandoffsResponse(
+            totalCount = totalCount,
+            items = items,
+            qldaDisputesCount = disputesCount,
+            qldaDisputes = qldaDisputes,
+            actionableTotalCount = actionableTotal
+        )
+    }
+
+    /**
+     * `GET /api/crm/handoffs` strictly allows ONLY optional `project_id` query param!
+     * NEVER append `status`, `page`, `page_size`, or any other parameter (server rejects with `400 INVALID_QUERY`).
+     */
+    fun buildPendingHandoffsQueryPath(projectId: String? = null): String {
+        val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() } ?: return "/api/crm/handoffs"
+        val built = "https://placeholder.local/api/crm/handoffs".toHttpUrl().newBuilder()
+            .addQueryParameter("project_id", cleanProjectId)
+            .build()
+        return "/api/crm/handoffs?${built.encodedQuery}"
     }
 
     fun parseCrmCatalogs(rootJson: JSONObject): CrmCatalogs {
@@ -868,8 +1247,15 @@ object CrmContract {
             workerCode = contactObj.optNullString("worker_code"),
             version = contactObj.optInt("version", 1).coerceAtLeast(1)
         )
+        val topIntakeStatus = parseCycleIntakeStatus(data.optJSONObject("intake_status")) ?: parsedCycle.intakeStatus
+        val linkedWorkerProfile = parseLinkedWorkerProfile(data.optJSONObject("linked_worker_profile"))
+        val hydratedCycle = if (parsedCycle.intakeStatus == null && topIntakeStatus != null) {
+            parsedCycle.copy(intakeStatus = topIntakeStatus)
+        } else {
+            parsedCycle
+        }
         return CrmCareCycleDetail(
-            cycle = parsedCycle,
+            cycle = hydratedCycle,
             protectionExpiresAt = data.optNullString("protection_expires_at"),
             contact = contact,
             phones = phones,
@@ -923,7 +1309,9 @@ object CrmContract {
                     confirmedAt = cv.optNullString("confirmed_at"),
                     version = cv.optInt("version", 1).coerceAtLeast(1)
                 )
-            }
+            },
+            linkedWorkerProfile = linkedWorkerProfile,
+            intakeStatus = topIntakeStatus
         )
     }
 
@@ -998,7 +1386,14 @@ object CrmContract {
                 reason = d.optString("reason", ""),
                 resolutionNote = d.optNullString("resolution_note"),
                 createdAt = d.optString("created_at", ""),
-                version = d.optInt("version", 1).coerceAtLeast(1)
+                version = d.optInt("version", 1).coerceAtLeast(1),
+                qldaResponseStatus = d.optNullString("qlda_response_status"),
+                qldaResponseNote = d.optNullString("qlda_response_note"),
+                qldaRespondedByAppUserId = d.optNullString("qlda_responded_by_app_user_id"),
+                qldaRespondedByName = d.optNullString("qlda_responded_by_display_name")
+                    ?: d.optNullString("qlda_responded_by_name"),
+                qldaRespondedAt = d.optNullString("qlda_responded_at"),
+                liveEntryRecruiterName = d.optNullString("live_entry_recruiter_name")
             )
         }.filter { it.disputeId.isNotEmpty() }
         return CrmDisputesPage(
@@ -1105,7 +1500,8 @@ object CrmContract {
             stopCareNote = obj.optNullString("stop_care_note"),
             tags = obj.optJSONArray("tags").mapObjects(::parseTagRef),
             version = obj.optInt("version", 1).coerceAtLeast(1),
-            createdAt = obj.optString("created_at", "")
+            createdAt = obj.optString("created_at", ""),
+            intakeStatus = parseCycleIntakeStatus(obj.optJSONObject("intake_status"))
         )
     }
 
@@ -1349,14 +1745,49 @@ class CrmService(
         input: CrmConvertByCccdInput,
         idempotencyKey: String
     ): CrmConvertByCccdResult {
-        val body = JSONObject()
-            .put("cccd", input.cccd.trim())
-            .put("display_name", input.displayName.trim())
+        val cleanProjectId = input.targetProjectId?.trim().orEmpty()
+        if (cleanProjectId.isEmpty()) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "TARGET_PROJECT_REQUIRED",
+                message = "Vui lòng chọn dự án bàn giao vào làm trước khi gửi."
+            )
+        }
+        val body = JSONObject().put("target_project_id", cleanProjectId)
+        val cleanCccd = input.cccd?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanDisplayName = input.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (input.useLinkedWorkerCccd && cleanCccd == null) {
+            body.put("use_linked_worker_cccd", true)
+            if (cleanDisplayName != null) {
+                body.put("display_name", cleanDisplayName)
+            }
+        } else {
+            val validCccd = CrmContract.normalizeCccd12OrNull(cleanCccd)
+                ?: throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "WORKER_CCCD_12_INVALID",
+                    message = "Số CCCD phải gồm đúng 12 chữ số."
+                )
+            if (cleanDisplayName.isNullOrBlank()) {
+                throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "WORKER_DISPLAY_NAME_INVALID",
+                    message = "Họ và tên người lao động là bắt buộc."
+                )
+            }
+            body.put("cccd", validCccd)
+            body.put("display_name", cleanDisplayName)
+            if (!input.useLinkedWorkerCccd) {
+                body.put("use_linked_worker_cccd", false)
+            }
+        }
         input.dateOfBirthIso?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("date_of_birth", it) }
         input.gender?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("gender", it.take(32)) }
         input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("phone", it) }
         input.address?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("address", it.take(500)) }
-        input.targetProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("target_project_id", it) }
         input.note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(1000)) }
 
         val json = httpClient.postJson(
@@ -1366,12 +1797,199 @@ class CrmService(
         )
         val data = json.optJSONObject("data") ?: JSONObject()
         val conv = data.optJSONObject("conversion") ?: JSONObject()
+        val resolvedStatus = conv.optString("conversion_status", "")
+            .ifBlank { conv.optString("status", "WAITING_ENTRY") }
         return CrmConvertByCccdResult(
             conversionId = conv.optString("conversion_id", ""),
-            status = conv.optString("status", "WAITING_ENTRY"),
+            status = resolvedStatus,
             workerId = data.optString("worker_id", ""),
             workerCode = data.optNullString("worker_code"),
-            createdNewWorker = data.optBoolean("created_new_worker", false)
+            createdNewWorker = data.optBoolean("created_new_worker", false),
+            cycleStage = conv.optNullString("cycle_stage"),
+            targetProjectId = conv.optNullString("target_project_id"),
+            handoffNote = conv.optNullString("handoff_note")
+        )
+    }
+
+    suspend fun acknowledgeMismatch(
+        careCycleId: String,
+        note: String? = null,
+        idempotencyKey: String
+    ): CrmAcknowledgeMismatchResult {
+        val body = JSONObject()
+        note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(500)) }
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/${careCycleId.trim()}/acknowledge-mismatch",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmAcknowledgeMismatchResult(
+            careCycleId = data.optString("care_cycle_id", careCycleId),
+            conversionId = data.optString("conversion_id", ""),
+            conversionStatus = data.optString("conversion_status", "CONFIRMED"),
+            entryId = data.optNullString("entry_id"),
+            cycleQueueState = data.optString("cycle_queue_state", "CLOSED"),
+            cycleStage = data.optString("cycle_stage", "CONVERTED"),
+            replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    suspend fun recheckCycleDispute(
+        careCycleId: String,
+        idempotencyKey: String
+    ): CrmRecheckDisputeResult {
+        val json = httpClient.postJson(
+            path = "/api/crm/leads/${careCycleId.trim()}/recheck-dispute",
+            bodyJson = JSONObject(),
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmRecheckDisputeResult(
+            settled = data.optBoolean("settled", false),
+            outcome = data.optString("outcome", "STILL_PENDING"),
+            autoFixed = data.optBoolean("auto_fixed", false),
+            careCycleId = data.optString("care_cycle_id", careCycleId),
+            queueState = data.optString("queue_state", "ASSIGNED"),
+            stage = data.optString("stage", "PENDING_INTAKE"),
+            intakeStatus = CrmContract.parseCycleIntakeStatus(data.optJSONObject("intake_status")),
+            replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    /**
+     * `GET /api/crm/handoffs` strictly accepts ONLY optional `project_id` query param!
+     */
+    suspend fun fetchPendingHandoffs(
+        projectId: String? = null,
+        clearSessionOn401: Boolean = false
+    ): CrmPendingHandoffsResponse {
+        val path = CrmContract.buildPendingHandoffsQueryPath(projectId)
+        val json = httpClient.getJson(pathWithQuery = path, clearSessionOn401 = clearSessionOn401)
+        return CrmContract.parsePendingHandoffsResponse(json)
+    }
+
+    suspend fun rejectPendingHandoff(
+        conversionId: String,
+        reason: String,
+        idempotencyKey: String
+    ): CrmRejectHandoffResult {
+        val cleanReason = reason.trim().replace(Regex("[\\r\\n\\u0000-\\u001F]+"), " ").trim()
+        if (cleanReason.length !in 3..500) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Lý do từ chối tiếp nhận phải có từ 3 đến 500 ký tự."
+            )
+        }
+        val body = JSONObject().put("reason", cleanReason)
+        val json = httpClient.postJson(
+            path = "/api/crm/handoffs/${conversionId.trim()}/reject",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmRejectHandoffResult(
+            conversionId = data.optString("conversion_id", conversionId),
+            careCycleId = data.optString("care_cycle_id", ""),
+            status = data.optString("status", "REJECTED"),
+            reason = data.optString("reason", cleanReason),
+            cycleStage = data.optString("cycle_stage", "CONTACTING"),
+            replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    suspend fun respondQldaDispute(
+        disputeId: String,
+        decision: String,
+        note: String? = null,
+        idempotencyKey: String
+    ): CrmQldaDisputeRespondResult {
+        val normalizedDecision = decision.trim().uppercase(Locale.ROOT)
+        if (normalizedDecision !in setOf("HANDLED", "DECLINED")) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Quyết định phản hồi QLDA không hợp lệ."
+            )
+        }
+        val trimmedNote = note?.trim()?.ifEmpty { null }
+        if (normalizedDecision == "DECLINED" && (trimmedNote == null || trimmedNote.length !in 3..1000)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Khi từ chối khiếu nại, vui lòng nhập lý do từ 3 đến 1000 ký tự."
+            )
+        }
+        if (trimmedNote != null && trimmedNote.length > 1000) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Ghi chú phản hồi tối đa 1000 ký tự."
+            )
+        }
+        val body = JSONObject().put("decision", normalizedDecision)
+        if (trimmedNote != null) {
+            body.put("note", trimmedNote)
+        }
+        val json = httpClient.postJson(
+            path = "/api/crm/disputes/${disputeId.trim()}/qlda-respond",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
+        )
+        val data = json.optJSONObject("data") ?: JSONObject()
+        return CrmQldaDisputeRespondResult(
+            disputeId = data.optString("dispute_id", disputeId),
+            entryId = data.optString("entry_id", ""),
+            careCycleId = data.optNullString("care_cycle_id"),
+            conversionId = data.optNullString("conversion_id"),
+            status = data.optString("status", if (normalizedDecision == "HANDLED") "APPROVED_FOR_CLAIMANT" else "OPEN"),
+            qldaResponseStatus = data.optString("qlda_response_status", normalizedDecision),
+            qldaResponseNote = data.optNullString("qlda_response_note"),
+            entryRecruiterUpdated = data.optBoolean("entry_recruiter_updated", false),
+            entryProjectUpdated = data.optBoolean("entry_project_updated", false),
+            version = data.optInt("version", 1).coerceAtLeast(1),
+            replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    suspend fun resolveDispute(
+        disputeId: String,
+        decision: String, // "APPROVE_CLAIMANT" | "REJECT"
+        resolutionNote: String,
+        expectedVersion: Int,
+        idempotencyKey: String
+    ): JSONObject {
+        val normalizedDecision = decision.trim().uppercase(Locale.ROOT)
+        if (normalizedDecision !in setOf("APPROVE_CLAIMANT", "REJECT")) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Quyết định giải quyết khiếu nại không hợp lệ (chỉ chấp nhận APPROVE_CLAIMANT hoặc REJECT)."
+            )
+        }
+        val cleanNote = resolutionNote.trim()
+        if (cleanNote.length !in 3..1500) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Ghi chú xử lý khiếu nại phải có từ 3 đến 1500 ký tự."
+            )
+        }
+        val body = JSONObject()
+            .put("decision", normalizedDecision)
+            .put("resolution_note", cleanNote)
+            .put("expected_version", expectedVersion.coerceAtLeast(1))
+        return httpClient.postJson(
+            path = "/api/crm/disputes/${disputeId.trim()}/resolve",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey
         )
     }
 

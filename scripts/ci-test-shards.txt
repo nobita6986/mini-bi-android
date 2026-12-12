@@ -18,9 +18,11 @@
 1:com.example.PublicJobsPortalContractTest
 1:com.example.WorkReportsReportingAndAttendanceContractTest
 1:com.example.HomeAndCrmBatch1ContractTest
+1:com.example.Sync5afc75b1ContractTest
 
 # Shard 2: Compose UI Authorization Robolectric & Smoke Suites
 2:com.example.WorkerUiAuthorizationRobolectricTest
 2:com.example.HomeAndCrmBatch1UiRobolectricTest
+2:com.example.Sync5afc75b1UiRobolectricTest
 2:com.example.ExampleRobolectricTest
 2:com.example.ExampleUnitTest

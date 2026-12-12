@@ -88,6 +88,13 @@ object DirectEntryContract {
     /** Synchronized with App BI `DIRECT_ENTRY_GENDER_OPTIONS` (Nam / Nữ / Khác). */
     val DIRECT_ENTRY_GENDER_OPTIONS = listOf("Nam", "Nữ", "Khác")
 
+    /**
+     * PR #101 HF1 masked phone guard: SQL emits `2 + **** + 4` (e.g. `"09****4567"`) with `phone_masked: true`
+     * on lookup/profile responses, while search/entry detail omit `phone_masked`. Treat any `'*'` defensively as masked.
+     */
+    fun isMaskedPhone(phone: String?, phoneMaskedFlag: Boolean = false): Boolean =
+        phoneMaskedFlag || phone?.contains('*') == true
+
     /** Synchronized with App BI `DIRECT_EDIT_DOCUMENT_TYPES` (`worker-operations-model.ts`). */
     val DIRECT_EDIT_DOCUMENT_TYPES = listOf(
         DirectEditDocumentTypeSpec(
@@ -682,8 +689,19 @@ object DirectEntryContract {
                 }
                 null -> Unit
             }
+            val baselinePhoneMasked = baselineDetail != null &&
+                isMaskedPhone(baselineDetail.phone, baselineDetail.phoneMasked)
+            val cleanPhoneInput = phone.trim()
+            if (cleanPhoneInput.contains('*')) {
+                throw invalid("WORKER_PHONE_INVALID", "Số điện thoại không hợp lệ (không được chứa ký tự che *).")
+            }
+            val phoneChanged = if (baselinePhoneMasked) {
+                cleanPhoneInput.isNotEmpty()
+            } else {
+                cleanPhoneInput != baselineDetail?.phone.orEmpty().trim()
+            }
             if (baselineDetail != null &&
-                (displayName.trim() != baselineDetail.displayName || phone.trim() != baselineDetail.phone.orEmpty())
+                (displayName.trim() != baselineDetail.displayName || phoneChanged)
             ) {
                 val cleanName = displayName.trim()
                 if (cleanName.isEmpty() || cleanName.length > 256) {
@@ -692,6 +710,11 @@ object DirectEntryContract {
                 val safeNationalId = baselineDetail.nationalId?.trim()
                     ?.takeIf { isCanonicalNationalId(it) }
                     .orEmpty()
+                val phoneField = if (baselinePhoneMasked && cleanPhoneInput.isEmpty()) {
+                    JSONObject().put("state", "omitted")
+                } else {
+                    optionalTextField(cleanPhoneInput, maxLength = 64)
+                }
                 put(
                     "worker_details",
                     JSONObject().apply {
@@ -699,7 +722,7 @@ object DirectEntryContract {
                         put("date_of_birth", optionalFreeDateField(baselineDetail.dateOfBirth.orEmpty()))
                         put("national_id", optionalNationalIdField(safeNationalId))
                         put("address", optionalTextField(baselineDetail.address.orEmpty(), maxLength = 1024))
-                        put("phone", optionalTextField(phone, maxLength = 64))
+                        put("phone", phoneField)
                     }
                 )
             }
@@ -785,10 +808,30 @@ object DirectEntryContract {
         }
     }
 
+    fun requiresPrivilegedEditReasonForStatusPatch(
+        baselineStatus: String?,
+        baselineEffectiveDate: String?,
+        patch: JSONObject
+    ): Boolean {
+        val normBase = baselineStatus?.trim()?.uppercase(Locale.ROOT) ?: return false
+        if (normBase != "OFF") return false
+        val empObj = patch.optJSONObject("employment_status") ?: return false
+        val nextStatus = empObj.optString("status", "").trim().uppercase(Locale.ROOT)
+        val nextEffDate = empObj.optString("effective_date", "").trim()
+        val isReopen = nextStatus == "ON" || nextStatus == "UNCONFIRMED"
+        val isLeaveDateEdited = nextStatus == "OFF" &&
+            !baselineEffectiveDate.isNullOrBlank() &&
+            nextEffDate.isNotEmpty() &&
+            nextEffDate != baselineEffectiveDate.trim()
+        return isReopen || isLeaveDateEdited
+    }
+
     fun buildPrivilegedEditPayload(
         expectedEntryVersion: Int,
         patch: JSONObject,
-        reason: String?
+        reason: String?,
+        baselineEmploymentStatus: String? = null,
+        baselineEffectiveDate: String? = null
     ): JSONObject {
         if (expectedEntryVersion < 1) {
             throw invalid("PRIVILEGED_EDIT_INVALID", "Phiên bản hồ sơ không hợp lệ.")
@@ -800,6 +843,14 @@ object DirectEntryContract {
             throw invalid("PRIVILEGED_EDIT_INVALID", "Lý do chỉnh sửa trực tiếp tối đa 1000 ký tự.")
         }
         val normalizedReason = reason?.trim()?.ifEmpty { null }
+        if (requiresPrivilegedEditReasonForStatusPatch(baselineEmploymentStatus, baselineEffectiveDate, patch) &&
+            normalizedReason == null
+        ) {
+            throw invalid(
+                "WORKER_EDIT_REASON_REQUIRED",
+                "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc."
+            )
+        }
         return JSONObject()
             .put("expected_entry_version", expectedEntryVersion)
             .put("patch", patch)
@@ -1161,6 +1212,8 @@ object DirectEntryContract {
         val dobNormalized = detail.dateOfBirth?.let { isoDateToUiDate(toDirectEditDateInputValue(it)) }.orEmpty()
         val issuedAtNormalized = detail.nationalIdIssuedAt?.let { isoDateToUiDate(toDirectEditDateInputValue(it)) }.orEmpty()
         val paymentProvided = detail.paymentState == "provided"
+        val masked = isMaskedPhone(detail.phone, detail.phoneMasked)
+        val maskedDisplay = if (masked) detail.phone?.trim()?.ifEmpty { null } else null
         return DirectEditFormInput(
             displayName = detail.displayName,
             gender = detail.gender?.trim()?.uppercase(Locale.ROOT).orEmpty(),
@@ -1169,7 +1222,7 @@ object DirectEntryContract {
             nationalIdIssuedAt = issuedAtNormalized,
             nationalIdIssuedPlace = detail.nationalIdIssuedPlace?.trim().orEmpty(),
             address = detail.address?.trim().orEmpty(),
-            phone = detail.phone?.trim().orEmpty(),
+            phone = if (masked) "" else detail.phone?.trim().orEmpty(),
             employeeCode = detail.employeeCode,
             projectId = detail.projectId,
             firstWorkDate = isoDateToUiDate(detail.firstWorkDate),
@@ -1185,7 +1238,10 @@ object DirectEntryContract {
             reason = "",
             sourceMode = WorkerSourceMode.fromServer(detail.providerType, detail.collaboratorId),
             collaboratorId = detail.collaboratorId?.trim()?.ifEmpty { null },
-            collaboratorDisplayName = detail.collaboratorDisplayName?.trim()?.ifEmpty { null }
+            collaboratorDisplayName = detail.collaboratorDisplayName?.trim()?.ifEmpty { null },
+            phoneMasked = masked,
+            maskedPhoneDisplay = maskedDisplay,
+            assignmentKind = detail.assignmentKind
         )
     }
 
@@ -1302,8 +1358,26 @@ object DirectEntryContract {
         val issuedPlaceResolved = resolveDirectEditOptionalField("national_id_issued_place", issuedPlaceBaseState, issuedPlaceBaseVal, form.nationalIdIssuedPlace, false)
         val addressResolved = resolveDirectEditOptionalField("address", addressBaseState, addressBaseVal, form.address, false)
             ?: JSONObject().put("state", "omitted")
-        val phoneResolved = resolveDirectEditOptionalField("phone", phoneBaseState, phoneBaseVal, form.phone, false)
-            ?: JSONObject().put("state", "omitted")
+        val baselinePhoneMasked = isMaskedPhone(baseline.phone, baseline.phoneMasked) || form.phoneMasked
+        val trimmedPhoneInput = form.phone.trim()
+        if (trimmedPhoneInput.contains('*')) {
+            throw invalid("WORKER_PHONE_INVALID", "Số điện thoại không hợp lệ (không được chứa ký tự che *).")
+        }
+        val phoneResolved: JSONObject
+        val phoneChangedFlag: Boolean
+        if (baselinePhoneMasked && trimmedPhoneInput.isEmpty()) {
+            phoneResolved = JSONObject().put("state", "omitted")
+            phoneChangedFlag = false
+        } else {
+            phoneResolved = resolveDirectEditOptionalField("phone", phoneBaseState, phoneBaseVal, form.phone, false)
+                ?: JSONObject().put("state", "omitted")
+            phoneChangedFlag = if (baselinePhoneMasked) {
+                true
+            } else {
+                // Evaluated after fieldChanged helper below
+                true
+            }
+        }
 
         fun fieldChanged(resolved: JSONObject?, baseState: String?, baseVal: String?, isRequiredEnvelopeKey: Boolean): Boolean {
             val effectiveBaseState = baseState ?: if (isRequiredEnvelopeKey) "omitted" else null
@@ -1317,6 +1391,12 @@ object DirectEntryContract {
             return false
         }
 
+        val resolvedPhoneChanged = if (baselinePhoneMasked) {
+            phoneChangedFlag
+        } else {
+            fieldChanged(phoneResolved, phoneBaseState, phoneBaseVal, true)
+        }
+
         val cleanDisplayName = form.displayName.trim()
         val anyChanged = cleanDisplayName != baseline.displayName.trim() ||
             fieldChanged(genderResolved, genderBaseState, genderBaseVal, false) ||
@@ -1325,7 +1405,7 @@ object DirectEntryContract {
             fieldChanged(issuedAtResolved, issuedAtBaseState, issuedAtBaseVal, false) ||
             fieldChanged(issuedPlaceResolved, issuedPlaceBaseState, issuedPlaceBaseVal, false) ||
             fieldChanged(addressResolved, addressBaseState, addressBaseVal, true) ||
-            fieldChanged(phoneResolved, phoneBaseState, phoneBaseVal, true)
+            resolvedPhoneChanged
 
         if (!anyChanged) return null
 
@@ -1691,7 +1771,18 @@ object DirectEntryContract {
                     errors["employment_leave_reason"] =
                         "Khi chọn trạng thái Đã nghỉ, bắt buộc phải nhập Lý do nghỉ việc."
                 }
+                val isReopenOrOffDateEdit = baseline.employmentStatus.equals("OFF", ignoreCase = true) &&
+                    statusChanged &&
+                    (cleanStatus != "OFF" || isoEff != baseline.employmentEffectiveDate.trim())
+                if (isReopenOrOffDateEdit && form.reason.trim().isEmpty()) {
+                    errors["reason"] =
+                        "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc."
+                }
             }
+        }
+
+        if (form.phone.contains('*')) {
+            errors["phone"] = "Số điện thoại không hợp lệ (không được chứa ký tự che *)."
         }
 
         val cleanDisplayName = form.displayName.trim()
@@ -1864,6 +1955,18 @@ object DirectEntryContract {
                     if (st.isNotEmpty()) nextStates[k] = st
                 }
             }
+            val phonePatchObj = wd.optJSONObject("phone")
+            val phoneState = phonePatchObj?.optString("state", "").orEmpty()
+            val updatedPhone = if (phoneState == "omitted" && next.isPhoneMasked) {
+                next.phone
+            } else {
+                wd.extractOptionalFieldValue("phone")
+            }
+            val updatedPhoneMasked = if (phoneState == "omitted" && next.isPhoneMasked) {
+                next.phoneMasked
+            } else {
+                isMaskedPhone(updatedPhone, false)
+            }
             next = next.copy(
                 displayName = wd.optString("display_name", next.displayName),
                 gender = wd.extractOptionalFieldValue("gender"),
@@ -1872,7 +1975,8 @@ object DirectEntryContract {
                 nationalIdIssuedAt = wd.extractOptionalFieldValue("national_id_issued_at"),
                 nationalIdIssuedPlace = wd.extractOptionalFieldValue("national_id_issued_place"),
                 address = wd.extractOptionalFieldValue("address"),
-                phone = wd.extractOptionalFieldValue("phone"),
+                phone = updatedPhone,
+                phoneMasked = updatedPhoneMasked,
                 workerDetailsStates = nextStates
             )
         }
@@ -2164,7 +2268,18 @@ object DirectEntryContract {
                         intakeConfirmationStatus = item.optNullableString("intake_confirmation_status"),
                         intakeConfirmedAt = item.optNullableString("intake_confirmed_at"),
                         transferSourceEntryId = item.optNullableString("transfer_source_entry_id"),
-                        canSelfWithdraw = item.optBoolean("can_self_withdraw", false)
+                        canSelfWithdraw = item.optBoolean("can_self_withdraw", false),
+                        assignmentKind = item.optNullableString("assignment_kind")?.uppercase(Locale.ROOT) ?: "STANDARD",
+                        loanHomeEntryId = item.optNullableString("loan_home_entry_id"),
+                        loanHomeProjectName = item.optNullableString("loan_home_project_name"),
+                        countsForRecruitmentKpi = if (item.has("counts_for_recruitment_kpi") && !item.isNull("counts_for_recruitment_kpi")) {
+                            item.optBoolean("counts_for_recruitment_kpi", true)
+                        } else {
+                            true
+                        },
+                        activeLoanOutProjectName = item.optNullableString("active_loan_out_project_name"),
+                        pendingLoanTargetEntryId = item.optNullableString("pending_loan_target_entry_id"),
+                        pendingLoanTargetProjectName = item.optNullableString("pending_loan_target_project_name")
                     )
                 )
             }
@@ -2348,6 +2463,11 @@ object DirectEntryContract {
             }
         }
 
+        val rawDetailPhone = workerObj.extractOptionalFieldValue("phone")
+        val detailPhoneMasked = isMaskedPhone(
+            rawDetailPhone,
+            entry.optBoolean("phone_masked", false) || workerObj.optBoolean("phone_masked", false)
+        )
         return WorkerEntryDetail(
             entryId = entryId,
             submissionId = submissionId,
@@ -2367,7 +2487,7 @@ object DirectEntryContract {
             nationalIdIssuedAt = workerObj.extractOptionalFieldValue("national_id_issued_at"),
             nationalIdIssuedPlace = workerObj.extractOptionalFieldValue("national_id_issued_place"),
             address = workerObj.extractOptionalFieldValue("address"),
-            phone = workerObj.extractOptionalFieldValue("phone"),
+            phone = rawDetailPhone,
             generalNote = generalNote,
             paymentState = paymentState,
             paymentVersion = paymentVersion,
@@ -2396,7 +2516,19 @@ object DirectEntryContract {
             intakeConfirmationStatus = entry.optNullableString("intake_confirmation_status"),
             intakeConfirmedAt = entry.optNullableString("intake_confirmed_at"),
             transferSourceEntryId = entry.optNullableString("transfer_source_entry_id"),
-            canSelfWithdraw = entry.optBoolean("can_self_withdraw", false)
+            canSelfWithdraw = entry.optBoolean("can_self_withdraw", false),
+            phoneMasked = detailPhoneMasked,
+            assignmentKind = entry.optNullableString("assignment_kind")?.uppercase(Locale.ROOT) ?: "STANDARD",
+            loanHomeEntryId = entry.optNullableString("loan_home_entry_id"),
+            loanHomeProjectName = entry.optNullableString("loan_home_project_name"),
+            countsForRecruitmentKpi = if (entry.has("counts_for_recruitment_kpi") && !entry.isNull("counts_for_recruitment_kpi")) {
+                entry.optBoolean("counts_for_recruitment_kpi", true)
+            } else {
+                true
+            },
+            activeLoanOutProjectName = entry.optNullableString("active_loan_out_project_name"),
+            pendingLoanTargetEntryId = entry.optNullableString("pending_loan_target_entry_id"),
+            pendingLoanTargetProjectName = entry.optNullableString("pending_loan_target_project_name")
         )
     }
 
@@ -2817,6 +2949,9 @@ object DirectEntryContract {
 
         val phone = draft.phone.trim()
         if (phone.isNotEmpty()) {
+            if (phone.contains('*')) {
+                throw invalid("WORKER_PHONE_INVALID", "Số điện thoại không hợp lệ (không được chứa ký tự che *).")
+            }
             if (phone.length > 64 || hasControlCharacter(phone)) {
                 throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
             }
@@ -2879,9 +3014,22 @@ object DirectEntryContract {
             patch.put("date_of_birth", nextDob ?: JSONObject.NULL)
         }
 
+        val baselinePhoneMasked = draft.isLookupPhoneMasked
         val nextPhone = draft.phone.trim().ifEmpty { null }
         val basePhone = draft.lookupBaselinePhone?.trim()?.ifEmpty { null }
-        if (nextPhone != basePhone) {
+        if (nextPhone != null && nextPhone.contains('*')) {
+            if (!baselinePhoneMasked) {
+                throw invalid("WORKER_PHONE_INVALID", "Số điện thoại không hợp lệ (không được chứa ký tự che *).")
+            }
+        } else if (baselinePhoneMasked) {
+            if (nextPhone != null) {
+                if (nextPhone.length > 64 || hasControlCharacter(nextPhone)) {
+                    throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
+                }
+                patch.put("phone", nextPhone)
+            }
+            // Baseline masked & blank input -> OMIT "phone" key completely so real DB phone is preserved
+        } else if (nextPhone != basePhone) {
             if (nextPhone != null && (nextPhone.length > 64 || hasControlCharacter(nextPhone))) {
                 throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
             }
@@ -2964,9 +3112,25 @@ object DirectEntryContract {
             patch.put("date_of_birth", nextDob ?: JSONObject.NULL)
         }
 
+        val baselinePhoneMasked = isMaskedPhone(baseline.phone, baseline.phoneMasked) || form.phoneMasked
         val nextPhone = form.phone.trim().ifEmpty { null }
         val basePhone = baseline.phone?.trim()?.ifEmpty { null }
-        if (nextPhone != basePhone) {
+        if (nextPhone != null && nextPhone.contains('*')) {
+            if (!baselinePhoneMasked) {
+                throw invalid("WORKER_PHONE_INVALID", "Số điện thoại không hợp lệ (không được chứa ký tự che *).")
+            }
+        } else if (baselinePhoneMasked) {
+            if (nextPhone != null) {
+                if (nextPhone.length > 64 || hasControlCharacter(nextPhone)) {
+                    throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
+                }
+                patch.put("phone", nextPhone)
+            }
+            // Baseline masked & blank input -> OMIT "phone" key completely so real DB phone is preserved
+        } else if (nextPhone != basePhone) {
+            if (nextPhone != null && (nextPhone.length > 64 || hasControlCharacter(nextPhone))) {
+                throw invalid("WORKER_PROFILE_PAYLOAD_INVALID", "Số điện thoại không hợp lệ.")
+            }
             patch.put("phone", nextPhone ?: JSONObject.NULL)
         }
 
@@ -3048,6 +3212,35 @@ object DirectEntryContract {
         if (sourceMode == WorkerSourceMode.CTV) {
             payload.put("collaborator_id", collaboratorId)
         }
+        val assignmentKind = draft.assignmentKind.trim().uppercase(Locale.ROOT).ifEmpty { "STANDARD" }
+        if (assignmentKind !in setOf("STANDARD", "TEMPORARY_LOAN")) {
+            throw invalid("ASSIGNMENT_KIND_INVALID", "Loại phân công không hợp lệ.")
+        }
+        if (assignmentKind == "TEMPORARY_LOAN") {
+            if (sourceMode != WorkerSourceMode.HRP_DIRECT) {
+                throw invalid("LOAN_INTERNAL_HRP_ONLY", "Tăng cường tạm thời chỉ áp dụng cho lao động nội bộ HRP.")
+            }
+            if (flatStatus != "ON") {
+                throw invalid("LOAN_REQUIRES_ACTIVE_STATUS", "Tăng cường tạm thời yêu cầu trạng thái đang làm việc (ON).")
+            }
+            payload.put("assignment_kind", "TEMPORARY_LOAN")
+            val cleanLoanHomeId = draft.loanHomeEntryId?.trim()?.ifEmpty { null }
+                ?: if (draft.lookupLoanHomeCandidates.size == 1) {
+                    draft.lookupLoanHomeCandidates.first().entryId.trim().ifEmpty { null }
+                } else {
+                    null
+                }
+            if (cleanLoanHomeId != null) {
+                if (!UUID_REGEX.matches(cleanLoanHomeId)) {
+                    throw invalid("LOAN_HOME_ENTRY_INVALID", "Hồ sơ dự án chính cho đợt tăng cường không hợp lệ.")
+                }
+                payload.put("loan_home_entry_id", cleanLoanHomeId)
+            } else if (draft.lookupLoanHomeCandidates.size > 1) {
+                throw invalid("LOAN_HOME_ENTRY_AMBIGUOUS", "NLĐ đang làm việc ở nhiều dự án chính — vui lòng chọn đúng dự án chính.")
+            } else {
+                throw invalid("LOAN_HOME_ENTRY_REQUIRED", "NLĐ chưa có đợt làm việc chính đang hoạt động để tăng cường.")
+            }
+        }
         val note = draft.note.trim()
         if (note.isNotEmpty()) {
             if (note.length > 4000) {
@@ -3105,6 +3298,54 @@ object DirectEntryContract {
         return JSONObject().put("notification_id", cleanId)
     }
 
+    /**
+     * Strict request payload for `POST /api/direct-entry/entries/{targetEntryId}/temporary-loan/decision`.
+     * Backend allowlists ONLY `"decision"` (`"APPROVE" | "REJECT"`) and optional `"note"` (<= 1000 chars).
+     * NEVER include `"idempotency_key"` in the JSON body (send in HTTP header ONLY).
+     */
+    fun buildTemporaryLoanDecisionPayload(
+        decision: String,
+        note: String? = null
+    ): JSONObject {
+        val normalizedDecision = decision.trim().uppercase(Locale.ROOT)
+        if (normalizedDecision !in setOf("APPROVE", "REJECT")) {
+            throw invalid("LOAN_DECISION_INVALID", "Quyết định duyệt tăng cường không hợp lệ.")
+        }
+        val trimmedNote = note?.trim()?.ifEmpty { null }
+        if (trimmedNote != null && (trimmedNote.length > 1000 || hasControlCharacter(trimmedNote))) {
+            throw invalid("LOAN_NOTE_INVALID", "Ghi chú duyệt tăng cường không hợp lệ (tối đa 1000 ký tự).")
+        }
+        return JSONObject().apply {
+            put("decision", normalizedDecision)
+            if (trimmedNote != null) {
+                put("note", trimmedNote)
+            }
+        }
+    }
+
+    fun parseTemporaryLoanDecisionResponse(json: JSONObject): TemporaryLoanDecisionResult {
+        val targetEntryId = json.optString("target_entry_id", "").trim()
+        val decision = json.optString("decision", "").trim().uppercase(Locale.ROOT)
+        if (targetEntryId.isEmpty() || decision !in setOf("APPROVE", "REJECT")) {
+            throw contractInvalid("LOAN_DECISION_RESPONSE_INVALID")
+        }
+        return TemporaryLoanDecisionResult(
+            decision = decision,
+            changed = json.optBoolean("changed", true),
+            replayed = json.optBoolean("replayed", false),
+            alreadyConfirmed = json.optBoolean("already_confirmed", false),
+            alreadyRejected = json.optBoolean("already_rejected", false),
+            targetEntryId = targetEntryId,
+            homeEntryId = json.optNullableString("home_entry_id"),
+            homeProjectName = json.optNullableString("home_project_name"),
+            targetProjectName = json.optNullableString("target_project_name"),
+            intakeConfirmationStatus = json.optNullableString("intake_confirmation_status"),
+            countsForRecruitmentKpi = json.optBoolean("counts_for_recruitment_kpi", false),
+            duplicateKpiSuppressed = json.optBoolean("duplicate_kpi_suppressed", false),
+            notificationsResolvedCount = json.optInt("notifications_resolved_count", 0).coerceAtLeast(0)
+        )
+    }
+
     private fun parseWorkerEpisodeSummary(obj: JSONObject): WorkerEpisodeSummary? {
         val entryId = obj.optString("entry_id", "").trim()
         if (!UUID_REGEX.matches(entryId)) return null
@@ -3122,7 +3363,9 @@ object DirectEntryContract {
             recruiterId = obj.optNullableString("recruiter_id"),
             teamId = obj.optNullableString("team_id"),
             version = obj.optInt("version", 1).coerceAtLeast(1),
-            createdAt = obj.optNullableString("created_at")
+            createdAt = obj.optNullableString("created_at"),
+            assignmentKind = obj.optNullableString("assignment_kind")?.uppercase(Locale.ROOT) ?: "STANDARD",
+            loanHomeEntryId = obj.optNullableString("loan_home_entry_id")
         )
     }
 
@@ -3179,6 +3422,25 @@ object DirectEntryContract {
                 )
             }
         }
+        val loanCandidatesArr = obj.optJSONArray("loan_home_candidates") ?: JSONArray()
+        val loanHomeCandidates = buildList {
+            for (i in 0 until loanCandidatesArr.length()) {
+                val c = loanCandidatesArr.optJSONObject(i) ?: continue
+                val cEntryId = c.optString("entry_id", "").trim()
+                val cProjectId = c.optString("project_id", "").trim()
+                if (!UUID_REGEX.matches(cEntryId) || cProjectId.isEmpty()) continue
+                add(
+                    WorkerLoanHomeCandidate(
+                        entryId = cEntryId,
+                        projectId = cProjectId,
+                        projectName = c.optNullableString("project_name"),
+                        firstWorkDate = c.optString("first_work_date", "").trim()
+                    )
+                )
+            }
+        }
+        val rawProfilePhone = obj.optNullableString("phone")
+        val profilePhoneMasked = isMaskedPhone(rawProfilePhone, obj.optBoolean("phone_masked", false))
         return WorkerProfileSummary(
             workerId = workerId,
             workerCode = workerCode,
@@ -3186,7 +3448,8 @@ object DirectEntryContract {
             displayName = obj.optString("display_name", "").trim(),
             dateOfBirth = obj.optNullableString("date_of_birth"),
             gender = obj.optNullableString("gender"),
-            phone = obj.optNullableString("phone"),
+            phone = rawProfilePhone,
+            phoneMasked = profilePhoneMasked,
             address = obj.optNullableString("address"),
             nationalId = obj.optNullableString("national_id") ?: topNationalId,
             nationalIdMasked = obj.optNullableString("national_id_masked") ?: topNationalIdMasked,
@@ -3198,7 +3461,8 @@ object DirectEntryContract {
             episodeCount = obj.optInt("episode_count", episodes.size.coerceAtLeast(activeEpisodes.size)),
             activeEpisodes = activeEpisodes,
             episodes = episodes,
-            revisions = revisions
+            revisions = revisions,
+            loanHomeCandidates = loanHomeCandidates
         )
     }
 
@@ -3335,7 +3599,14 @@ object DirectEntryContract {
             intakeConfirmedAt = json.optNullableString("intake_confirmed_at"),
             transferSourceEntryId = json.optNullableString("transfer_source_entry_id"),
             conflictingEpisode = conflict,
-            reconciliationHoldId = json.optNullableString("reconciliation_hold_id")
+            reconciliationHoldId = json.optNullableString("reconciliation_hold_id"),
+            assignmentKind = json.optNullableString("assignment_kind")?.uppercase(Locale.ROOT) ?: "STANDARD",
+            loanHomeEntryId = json.optNullableString("loan_home_entry_id"),
+            countsForRecruitmentKpi = if (json.has("counts_for_recruitment_kpi") && !json.isNull("counts_for_recruitment_kpi")) {
+                json.optBoolean("counts_for_recruitment_kpi", true)
+            } else {
+                true
+            }
         )
     }
 
@@ -3346,6 +3617,7 @@ object DirectEntryContract {
                 val it = itemsArr.optJSONObject(i) ?: continue
                 val wid = it.optString("worker_id", "").trim()
                 if (!UUID_REGEX.matches(wid)) continue
+                val rawSearchPhone = it.optNullableString("phone")
                 add(
                     WorkerProfileSearchItem(
                         workerId = wid,
@@ -3353,7 +3625,8 @@ object DirectEntryContract {
                         displayName = it.optString("display_name", "").trim(),
                         nationalId = it.optNullableString("national_id"),
                         nationalIdMasked = it.optNullableString("national_id_masked"),
-                        phone = it.optNullableString("phone"),
+                        phone = rawSearchPhone,
+                        phoneMasked = isMaskedPhone(rawSearchPhone, it.optBoolean("phone_masked", false)),
                         address = it.optNullableString("address"),
                         version = it.optInt("version", 1).coerceAtLeast(1),
                         cccdLocked = it.optBoolean("cccd_locked", false),
@@ -3397,6 +3670,9 @@ object DirectEntryContract {
                         sourceProjectName = it.optNullableString("source_project_name"),
                         targetEntryId = it.optNullableString("target_entry_id"),
                         targetProjectId = it.optNullableString("target_project_id"),
+                        targetProjectName = it.optNullableString("target_project_name"),
+                        notificationKind = it.optNullableString("notification_kind")?.uppercase(Locale.ROOT)
+                            ?: "PERMANENT_TRANSFER",
                         actionSummary = it.optString("action_summary", "").trim(),
                         deepLinkPath = it.optNullableString("deep_link_path"),
                         channelState = it.optNullableString("channel_state"),
@@ -4645,7 +4921,9 @@ class DirectEntryService(
         val payload = DirectEntryContract.buildPrivilegedEditPayload(
             expectedEntryVersion = expectedEntryVersion,
             patch = patch,
-            reason = reason
+            reason = reason,
+            baselineEmploymentStatus = baselineFallback?.employmentStatus,
+            baselineEffectiveDate = baselineFallback?.employmentEffectiveDate
         )
         val intentSignature = "privileged_edit:$cleanId:$payload"
         val idempotencyKey = idempotencyStore.resolve(intentSignature)
@@ -5420,5 +5698,47 @@ class DirectEntryService(
             requireOkTrue = true
         )
         json.optInt("updated_count", 0).coerceAtLeast(0)
+    }
+
+    /**
+     * PR #101 Home PM 1-tap decision on a Temporary Loan request.
+     * Path param MUST be `targetEntryId` (the `TEMPORARY_LOAN` entry UUID, NOT `source_entry_id`!).
+     * Strict JSON body `{ decision, note? }`; optional `Idempotency-Key` sent in HTTP header ONLY.
+     */
+    suspend fun submitTemporaryLoanDecision(
+        targetEntryId: String,
+        decision: String,
+        note: String? = null,
+        idempotencyKey: String? = null
+    ): TemporaryLoanDecisionResult = withContext(Dispatchers.IO) {
+        val cleanTargetId = targetEntryId.trim()
+        if (!DirectEntryContract.isUuid(cleanTargetId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "LOAN_TARGET_ENTRY_INVALID",
+                message = "Mã hồ sơ tăng cường không hợp lệ."
+            )
+        }
+        val cleanKey = idempotencyKey?.trim()?.ifEmpty { null }
+        if (cleanKey != null && !DirectEntryContract.isValidIdempotencyKey128(cleanKey)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "IDEMPOTENCY_KEY_INVALID",
+                message = "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ."
+            )
+        }
+        val payload = DirectEntryContract.buildTemporaryLoanDecisionPayload(
+            decision = decision,
+            note = note
+        )
+        val json = httpClient.postJson(
+            path = "/api/direct-entry/entries/$cleanTargetId/temporary-loan/decision",
+            bodyJson = payload,
+            idempotencyKey = cleanKey,
+            requireOkTrue = true
+        )
+        DirectEntryContract.parseTemporaryLoanDecisionResponse(json)
     }
 }

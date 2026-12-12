@@ -804,7 +804,7 @@ class AuthSessionAndSecurityContractTest {
         assertEquals(4, partnerAfterRemoval.size)
         assertFalse(partnerAfterRemoval.any { it.identifier == "shared.account" })
 
-        // 4. MiniBiRepository.login(..., loginMode = "partner", rememberAccount = true) saves under ACCOUNT_TYPE_PARTNER
+        // 4. PR #99 T1.1: MiniBiRepository.login MUST fail-closed on actor.isPartner, purge session, call /api/auth/logout, and NEVER save ACCOUNT_TYPE_PARTNER
         fakeClock += 1_000L
         val repo = createRepository(nowMillis = { fakeClock })
         server.enqueue(
@@ -833,6 +833,12 @@ class AuthSessionAndSecurityContractTest {
                     """.trimIndent()
                 )
         )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"ok":true}""")
+        )
 
         val loginRes = repo.login(
             rawIdentifier = "dhr.vd",
@@ -840,22 +846,27 @@ class AuthSessionAndSecurityContractTest {
             rememberAccount = true,
             loginMode = "partner"
         )
-        assertTrue(loginRes.isSuccess)
-        assertTrue(loginRes.getOrThrow().isPartner)
+        assertTrue("Partner actor returned by login MUST fail closed", loginRes.isFailure)
+        val err = loginRes.exceptionOrNull() as? BackendApiException
+        assertNotNull("Expected BackendApiException on partner login fail-closed", err)
+        assertEquals(403, err!!.statusCode)
+        assertEquals("AUTH_LOGIN_MODE_MISMATCH", err.backendCode)
 
         val loginReq = server.takeRequest()
         val loginBody = JSONObject(loginReq.body.readUtf8())
         assertEquals("dhr.vd", loginBody.getString("email"))
         assertEquals("partner", loginBody.getString("login_mode"))
 
+        val logoutReq = server.takeRequest()
+        assertEquals("/api/auth/logout", logoutReq.path)
+        assertEquals("POST", logoutReq.method)
+
         val savedInFlow = repo.savedAccountsFlow.value
-        val savedPartnerEntry = savedInFlow.firstOrNull {
-            it.identifier == "dhr.vd" && it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER
-        }
-        assertNotNull("Expected partner login to be saved under ACCOUNT_TYPE_PARTNER", savedPartnerEntry)
-        assertEquals("Secret#123", savedPartnerEntry!!.password)
-        assertEquals("VD DHR", savedPartnerEntry.displayName)
+        assertNull(
+            "Fail-closed partner login must NEVER save ACCOUNT_TYPE_PARTNER",
+            savedInFlow.firstOrNull { it.identifier == "dhr.vd" }
+        )
         assertEquals(3, savedInFlow.count { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_HRP })
-        assertEquals(5, savedInFlow.count { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER })
+        assertEquals(4, savedInFlow.count { it.accountType == SavedLoginAccount.ACCOUNT_TYPE_PARTNER })
     }
 }

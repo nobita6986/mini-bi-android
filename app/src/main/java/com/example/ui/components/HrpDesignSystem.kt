@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.animation.ValueAnimator
 import android.app.DatePickerDialog
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,15 +40,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,10 +67,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -102,8 +117,8 @@ object HrpHaptics {
 }
 
 /**
- * Single-layer crisp card surface aligned with iOS `hrpCardSurface`:
- * pure white surface in light mode, 16.dp rounded corners, 1.dp hairline border, and whisper-light elevation.
+ * Single-layer crisp card surface (Visual Calm):
+ * pure white surface in light mode, 16.dp rounded corners, whisper-light 0.5.dp hairline, and gentle elevation.
  */
 @Composable
 fun Modifier.hrpCardSurface(
@@ -120,9 +135,9 @@ fun Modifier.hrpCardSurface(
         colorScheme.surface
     }
     val resolvedBorder = borderColor ?: if (isLightSurface) {
-        SemanticColors.SurfaceBorder.copy(alpha = 0.85f)
+        SemanticColors.HairlineDivider
     } else {
-        colorScheme.outline.copy(alpha = 0.72f)
+        colorScheme.outline.copy(alpha = 0.45f)
     }
     val shape = RoundedCornerShape(cornerRadius)
     return this
@@ -131,15 +146,15 @@ fun Modifier.hrpCardSurface(
                 Modifier.shadow(
                     elevation = shadowElevation,
                     shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.04f),
-                    spotColor = Color.Black.copy(alpha = 0.06f)
+                    ambientColor = Color.Black.copy(alpha = 0.03f),
+                    spotColor = Color.Black.copy(alpha = 0.045f)
                 )
             } else {
                 Modifier
             }
         )
         .background(color = resolvedContainer, shape = shape)
-        .border(width = 1.dp, color = resolvedBorder, shape = shape)
+        .border(width = 0.5.dp, color = resolvedBorder, shape = shape)
         .clip(shape)
 }
 
@@ -238,10 +253,10 @@ fun HrpStatusBadge(
 ) {
     HrpStatusBadge(
         text = text,
-        containerColor = tint.copy(alpha = 0.14f),
+        containerColor = tint.copy(alpha = 0.12f),
         contentColor = tint,
         modifier = modifier,
-        borderColor = tint.copy(alpha = 0.28f),
+        borderColor = null,
         icon = icon
     )
 }
@@ -362,7 +377,6 @@ fun HrpInitialsAvatar(
         modifier = modifier
             .size(size)
             .background(color = palette.container, shape = shape)
-            .border(width = 0.8.dp, color = palette.border.copy(alpha = 0.7f), shape = shape)
             .clip(shape),
         contentAlignment = Alignment.Center
     ) {
@@ -394,13 +408,12 @@ fun HrpTopBarBrandIdentity(
         modifier = modifier
     ) {
         val logoModifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
             .let { base -> if (onLogoClick != null) base.clickable(onClick = onLogoClick) else base }
             .testTag(logoTestTag)
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(9.dp),
             color = SemanticColors.SurfaceLight,
-            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
             modifier = logoModifier
         ) {
             Image(
@@ -409,16 +422,22 @@ fun HrpTopBarBrandIdentity(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(3.dp)
+                    .padding(2.dp)
             )
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+
+        val displayBadgeLabel = if (brandBadgeLabel.equals("BI UAT", ignoreCase = true)) {
+            "UAT"
+        } else {
+            brandBadgeLabel
+        }
 
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = "HRPartner",
@@ -426,7 +445,7 @@ fun HrpTopBarBrandIdentity(
                         fontSize = 15.sp,
                         letterSpacing = (-0.3).sp
                     ),
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -435,17 +454,17 @@ fun HrpTopBarBrandIdentity(
                 )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.testTag(badgeTestTag)
                 ) {
                     Text(
-                        text = brandBadgeLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        text = displayBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -1353,6 +1372,469 @@ data class HrpFilterChipItem(
     val testTag: String? = null
 )
 
+/**
+ * Sleek underline tab strip replacing stacked heavy rounded pill containers:
+ * crisp active text + 2.5.dp rounded brand underline indicator, muted inactive text,
+ * and a subtle 0.5.dp bottom hairline divider.
+ */
+@Composable
+fun HrpUnderlineTabs(
+    items: List<HrpSegmentedTabItem>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = false,
+    enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    horizontalPadding: Dp = 16.dp
+) {
+    if (items.isEmpty()) return
+    val haptic = LocalHapticFeedback.current
+    val useScrollable = scrollable || items.size > 3
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(containerColor)
+    ) {
+        val rowModifier = if (useScrollable) {
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPadding)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
+        }
+
+        Row(
+            modifier = rowModifier,
+            horizontalArrangement = if (useScrollable) Arrangement.spacedBy(20.dp) else Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { item ->
+                val selected = item.key == selectedKey
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        SemanticColors.TextMuted
+                    },
+                    animationSpec = tween(durationMillis = 160),
+                    label = "underline_tab_text_${item.key}"
+                )
+                val indicatorColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "underline_tab_indicator_${item.key}"
+                )
+                val showBadge = item.badgeCount != null && (item.badgeCount > 0 || item.showZeroBadge)
+                val interactionSource = remember(item.key) { MutableInteractionSource() }
+                val baseTabMod = if (useScrollable) Modifier else Modifier.weight(1f)
+
+                Column(
+                    modifier = baseTabMod
+                        .heightIn(min = 44.dp)
+                        .selectable(
+                            selected = selected,
+                            enabled = enabled,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                HrpHaptics.tick(haptic)
+                                onSelect(item.key)
+                            }
+                        )
+                        .let { m -> if (!item.testTag.isNullOrBlank()) m.testTag(item.testTag) else m },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = labelColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        if (showBadge) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    SemanticColors.ChipNeutralBg
+                                }
+                            ) {
+                                Text(
+                                    text = item.badgeCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.tabularNums().copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        SemanticColors.TextSecondary
+                                    },
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .then(if (useScrollable) Modifier.width(36.dp) else Modifier.fillMaxWidth(0.72f))
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                            .background(indicatorColor)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = SemanticColors.HairlineDivider
+        )
+    }
+}
+
+/**
+ * Ultra-refined, agile full-pill tonal filter/choice chip (`34.dp` height, `RoundedCornerShape(999.dp)`):
+ * - Unselected: borderless soft `#F1F3F7` tonal fill + `#334155` text (dark theme equivalent)
+ * - Selected: warm HRPartner brand tint `#FFF1E6` + delicate `1.dp` `#FDBA74` border + `#C2410C` SemiBold text
+ *   (never clashing M3 purple/indigo `secondaryContainer`).
+ */
+@Composable
+fun HrpTonalChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    selectedContainerColor: Color? = null,
+    selectedContentColor: Color? = null,
+    selectedBorderColor: Color? = null,
+    showSelectedCheck: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String? = null
+) {
+    val haptic = LocalHapticFeedback.current
+    val colorScheme = MaterialTheme.colorScheme
+    val isLightSurface = colorScheme.surface.luminance() > 0.5f
+    val containerColor = if (selected) {
+        selectedContainerColor ?: if (isLightSurface) Color(0xFFFFF1E6) else colorScheme.primaryContainer
+    } else if (isLightSurface) {
+        Color(0xFFF1F3F7)
+    } else {
+        colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    }
+    val contentColor = if (selected) {
+        selectedContentColor ?: if (isLightSurface) Color(0xFFC2410C) else colorScheme.primary
+    } else if (isLightSurface) {
+        Color(0xFF334155)
+    } else {
+        colorScheme.onSurfaceVariant
+    }
+    val borderStroke = if (selected) {
+        BorderStroke(
+            width = 1.dp,
+            color = selectedBorderColor ?: if (isLightSurface) Color(0xFFFDBA74) else colorScheme.primary.copy(alpha = 0.45f)
+        )
+    } else {
+        null
+    }
+    val chipModifier = modifier
+        .heightIn(min = 34.dp)
+        .let { m -> if (!testTag.isNullOrBlank()) m.testTag(testTag) else m }
+
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 34.dp) {
+        Surface(
+            selected = selected,
+            onClick = {
+                HrpHaptics.tick(haptic)
+                onClick()
+            },
+            enabled = enabled,
+            shape = RoundedCornerShape(999.dp),
+            color = containerColor,
+            border = borderStroke,
+            modifier = chipModifier
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val resolvedLeadingIcon = leadingIcon ?: if (selected && showSelectedCheck) Icons.Rounded.Check else null
+                if (resolvedLeadingIcon != null) {
+                    Icon(
+                        imageVector = resolvedLeadingIcon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.tabularNums().copy(
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp
+                    ),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Calm, borderless tonal secondary action button replacing rigid 1.dp outline bricks
+ * across bottom-sheet footers and inline card action bars.
+ */
+@Composable
+fun HrpSoftTonalButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    enabled: Boolean = true,
+    minHeight: Dp = 44.dp,
+    cornerRadius: Dp = 12.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+    testTag: String? = null
+) {
+    val haptic = LocalHapticFeedback.current
+    val colorScheme = MaterialTheme.colorScheme
+    val isLightSurface = colorScheme.surface.luminance() > 0.5f
+    val resolvedContainer = containerColor ?: if (isLightSurface) {
+        Color(0xFFF1F5F9)
+    } else {
+        colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    }
+    val resolvedContent = contentColor ?: if (isLightSurface) {
+        Color(0xFF334155)
+    } else {
+        colorScheme.onSurface
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val buttonModifier = modifier
+        .heightIn(min = minHeight)
+        .alpha(if (enabled) 1f else 0.48f)
+        .hrpPressableScale(interactionSource = interactionSource, enabled = enabled)
+        .let { m -> if (!testTag.isNullOrBlank()) m.testTag(testTag) else m }
+
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides minHeight) {
+        Surface(
+            onClick = {
+                HrpHaptics.tick(haptic)
+                onClick()
+            },
+            enabled = enabled,
+            interactionSource = interactionSource,
+            shape = RoundedCornerShape(cornerRadius),
+            color = resolvedContainer,
+            contentColor = resolvedContent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = buttonModifier
+        ) {
+            Row(
+                modifier = Modifier.padding(contentPadding),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = resolvedContent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = if (minHeight <= 38.dp) 13.sp else 13.5.sp,
+                        lineHeight = 17.sp
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = resolvedContent,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Sleek rounded tonal toggle row (`#F6F7F9`, `12.dp` radius) + clean compact Switch,
+ * replacing raw chunky Material square Checkboxes inside bottom sheets.
+ */
+@Composable
+fun HrpTonalToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    checkedTrackColor: Color? = null,
+    enabled: Boolean = true,
+    testTag: String? = null
+) {
+    val haptic = LocalHapticFeedback.current
+    val colorScheme = MaterialTheme.colorScheme
+    val isLightSurface = colorScheme.surface.luminance() > 0.5f
+    val resolvedBg = containerColor ?: if (isLightSurface) {
+        SemanticColors.BackgroundLight
+    } else {
+        colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val resolvedFg = contentColor ?: if (isLightSurface) {
+        SemanticColors.TextPrimary
+    } else {
+        colorScheme.onSurface
+    }
+    val activeTrack = checkedTrackColor ?: colorScheme.primary
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(resolvedBg, RoundedCornerShape(12.dp))
+        .clickable(enabled = enabled) {
+            HrpHaptics.tick(haptic)
+            onCheckedChange(!checked)
+        }
+        .padding(horizontal = 12.dp, vertical = 6.dp)
+        .let { m -> if (!testTag.isNullOrBlank()) m.testTag(testTag) else m }
+
+    Row(
+        modifier = rowModifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp
+            ),
+            fontWeight = FontWeight.Medium,
+            color = resolvedFg,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = { next ->
+                HrpHaptics.tick(haptic)
+                onCheckedChange(next)
+            },
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = activeTrack,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = if (isLightSurface) Color(0xFFCBD5E1) else colorScheme.outline,
+                uncheckedBorderColor = Color.Transparent
+            ),
+            modifier = Modifier.scale(0.84f)
+        )
+    }
+}
+
+/**
+ * Soft tonal filled rounded text area (`14.dp` radius, `#F6F7F9` fill, delicate `0.75.dp` hairline border)
+ * for smooth bottom-sheet note entry without harsh rigid outlined boxes.
+ */
+@Composable
+fun HrpSoftTextArea(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    minLines: Int = 2,
+    maxLines: Int = 5,
+    enabled: Boolean = true,
+    inputTestTag: String? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isLightSurface = colorScheme.surface.luminance() > 0.5f
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = if (isFocused) {
+        if (isLightSurface) SemanticColors.SurfaceLight else colorScheme.surface
+    } else {
+        if (isLightSurface) SemanticColors.BackgroundLight else colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val borderColor = if (isFocused) {
+        colorScheme.primary.copy(alpha = 0.6f)
+    } else if (isLightSurface) {
+        SemanticColors.SurfaceBorder
+    } else {
+        colorScheme.outline.copy(alpha = 0.45f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = SemanticColors.TextMuted
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                minLines = minLines,
+                maxLines = maxLines,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    color = colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .let { m -> if (!inputTestTag.isNullOrBlank()) m.testTag(inputTestTag) else m }
+            )
+        }
+    }
+}
+
 @Composable
 fun HrpCompactFilterChip(
     label: String,
@@ -1361,55 +1843,13 @@ fun HrpCompactFilterChip(
     modifier: Modifier = Modifier,
     testTag: String? = null
 ) {
-    val haptic = LocalHapticFeedback.current
-    val pillShape = RoundedCornerShape(percent = 50)
-    val chipModifier = modifier
-        .height(32.dp)
-        .let { m -> if (!testTag.isNullOrBlank()) m.testTag(testTag) else m }
-
-    Surface(
+    HrpTonalChip(
+        label = label,
         selected = selected,
-        onClick = {
-            HrpHaptics.tick(haptic)
-            onClick()
-        },
-        shape = pillShape,
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            SemanticColors.SurfaceLight
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            } else {
-                SemanticColors.SurfaceBorder
-            }
-        ),
-        modifier = chipModifier
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    SemanticColors.TextSecondary
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
+        onClick = onClick,
+        modifier = modifier,
+        testTag = testTag
+    )
 }
 
 @Composable
@@ -1435,6 +1875,65 @@ fun HrpCompactFilterChipRow(
                 testTag = item.testTag,
                 modifier = if (equalWeight) Modifier.weight(1f) else Modifier
             )
+        }
+    }
+}
+
+/**
+ * Sleek compact pill FAB (`44.dp` height, full capsule pill, subtle shadow)
+ * replacing oversized `56.dp` Material 3 `ExtendedFloatingActionButton` on primary list screens.
+ */
+@Composable
+fun HrpCompactFab(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Rounded.Add,
+    containerColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = Color.White,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    enabled: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 44.dp) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            interactionSource = interactionSource,
+            shape = RoundedCornerShape(999.dp),
+            color = containerColor,
+            contentColor = contentColor,
+            shadowElevation = 4.dp,
+            tonalElevation = 0.dp,
+            modifier = modifier
+                .heightIn(min = 44.dp)
+                .hrpPressableScale(interactionSource = interactionSource, enabled = enabled)
+        ) {
+            Row(
+                modifier = Modifier.padding(contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

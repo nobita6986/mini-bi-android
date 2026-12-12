@@ -119,6 +119,7 @@ import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpTonalChip
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.theme.SemanticColors
@@ -291,9 +292,9 @@ fun HrpBulletinDialog(
 
         Surface(
             shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+            color = SemanticColors.SurfaceLight,
+            tonalElevation = 0.dp,
+            border = BorderStroke(0.5.dp, SemanticColors.HairlineDivider),
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
@@ -317,21 +318,18 @@ fun HrpBulletinDialog(
                             .width(36.dp)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(SemanticColors.SurfaceBorder)
+                            .background(SemanticColors.HairlineDivider)
                     )
                 }
 
-                // Header Bar
+                // Calm Clean Header Bar (crisp title + borderless icons + single ✕ close)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     if (selectedBulletinId != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = SemanticColors.SurfaceSubtle,
-                            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                        Row(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
                                 .clip(RoundedCornerShape(10.dp))
@@ -340,184 +338,134 @@ fun HrpBulletinDialog(
                                     selectedBulletinId = null
                                     viewModel?.clearSelectedBulletinDetail()
                                 }
-                                .testTag("bulletin_detail_back_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ChevronLeft,
-                                    contentDescription = "Quay lại danh sách",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Danh sách",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
+                                .padding(horizontal = 4.dp, vertical = 8.dp)
+                                .testTag("bulletin_detail_back_button"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Newspaper,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Quay lại danh sách",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
                             Text(
-                                text = "Thông báo",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("bulletin_dialog_title")
+                                text = "Danh sách",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
+                    } else {
+                        Text(
+                            text = "Thông báo",
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = SemanticColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bulletin_dialog_title")
+                        )
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (selectedBulletinId == null) {
                             if (useRemote) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = SemanticColors.SurfaceSubtle,
-                                    border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                                IconButton(
+                                    onClick = {
+                                        HrpHaptics.tick(hapticFeedback)
+                                        viewModel?.loadBulletins(
+                                            category = selectedCategory,
+                                            reset = true,
+                                            actorOverride = actor,
+                                            notifyNewIfAll = false
+                                        )
+                                    },
+                                    enabled = !remoteLoading,
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = !remoteLoading) {
-                                            HrpHaptics.tick(hapticFeedback)
-                                            viewModel?.loadBulletins(
-                                                category = selectedCategory,
-                                                reset = true,
-                                                actorOverride = actor,
-                                                notifyNewIfAll = false
-                                            )
-                                        }
+                                        .size(40.dp)
                                         .testTag("bulletin_refresh_button")
                                 ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (remoteLoading) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Làm mới bản tin",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                                    if (remoteLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Làm mới bản tin",
+                                            tint = SemanticColors.TextSecondary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
                             }
 
-                            Surface(
-                                shape = CircleShape,
-                                color = if (notificationEnabled) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                } else {
-                                    SemanticColors.SurfaceSubtle
+                            IconButton(
+                                onClick = {
+                                    HrpHaptics.tick(hapticFeedback)
+                                    val nextState = !notificationEnabled
+                                    bulletinManager.setNewBulletinNotificationEnabled(nextState)
+                                    if (nextState) {
+                                        ensureNotificationPermissionIfNeeded()
+                                        bulletinManager.notifyNewBulletinsIfNeeded(
+                                            appUserId = actor.appUserId,
+                                            seedItems = allItems
+                                        )
+                                    }
                                 },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (notificationEnabled) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-                                    } else {
-                                        SemanticColors.SurfaceBorder
-                                    }
-                                ),
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        HrpHaptics.tick(hapticFeedback)
-                                        val nextState = !notificationEnabled
-                                        bulletinManager.setNewBulletinNotificationEnabled(nextState)
-                                        if (nextState) {
-                                            ensureNotificationPermissionIfNeeded()
-                                            bulletinManager.notifyNewBulletinsIfNeeded(
-                                                appUserId = actor.appUserId,
-                                                seedItems = allItems
-                                            )
-                                        }
-                                    }
+                                    .size(40.dp)
                                     .testTag("bulletin_notification_toggle_button")
                             ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (notificationEnabled) {
-                                            Icons.Default.Notifications
-                                        } else {
-                                            Icons.Default.NotificationsOff
-                                        },
-                                        contentDescription = if (notificationEnabled) {
-                                            "Đang bật thông báo tin mới"
-                                        } else {
-                                            "Đang tắt thông báo tin mới"
-                                        },
-                                        tint = if (notificationEnabled) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (notificationEnabled) {
+                                        Icons.Default.Notifications
+                                    } else {
+                                        Icons.Default.NotificationsOff
+                                    },
+                                    contentDescription = if (notificationEnabled) {
+                                        "Đang bật thông báo tin mới"
+                                    } else {
+                                        "Đang tắt thông báo tin mới"
+                                    },
+                                    tint = if (notificationEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        SemanticColors.TextMuted
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                         }
 
-                        TextButton(
+                        IconButton(
                             onClick = {
                                 HrpHaptics.tick(hapticFeedback)
                                 onDismiss()
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .size(40.dp)
                                 .testTag("bulletin_close_button")
                         ) {
-                            Text(
-                                text = "Đóng",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng",
+                                tint = SemanticColors.TextSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = SemanticColors.SurfaceBorder)
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 AnimatedContent(
@@ -673,7 +621,7 @@ private fun BulletinListContent(
     onOpenBulletin: (HrpBulletinItem) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        // Horizontal category filter chips
+        // Horizontal borderless soft tonal category filter pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -685,51 +633,14 @@ private fun BulletinListContent(
             HrpBulletinCategory.filterCategories.forEach { category ->
                 val isSelected = selectedCategory == category
                 val categoryTint = resolveBulletinCategoryTint(category)
-                val chipBg = if (isSelected) {
-                    categoryTint.copy(alpha = 0.14f)
-                } else {
-                    SemanticColors.SurfaceSubtle
-                }
-                val chipBorder = if (isSelected) {
-                    categoryTint.copy(alpha = 0.45f)
-                } else {
-                    SemanticColors.SurfaceBorder
-                }
-                val chipContentColor = if (isSelected) {
-                    categoryTint
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = chipBg,
-                    border = BorderStroke(1.dp, chipBorder),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
-                        .clip(CircleShape)
-                        .clickable { onSelectCategory(category) }
-                        .testTag("bulletin_category_chip_${category.wireKey}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = resolveBulletinCategoryIcon(category),
-                            contentDescription = null,
-                            tint = chipContentColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = category.labelVi,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = chipContentColor,
-                            maxLines = 1
-                        )
-                    }
-                }
+                HrpTonalChip(
+                    label = category.labelVi,
+                    selected = isSelected,
+                    selectedContainerColor = categoryTint.copy(alpha = 0.13f),
+                    selectedContentColor = categoryTint,
+                    onClick = { onSelectCategory(category) },
+                    testTag = "bulletin_category_chip_${category.wireKey}"
+                )
             }
         }
 
@@ -959,26 +870,11 @@ private fun BulletinCardItem(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(categoryTint.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = resolveBulletinCategoryIcon(item.category),
-                        contentDescription = null,
-                        tint = categoryTint,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
                 Text(
                     text = "${item.categoryDisplay} · ${item.publishedDateDisplay}",
                     style = MaterialTheme.typography.labelMedium.tabularNums(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                    color = SemanticColors.TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

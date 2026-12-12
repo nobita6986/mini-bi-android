@@ -1118,6 +1118,8 @@ object WorkReportsContract {
             throw reportingOverviewContractError("Số liệu retention_7d không khớp tổng cohort.")
         }
         val retention7dPct = retention7dObj.optNullablePercentAlreadyScaled("rate_pct")
+        val temporaryLoanActiveCount = optionalOverviewNonNegativeInt(kpi, "temporary_loan_active_count") ?: 0
+        val temporaryLoanHiredCount = optionalOverviewNonNegativeInt(kpi, "temporary_loan_hired_count") ?: 0
 
         val balanceApplicable = (periodBalanceObj.opt("applicable") as? Boolean)
             ?: throw reportingOverviewContractError("Thiếu period_balance.applicable.")
@@ -1262,7 +1264,9 @@ object WorkReportsContract {
             periodOnInflow = periodOnInflow,
             periodOffInflow = periodOffInflow,
             periodNetOnChange = periodNetOnChange,
-            hiredInPeriodCount = hiredInPeriodCount
+            hiredInPeriodCount = hiredInPeriodCount,
+            temporaryLoanActiveCount = temporaryLoanActiveCount,
+            temporaryLoanHiredCount = temporaryLoanHiredCount
         )
         return ReportingOverviewResult(
             snapshot = snapshot,
