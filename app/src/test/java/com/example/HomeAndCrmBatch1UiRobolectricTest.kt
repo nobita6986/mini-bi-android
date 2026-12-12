@@ -742,7 +742,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.onNodeWithTag("crm_quicklog_submit_button").performScrollTo().performClick()
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
-            recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/attempts" }
+            recordedMutations.any { it.first == "/api/crm/leads/$activeCycleId/attempts" } &&
+                vm.activeCrmQuickLogTarget.value == null
         }
 
         // Verify >2h stale dial session expires cleanly without popping
