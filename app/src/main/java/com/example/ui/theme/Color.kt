@@ -24,11 +24,14 @@ data class MiniBiPalette(
 )
 
 object SemanticColors {
-    // Crisp AA surface & text tokens aligned with iOS HRP Design System
-    val BackgroundLight = Color(0xFFF6F8FB)
+    // Crisp AA surface & text tokens aligned with iOS HRP Design System (Visual Calm)
+    val BackgroundLight = Color(0xFFF6F7F9)
     val SurfaceLight = Color(0xFFFFFFFF)
     val SurfaceBorder = Color(0xFFE2E8F0)
+    val HairlineDivider = Color(0xFFE6E9EF)
     val SurfaceSubtle = Color(0xFFF1F5F9)
+    val ChipNeutralBg = Color(0xFFEFF1F5)
+    val SwitcherTrackBg = Color(0xFFECEFF4)
     val TextPrimary = Color(0xFF0F172A)
     val TextSecondary = Color(0xFF475569)
     val TextMuted = Color(0xFF64748B)
@@ -68,10 +71,10 @@ val MiniBiThemes = listOf(
         id = "hr-partner",
         name = "HRPartner",
         subtitle = "HRP Brand Orange",
-        lightBg = Color(0xFFF6F8FB),
+        lightBg = Color(0xFFF6F7F9),
         lightSurface = Color(0xFFFFFFFF),
         lightTopBar = Color(0xFFFFFFFF),
-        lightTopBarBorder = Color(0xFFE2E8F0),
+        lightTopBarBorder = Color(0xFFE6E9EF),
         lightPrimary = Color(0xFFEA580C),
         lightPrimaryContainer = Color(0xFFFFF1E6),
         lightOnPrimaryContainer = Color(0xFF9A3412),

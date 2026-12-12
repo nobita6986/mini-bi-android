@@ -258,25 +258,36 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Row 1: view=true, propose_change=false, direct_edit=false
+        // Row 1: view=true, propose_change=false, direct_edit=false -> whole card is clickable for detail, no overflow menu
         composeTestRule.onNodeWithTag("worker_detail_$idNone").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_propose_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idNone").assertDoesNotExist()
 
-        // Row 2: propose_change=true, direct_edit=false -> "Đề xuất thay đổi" button renders cleanly
+        // Row 2: propose_change=true, direct_edit=false -> overflow menu reveals "Đề xuất thay đổi" only
         composeTestRule.onNodeWithTag("worker_detail_$idProposeOnly").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idProposeOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").assertIsDisplayed()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idProposeOnly").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").performClick()
+        composeTestRule.waitForIdle()
 
-        // Row 3: view=false, propose_change=false, direct_edit=true
+        // Row 3: view=false, propose_change=false, direct_edit=true -> detail tag absent, overflow reveals "Sửa trực tiếp"
         composeTestRule.onNodeWithTag("worker_detail_$idDirectOnly").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idDirectOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idDirectOnly").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_direct_edit_$idDirectOnly").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_direct_edit_$idDirectOnly").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
 
-        // Row 4: view=true, propose_change=true, direct_edit=true -> only Xem chi tiết + Sửa trực tiếp appear (no duplicate propose button)
+        // Row 4: view=true, propose_change=true, direct_edit=true -> detail card + Sửa trực tiếp only (no duplicate propose item)
         composeTestRule.onNodeWithTag("worker_detail_$idBoth").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idBoth").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_propose_$idBoth").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_direct_edit_$idBoth").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_direct_edit_$idBoth").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
 
         // Brand badge helper distinguishes BI vs BI2 cleanly
         assertEquals("BI", resolveBrandBadgeLabel("https://bi.hrpartner.vn"))
@@ -7756,13 +7767,13 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Outer list card displays name, avatar initials, status, project, recruiter, Mã đợt, and dd/MM/yyyy firstWorkDate
-        composeTestRule.onNodeWithText("Đỗ Đức Thuận").assertIsDisplayed()
-        composeTestRule.onNodeWithText("ĐT").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Samsung Điện Tử Bắc Ninh").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Vào: 15/10/2026", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000189", substring = true).assertIsDisplayed()
+        // Outer list card displays name, avatar initials, status, project, concise employeeCode, and dd/MM/yyyy firstWorkDate
+        composeTestRule.onNodeWithText("Đỗ Đức Thuận", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("ĐT", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đang làm", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Samsung Điện Tử Bắc Ninh", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Vào: 15/10/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("hrp-2026-000189", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         // Open detail dialog -> Mã đợt chip and grouped sections with dd/MM/yyyy dates are displayed
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
@@ -7894,12 +7905,10 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Card shows separate Employment badge + Confirmation badge + NLD- & hrp- + dd/MM/yyyy
-        composeTestRule.onNodeWithText("Đang làm").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Chờ xác nhận").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã NLĐ: NLD-2026-000088", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mã đợt: hrp-2026-000777", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Vào: 08/12/2026", substring = true).assertIsDisplayed()
+        // Card shows single prioritized Confirmation badge (PENDING) + concise NLD- code & dd/MM/yyyy
+        composeTestRule.onNodeWithText("Chờ xác nhận", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("NLD-2026-000088", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Vào: 08/12/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         // Open detail dialog -> separate badges, dd/MM/yyyy dates, inherited doc chip & revisions
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
@@ -8764,7 +8773,9 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Click the compact direct edit button on the worker row card
+        // Open overflow menu on worker row card and click direct edit
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").assertIsDisplayed().performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -10449,18 +10460,25 @@ class WorkerUiAuthorizationRobolectricTest {
             vm.workerRows.value.isNotEmpty()
         }
 
-        // Source badge + CTV name + HRP recruiter rendered on row card
-        composeTestRule.onNodeWithText("Lê Thị Nguồn CTV").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("CTV").onFirst().assertIsDisplayed()
-        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 15/11/2026", substring = true).assertIsDisplayed()
+        // Concise metadata caption + CTV name + HRP recruiter rendered on row card (zero stacked filter chip rows on list)
+        composeTestRule.onNodeWithText("Lê Thị Nguồn CTV", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("CTV: CTV Ngừng Hoạt Động · NT: Nguyễn HRP · Vào: 15/11/2026", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_source_filter_hrp_ctv").assertDoesNotExist()
 
-        // Source filter chips dispatch provider_type query params
+        // Source filter chips live inside Bộ lọc NLĐ bottom sheet and dispatch provider_type query params
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_filter_bottom_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithTag("worker_source_filter_hrp_ctv").performClick()
+        composeTestRule.onNodeWithTag("worker_filter_apply_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             queriedPaths.any { it.contains("provider_type=hrp_ctv") }
         }
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_source_filter_hrp_direct").performClick()
+        composeTestRule.onNodeWithTag("worker_filter_apply_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             queriedPaths.any { it.contains("provider_type=hrp_direct") }
@@ -10477,7 +10495,9 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("Đóng").performClick()
         composeTestRule.waitForIdle()
 
-        // Open direct edit on inactive historical CTV -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
+        // Open direct edit on inactive historical CTV via overflow menu -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -10494,6 +10514,8 @@ class WorkerUiAuthorizationRobolectricTest {
         assertFalse(editPatchBodies[0].contains("collaborator_id"))
 
         // Re-open direct edit & switch source CTV -> HRP trực tiếp -> emits explicit "collaborator_id":null
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()

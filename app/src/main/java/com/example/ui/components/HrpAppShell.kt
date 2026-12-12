@@ -112,7 +112,7 @@ fun HrpShellTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -121,20 +121,18 @@ fun HrpShellTopBar(
                         onOpenDrawer()
                     },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SemanticColors.SurfaceSubtle.copy(alpha = 0.7f))
+                        .size(44.dp)
                         .testTag(menuButtonTestTag)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Mở menu điều hướng",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
+                        tint = SemanticColors.TextSecondary,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 HrpTopBarBrandIdentity(
                     subtitle = displayName,
@@ -149,11 +147,11 @@ fun HrpShellTopBar(
                     subtitleTestTag = subtitleTestTag
                 )
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 trailingActions()
             }
-            HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
         }
     }
 }
@@ -171,7 +169,7 @@ fun <T> HrpShellBottomBar(
     labelTestTagPrefix: String = "bottom_nav_label_"
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 1.dp, color = SemanticColors.SurfaceBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
         val isCompactTabBar = items.size >= 5
         val currentDensity = LocalDensity.current
         val bottomBarDensity = Density(

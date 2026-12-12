@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -70,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -99,7 +101,10 @@ import com.example.data.CrmUpsertAppointmentInput
 import com.example.data.HomeContract
 import com.example.data.PendingCrmDialSession
 import com.example.ui.MiniBiViewModel
+import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpTonalChip
+import com.example.ui.components.HrpUnderlineTabs
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.theme.SemanticColors
@@ -238,59 +243,24 @@ fun CrmHubScreen(
             .fillMaxSize()
             .testTag("crm_hub_screen")
     ) {
-        // Row 1: Compact Segmented Bar (`Hồ sơ` | `Hộp thư` | `Quản lý`, minHeight >= 44.dp)
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = SemanticColors.SurfaceSubtle,
-                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("crm_hub_segmented_bar")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    visibleTabs.forEach { (key, label) ->
-                        val selected = activeTab == key
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { viewModel.selectCrmHubTab(key) }
-                                .testTag("crm_hub_tab_$key")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 44.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
+        // Row 1: Unified sleek HrpUnderlineTabs (`Hồ sơ` | `Hộp thư` | `Quản lý`, minHeight >= 44.dp)
+        val crmUnderlineTabs = remember(visibleTabs) {
+            visibleTabs.map { (key, label) ->
+                HrpSegmentedTabItem(
+                    key = key,
+                    label = label,
+                    testTag = "crm_hub_tab_$key"
+                )
             }
         }
+        HrpUnderlineTabs(
+            items = crmUnderlineTabs,
+            selectedKey = activeTab,
+            onSelect = { key -> viewModel.selectCrmHubTab(key) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("crm_hub_segmented_bar")
+        )
 
         when (activeTab) {
             "inbox" -> {
@@ -702,110 +672,114 @@ private fun CrmLeadsWorkspaceContent(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("crm_leads_lazy_column"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 88.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Row 2: Single Unified Search + Filter (with badge) + More (...) Overflow Bar
+            // Row 2: Single unified borderless tonal Search pill + integrated Bộ lọc & (⋮) overflow
             item(key = "crm_leads_unified_bar") {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SemanticColors.ChipNeutralBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("crm_leads_unified_action_bar"),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .heightIn(min = 46.dp)
+                        .testTag("crm_leads_unified_action_bar")
                 ) {
-                    OutlinedTextField(
-                        value = searchDraft,
-                        onValueChange = { next ->
-                            searchDraft = next.take(120)
-                        },
-                        placeholder = {
-                            Text(
-                                text = "Tìm tên, SĐT, mã NLĐ…",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                        shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                viewModel.updateCrmLeadsFilter { it.copy(search = searchDraft.trim(), page = 1) }
-                            }
-                        ),
-                        trailingIcon = {
-                            if (searchDraft.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        searchDraft = ""
-                                        if (filter.search.isNotEmpty()) {
-                                            viewModel.updateCrmLeadsFilter { it.copy(search = "", page = 1) }
-                                        }
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Xóa tìm kiếm",
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Tìm kiếm",
+                            tint = SemanticColors.TextMuted,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .clickable {
+                                    viewModel.updateCrmLeadsFilter { it.copy(search = searchDraft.trim(), page = 1) }
                                 }
-                            } else {
-                                IconButton(
-                                    onClick = {
+                        )
+
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchDraft.isEmpty()) {
+                                Text(
+                                    text = "Tìm tên, SĐT, mã NLĐ…",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SemanticColors.TextMuted
+                                )
+                            }
+                            BasicTextField(
+                                value = searchDraft,
+                                onValueChange = { next ->
+                                    searchDraft = next.take(120)
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
                                         viewModel.updateCrmLeadsFilter { it.copy(search = searchDraft.trim(), page = 1) }
                                     }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = "Tìm kiếm",
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("crm_leads_search_input")
-                    )
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                                    .testTag("crm_leads_search_input")
+                            )
+                        }
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (activeFilterCount > 0) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            SemanticColors.SurfaceSubtle
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (activeFilterCount > 0) MaterialTheme.colorScheme.primary else SemanticColors.SurfaceBorder
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenFilters)
-                            .testTag("crm_open_filter_sheet_button")
-                    ) {
+                        if (searchDraft.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    searchDraft = ""
+                                    if (filter.search.isNotEmpty()) {
+                                        viewModel.updateCrmLeadsFilter { it.copy(search = "", page = 1) }
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Xóa tìm kiếm",
+                                    tint = SemanticColors.TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .width(0.8.dp)
+                                .height(22.dp)
+                                .background(SemanticColors.HairlineDivider)
+                        )
+
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenFilters)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("crm_open_filter_sheet_button"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "Bộ lọc",
-                                tint = if (activeFilterCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                tint = if (activeFilterCount > 0) MaterialTheme.colorScheme.primary else SemanticColors.TextSecondary,
                                 modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Bộ lọc",
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (activeFilterCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false
                             )
                             if (activeFilterCount > 0) {
                                 Box(
@@ -826,71 +800,67 @@ private fun CrmLeadsWorkspaceContent(
                                 }
                             }
                         }
-                    }
 
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = SemanticColors.SurfaceSubtle,
-                            border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { moreMenuExpanded = true }
-                                .testTag("crm_more_actions_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { moreMenuExpanded = true }
+                                    .testTag("crm_more_actions_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.MoreVert,
                                     contentDescription = "Thao tác khác",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = SemanticColors.TextSecondary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
-                        }
-                        DropdownMenu(
-                            expanded = moreMenuExpanded,
-                            onDismissRequest = { moreMenuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Khiếu nại ghi công") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    onOpenDisputes()
-                                },
-                                modifier = Modifier.testTag("crm_open_disputes_sheet_button")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Bộ lọc đã lưu") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    onOpenPresets()
-                                },
-                                modifier = Modifier.testTag("crm_open_presets_sheet_button")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Tải lại danh sách") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    moreMenuExpanded = false
-                                    viewModel.loadCrmLeads()
-                                },
-                                modifier = Modifier.testTag("crm_leads_refresh_button")
-                            )
+                            DropdownMenu(
+                                expanded = moreMenuExpanded,
+                                onDismissRequest = { moreMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Khiếu nại ghi công") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        onOpenDisputes()
+                                    },
+                                    modifier = Modifier.testTag("crm_open_disputes_sheet_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bộ lọc đã lưu") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        onOpenPresets()
+                                    },
+                                    modifier = Modifier.testTag("crm_open_presets_sheet_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Tải lại danh sách") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        viewModel.loadCrmLeads()
+                                    },
+                                    modifier = Modifier.testTag("crm_leads_refresh_button")
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Row 3 (Single slim contextual row): Pool chips for Manager OR 3-chip Triage for CRM_AGENT
+            // Row 3 (Single slim borderless tonal chip row): Manager pools OR 3-chip Triage for CRM_AGENT
             if (access.canManageCrm) {
                 item(key = "crm_manager_pool_chips") {
                     val counts = leadsPage?.poolCounts
@@ -906,11 +876,12 @@ private fun CrmLeadsWorkspaceContent(
                         "STOP_CARE" to "Ngừng chăm sóc"
                     )
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.testTag("crm_contextual_chip_row")
                     ) {
                         items(poolChips, key = { it.first }) { (poolKey, label) ->
-                            FilterChip(
+                            HrpTonalChip(
+                                label = label,
                                 selected = filter.poolView == poolKey,
                                 onClick = {
                                     viewModel.updateCrmLeadsFilter {
@@ -921,16 +892,7 @@ private fun CrmLeadsWorkspaceContent(
                                         )
                                     }
                                 },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.tabularNums(),
-                                        maxLines = 1
-                                    )
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .testTag("crm_pool_chip_$poolKey")
+                                testTag = "crm_pool_chip_$poolKey"
                             )
                         }
                     }
@@ -946,10 +908,11 @@ private fun CrmLeadsWorkspaceContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("crm_contextual_chip_row"),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         triageOptions.forEach { (key, label, isSelected) ->
-                            FilterChip(
+                            HrpTonalChip(
+                                label = label,
                                 selected = isSelected,
                                 onClick = {
                                     viewModel.updateCrmLeadsFilter { cur ->
@@ -960,16 +923,7 @@ private fun CrmLeadsWorkspaceContent(
                                         }
                                     }
                                 },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .testTag("crm_agent_triage_$key")
+                                testTag = "crm_agent_triage_$key"
                             )
                         }
                     }

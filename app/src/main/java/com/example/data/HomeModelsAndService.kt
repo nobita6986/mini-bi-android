@@ -874,6 +874,23 @@ object HomeContract {
         return raw
     }
 
+    /**
+     * Formats work-report period keys (`YYYY-MM-DD` -> `dd/MM/yyyy`, `YYYY-MM` -> `MM/yyyy`)
+     * so raw ISO date strings never appear in user-facing UI.
+     */
+    fun formatPeriodKeyVi(periodKey: String?): String {
+        val raw = periodKey?.trim().orEmpty()
+        if (raw.length >= 10 && raw[4] == '-' && raw[7] == '-') {
+            return formatShortDateVi(raw)
+        }
+        if (raw.length == 7 && raw[4] == '-') {
+            val yyyy = raw.substring(0, 4)
+            val mm = raw.substring(5, 7)
+            return "$mm/$yyyy"
+        }
+        return raw
+    }
+
     private fun asSafePosInt(value: Int): Int = if (value > 0) value else 0
 
     // Exact §4.1–4.3 `rankHomeCards` implementation

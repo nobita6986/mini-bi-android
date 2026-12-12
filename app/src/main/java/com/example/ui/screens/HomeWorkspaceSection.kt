@@ -26,11 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
@@ -44,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -248,8 +251,8 @@ internal fun executeHomeRouteAction(
 
 /**
  * 50% / 50% equal-width single-row switcher (`Không gian của tôi` | `Báo cáo chuyên sâu`).
- * Enforces `minHeight = 44.dp`, 1-line `tabularNums()`, 0px horizontal overflow at `360dp`,
- * and renders ONLY when `hasRecruitmentReportingScope == true`.
+ * Calm neutral pill track (`#ECEFF4`) with crisp white elevated active thumb,
+ * enforcing `minHeight = 44.dp`, 1-line `tabularNums()`, and 0px horizontal overflow at `360dp`.
  */
 @Composable
 fun OverviewModeSwitcherBar(
@@ -260,9 +263,8 @@ fun OverviewModeSwitcherBar(
 ) {
     if (!canViewReporting) return
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SemanticColors.SurfaceSubtle,
-        border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+        shape = RoundedCornerShape(14.dp),
+        color = SemanticColors.SwitcherTrackBg,
         modifier = modifier
             .fillMaxWidth()
             .testTag("home_overview_mode_switcher")
@@ -270,7 +272,7 @@ fun OverviewModeSwitcherBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(3.dp),
+                .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -281,12 +283,13 @@ fun OverviewModeSwitcherBar(
                 val selected = activeMode == key
                 val tag = if (key == "home") "home_mode_tab_workspace" else "home_mode_tab_reporting"
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (selected) SemanticColors.SurfaceLight else Color.Transparent,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .clickable { onSelectMode(key) }
                         .testTag(tag)
                 ) {
@@ -299,9 +302,9 @@ fun OverviewModeSwitcherBar(
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp).tabularNums(),
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp).tabularNums(),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) SemanticColors.TextPrimary else SemanticColors.TextSecondary,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -427,75 +430,69 @@ fun HomeWorkspaceSection(
             val urgentCount = rankedCards.count { it.tier == HomeCardTier.P0 }
             val degradedCount = rankedCards.count { it.status == HomeCardStatus.DEGRADED }
 
-            // 1. Hero Card + 50/50 Switcher
+            // 1. Breathable Canvas Hero Header (NO outer card box, FULL user name, borderless refresh icon) + Soft Switcher
             item(key = "home_hero_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .hrpCardSurface()
-                        .padding(16.dp)
+                        .padding(top = 4.dp, bottom = 2.dp)
                         .testTag("home_hero_card"),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Xin chào, ${summary.actor.displayName}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
+                            Text(
+                                text = "Xin chào, ${summary.actor.displayName}",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 20.sp,
+                                    lineHeight = 26.sp
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val subtitleText = buildString {
+                                append(HomeContract.formatShortDateVi(summary.todayVn))
                                 if (!summary.actor.employeeCode.isNullOrBlank()) {
-                                    HrpStatusBadge(
-                                        text = summary.actor.employeeCode,
-                                        containerColor = SemanticColors.SurfaceSubtle,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    append(" · ${summary.actor.employeeCode}")
                                 }
-                            }
-                            val statusText = buildString {
-                                append("Ngày ${HomeContract.formatShortDateVi(summary.todayVn)} · ")
                                 if (urgentCount > 0) {
-                                    append("$urgentCount nhóm việc ưu tiên cao cần xử lý ngay")
+                                    append(" · $urgentCount nhóm việc ưu tiên cao")
                                 } else {
-                                    append("Các nhóm việc trong ngày đang ở trạng thái ổn định")
+                                    append(" · Mọi nhóm việc đang ổn định")
                                 }
                                 if (degradedCount > 0) {
-                                    append(" · $degradedCount mục đang tạm gián đoạn")
+                                    append(" · $degradedCount mục tạm gián đoạn")
                                 }
                             }
                             Text(
-                                text = statusText,
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall.tabularNums(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SemanticColors.TextMuted
                             )
                         }
 
-                        OutlinedButton(
+                        IconButton(
                             onClick = { viewModel.loadHomeSummary(fresh = true, actorOverride = actor) },
                             enabled = !loading,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .heightIn(min = 44.dp)
+                                .size(44.dp)
                                 .testTag("home_refresh_button")
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Làm mới", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Làm mới", style = MaterialTheme.typography.labelMedium)
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Làm mới",
+                                tint = SemanticColors.TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
 
@@ -507,7 +504,7 @@ fun HomeWorkspaceSection(
                 }
             }
 
-            // 2. Smart Quick-Launch (max 5 visible, max 2 pinned)
+            // 2. Smart Quick-Launch (borderless directly on soft canvas — NO outer card box!)
             item(key = "home_smart_quick_launch") {
                 val allowedEntries = remember(summary.capabilities, isCrmAvailable) {
                     HomeContract.filterZeroLeakEntries(summary.capabilities, isCrmAvailable)
@@ -531,8 +528,6 @@ fun HomeWorkspaceSection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .hrpCardSurface()
-                            .padding(14.dp)
                             .testTag("home_quick_launch_section"),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -543,22 +538,30 @@ fun HomeWorkspaceSection(
                         ) {
                             Text(
                                 text = "Truy cập nhanh",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SemanticColors.TextSecondary
                             )
-                            OutlinedButton(
-                                onClick = { quickLaunchPinSheetOpen = true },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            Row(
                                 modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .testTag("home_quick_launch_customize_button")
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { quickLaunchPinSheetOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("home_quick_launch_customize_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = SemanticColors.TextMuted,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Text(
                                     text = "Ghim (${effectivePins.size}/2)",
-                                    style = MaterialTheme.typography.labelMedium.tabularNums()
+                                    style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                    fontWeight = FontWeight.Medium,
+                                    color = SemanticColors.TextMuted
                                 )
                             }
                         }
@@ -570,20 +573,15 @@ fun HomeWorkspaceSection(
                         ) {
                             items(slots, key = { it.entry.entryId }) { slot ->
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = CircleShape,
                                     color = if (slot.pinned) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        MaterialTheme.colorScheme.primaryContainer
                                     } else {
-                                        SemanticColors.SurfaceSubtle
+                                        SemanticColors.ChipNeutralBg
                                     },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (slot.pinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                        else SemanticColors.SurfaceBorder
-                                    ),
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .heightIn(min = 38.dp)
+                                        .clip(CircleShape)
                                         .clickable {
                                             viewModel.recordQuickLaunchShortcutVisit(slot.entry.entryId)
                                             executeHomeRouteAction(
@@ -599,8 +597,8 @@ fun HomeWorkspaceSection(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            .heightIn(min = 38.dp)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
@@ -608,7 +606,7 @@ fun HomeWorkspaceSection(
                                             Icon(
                                                 imageVector = Icons.Default.PushPin,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                         }
@@ -616,6 +614,11 @@ fun HomeWorkspaceSection(
                                             text = slot.entry.shortLabel,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = if (slot.pinned) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                SemanticColors.TextPrimary
+                                            },
                                             maxLines = 1
                                         )
                                     }
@@ -678,18 +681,31 @@ fun HomeWorkspaceSection(
                         ) {
                             Text(
                                 text = "Không có việc tồn đọng",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SemanticColors.TextMuted
                             )
-                            quietCards.forEach { card ->
-                                RenderQuietHomeCardBar(
-                                    card = card,
-                                    summary = summary,
-                                    actor = actor,
-                                    viewModel = viewModel,
-                                    serverUrl = serverUrl
-                                )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hrpCardSurface()
+                            ) {
+                                quietCards.forEachIndexed { idx, card ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SemanticColors.HairlineDivider,
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                    RenderQuietHomeCardBar(
+                                        card = card,
+                                        summary = summary,
+                                        actor = actor,
+                                        viewModel = viewModel,
+                                        serverUrl = serverUrl
+                                    )
+                                }
                             }
                         }
                     }
@@ -770,71 +786,77 @@ fun HomeWorkspaceSection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileBannerCardContent(
     banner: HomeProfileBanner,
     onOpenProfile: () -> Unit
 ) {
-    Column(
+    val statusSuffix = when {
+        banner.profileState == "UNLINKED_ACCOUNT" -> "Chưa liên kết"
+        banner.missingCount > 0 -> "Thiếu ${banner.missingCount} mục"
+        else -> "Đầy đủ"
+    }
+    val statusColor = when {
+        banner.profileState == "UNLINKED_ACCOUNT" || banner.missingCount > 0 -> SemanticColors.WarningLight
+        else -> SemanticColors.SuccessLight
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .hrpCardSurface()
-            .padding(14.dp)
-            .testTag("home_card_profile_banner"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .testTag("home_card_profile_banner")
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenProfile)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .testTag("home_profile_banner_open_button"),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Hồ sơ nhân sự cá nhân",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (!banner.employeeCode.isNullOrBlank()) {
-                        HrpStatusBadge(
-                            text = banner.employeeCode,
-                            containerColor = SemanticColors.SurfaceSubtle,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    if (!banner.jobTitle.isNullOrBlank()) {
-                        HrpStatusBadge(
-                            text = banner.jobTitle,
-                            containerColor = SemanticColors.SurfaceSubtle,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    HrpStatusBadge(
-                        text = "Chỉ đọc",
-                        containerColor = SemanticColors.InfoBg,
-                        contentColor = SemanticColors.InfoText
+                    Text(
+                        text = "Hồ sơ nhân sự",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextMuted
+                    )
+                    Text(
+                        text = statusSuffix,
+                        style = MaterialTheme.typography.labelMedium.tabularNums(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor
                     )
                 }
+                Text(
+                    text = MANDATORY_PROFILE_READ_ONLY_COPY,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SemanticColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            OutlinedButton(
-                onClick = onOpenProfile,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .heightIn(min = 44.dp)
-                    .testTag("home_profile_banner_open_button")
-            ) {
-                Text("Xem hồ sơ", style = MaterialTheme.typography.labelMedium)
-            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Xem hồ sơ",
+                tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp)
+            )
         }
-        Text(
-            text = HomeContract.buildProfileBannerDescriptionVi(banner),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -877,9 +899,8 @@ fun HrpReadOnlyProfileBottomSheet(
                 )
             }
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = SemanticColors.InfoBg,
-                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -887,7 +908,7 @@ fun HrpReadOnlyProfileBottomSheet(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     color = SemanticColors.InfoText,
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(12.dp)
                 )
             }
             if (loading && detail == null) {
@@ -1071,96 +1092,97 @@ private fun HomeCrmOperateCardView(
     ) {
         HomeCardHeaderRow(
             title = "Chăm sóc hồ sơ CRM của tôi",
-            actions = {
-                HomeCompactCtaButton("Hồ sơ & CS") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/leads")
-                }
-                HomeCompactCtaButton("Hộp thư") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/inbox")
+            actionLabel = "Mở CRM",
+            onActionClick = {
+                executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/leads")
+            }
+        )
+        HomeKpiStatStrip(
+            metrics = buildList {
+                add(HomeKpiMetric("Quá hạn", data.overdueCount.toString(), highlightDanger = data.overdueCount > 0))
+                add(HomeKpiMetric("Đến hạn hôm nay", data.dueTodayCount.toString()))
+                add(HomeKpiMetric("Hẹn hôm nay", data.todayAppointmentsCount.toString()))
+                add(HomeKpiMetric("Quá hạn 10 phút", data.slaBreachedCount.toString(), highlightDanger = data.slaBreachedCount > 0))
+                add(HomeKpiMetric("Hồ sơ mở", data.totalActiveCount.toString()))
+                if (data.mismatchOrDisputeCount > 0) {
+                    add(HomeKpiMetric("Lệch / Khiếu nại", data.mismatchOrDisputeCount.toString(), highlightDanger = true))
                 }
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HomeKpiChip("Quá hạn", data.overdueCount.toString(), highlightDanger = data.overdueCount > 0)
-            HomeKpiChip("Đến hạn hôm nay", data.dueTodayCount.toString())
-            HomeKpiChip("Lịch hẹn hôm nay", data.todayAppointmentsCount.toString())
-            HomeKpiChip("Quá hạn 10 phút", data.slaBreachedCount.toString(), highlightDanger = data.slaBreachedCount > 0)
-            HomeKpiChip("Tổng hồ sơ mở", data.totalActiveCount.toString())
-            if (data.mismatchOrDisputeCount > 0) {
-                HomeKpiChip("Lệch / Khiếu nại", data.mismatchOrDisputeCount.toString(), highlightDanger = true)
-            }
-        }
         data.disputeAttentionItems.take(4).forEach { attention ->
-            Column(
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.WarningBg)
-                    .padding(10.dp)
-                    .testTag("home_crm_dispute_attention_${attention.disputeId ?: attention.careCycleId ?: attention.fullName}"),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = buildString {
-                            append(attention.fullName)
-                            attention.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HrpStatusBadge(
-                        text = if (attention.itemKind == "OPEN_DISPUTE") {
-                            CrmContract.qldaDisputeStatusLabelVi(attention.qldaResponseStatus)
-                        } else {
-                            "Lệch tiếp nhận dự án"
-                        },
-                        containerColor = SemanticColors.ErrorBg,
-                        contentColor = SemanticColors.ErrorText
-                    )
-                }
-                val projectInfo = listOfNotNull(
-                    attention.targetProjectName?.let { "Dự kiến: $it" },
-                    attention.projectName?.let { "Thực tế: $it" },
-                    attention.actualRecruiterName?.let { "NVTD: $it" }
-                ).joinToString(" · ")
-                if (projectInfo.isNotBlank()) {
-                    Text(projectInfo, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
-                }
-                attention.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
-                    Text("Phản hồi QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextPrimary)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!attention.careCycleId.isNullOrBlank()) {
-                        HomeCompactCtaButton("Xử lý ngay") {
+                    .clickable {
+                        if (!attention.careCycleId.isNullOrBlank()) {
                             viewModel.openCrmHub(tab = "leads", careCycleId = attention.careCycleId)
-                        }
-                    } else {
-                        HomeCompactCtaButton("Mở khiếu nại") {
+                        } else {
                             viewModel.openCrmHub(tab = "leads", careCycleId = null)
                             viewModel.openCrmDisputesSheet()
                         }
                     }
+                    .padding(vertical = 8.dp)
+                    .testTag("home_crm_dispute_attention_${attention.disputeId ?: attention.careCycleId ?: attention.fullName}"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(attention.fullName)
+                                attention.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.TextPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        HrpStatusBadge(
+                            text = if (attention.itemKind == "OPEN_DISPUTE") {
+                                CrmContract.qldaDisputeStatusLabelVi(attention.qldaResponseStatus)
+                            } else {
+                                "Lệch dự án"
+                            },
+                            containerColor = SemanticColors.ErrorBg,
+                            contentColor = SemanticColors.ErrorText
+                        )
+                    }
+                    val projectInfo = listOfNotNull(
+                        attention.targetProjectName?.let { "Dự kiến: $it" },
+                        attention.projectName?.let { "Thực tế: $it" },
+                        attention.actualRecruiterName?.let { "NVTD: $it" }
+                    ).joinToString(" · ")
+                    if (projectInfo.isNotBlank()) {
+                        Text(projectInfo, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextMuted)
+                    }
+                    attention.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
+                        Text("Phản hồi QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                    }
                 }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
         data.items.take(4).forEach { item ->
             val phoneMasked = item.primaryPhone?.contains('*') == true
             val canDial = CrmContract.isDialablePhone(item.primaryPhone, phoneMasked, false)
             val isMutableStage = item.stage in setOf("NEW", "CONTACTING", "INTERVIEW_SCHEDULED")
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 12.dp)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .clickable { viewModel.openCrmHub(tab = "leads", careCycleId = item.careCycleId) }
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1170,133 +1192,108 @@ private fun HomeCrmOperateCardView(
                     Text(
                         text = item.fullName,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     HrpStatusBadge(
                         text = HomeContract.CRM_HOME_STAGE_LABELS[item.stage] ?: "Đang chăm sóc",
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
                 if (!item.primaryPhone.isNullOrBlank()) {
                     Text(
                         text = item.primaryPhone,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SemanticColors.TextMuted
                     )
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (item.protectionKind == "OFFBOARDING") {
-                        HrpStatusBadge("Bảo hộ NLĐ nghỉ", SemanticColors.InfoBg, SemanticColors.InfoText)
-                    } else if (item.protectionKind == "WEB") {
-                        HrpStatusBadge("Bảo hộ đơn Web", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
-                    }
-                    if (item.stopCareProposed) {
-                        HrpStatusBadge("Đề xuất ngừng chăm sóc", SemanticColors.WarningBg, SemanticColors.WarningText)
-                    }
-                    if (item.hasNewInboundTouch) {
-                        HrpStatusBadge("Tin nhắn mới", SemanticColors.SuccessBg, SemanticColors.SuccessText)
+                if (item.protectionKind == "OFFBOARDING" || item.protectionKind == "WEB" || item.stopCareProposed || item.hasNewInboundTouch) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (item.protectionKind == "OFFBOARDING") {
+                            HrpStatusBadge("Bảo hộ NLĐ nghỉ", SemanticColors.InfoBg, SemanticColors.InfoText)
+                        } else if (item.protectionKind == "WEB") {
+                            HrpStatusBadge("Bảo hộ đơn Web", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                        if (item.stopCareProposed) {
+                            HrpStatusBadge("Đề xuất ngừng CS", SemanticColors.WarningBg, SemanticColors.WarningText)
+                        }
+                        if (item.hasNewInboundTouch) {
+                            HrpStatusBadge("Tin nhắn mới", SemanticColors.SuccessBg, SemanticColors.SuccessText)
+                        }
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (canDial) {
-                        HomeCompactCtaButton(
-                            label = "Gọi",
-                            icon = Icons.Default.Call,
-                            testTag = "home_crm_call_${item.careCycleId}"
-                        ) {
-                            launchCrmDialer(
-                                context = context,
-                                viewModel = viewModel,
-                                careCycleId = item.careCycleId,
-                                leadName = item.fullName,
-                                rawPhone = item.primaryPhone,
-                                phoneMasked = phoneMasked,
-                                expectedVersion = item.version
-                            )
+                if (canDial || isMutableStage) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canDial) {
+                            HomeTonalInlineAction(
+                                label = "Gọi",
+                                icon = Icons.Default.Call,
+                                highlightPrimary = true,
+                                testTag = "home_crm_call_${item.careCycleId}"
+                            ) {
+                                launchCrmDialer(
+                                    context = context,
+                                    viewModel = viewModel,
+                                    careCycleId = item.careCycleId,
+                                    leadName = item.fullName,
+                                    rawPhone = item.primaryPhone,
+                                    phoneMasked = phoneMasked,
+                                    expectedVersion = item.version
+                                )
+                            }
                         }
-                    }
-                    if (isMutableStage) {
-                        HomeCompactCtaButton(
-                            label = "Ghi nhanh kết quả",
-                            icon = Icons.Default.EditNote,
-                            testTag = "home_crm_quicklog_${item.careCycleId}"
-                        ) {
-                            viewModel.openManualCrmQuickLog(
-                                careCycleId = item.careCycleId,
-                                leadName = item.fullName,
-                                phoneDisplay = item.primaryPhone.orEmpty(),
-                                expectedVersion = item.version
-                            )
-                        }
-                    } else {
-                        HomeCompactCtaButton("Chi tiết") {
-                            viewModel.openCrmHub(tab = "leads", careCycleId = item.careCycleId)
+                        if (isMutableStage) {
+                            HomeTonalInlineAction(
+                                label = "Ghi nhanh kết quả",
+                                icon = Icons.Default.EditNote,
+                                testTag = "home_crm_quicklog_${item.careCycleId}"
+                            ) {
+                                viewModel.openManualCrmQuickLog(
+                                    careCycleId = item.careCycleId,
+                                    leadName = item.fullName,
+                                    phoneDisplay = item.primaryPhone.orEmpty(),
+                                    expectedVersion = item.version
+                                )
+                            }
                         }
                     }
                 }
             }
         }
         data.inboxItems.take(4).forEach { conv ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Facebook" else "Zalo OA"
-                    Text(
-                        text = "$channelLabel · ${conv.contactFullName ?: conv.externalDisplayName ?: "Khách hàng"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (conv.slaBreached) {
-                        Text("Quá hạn 10 phút", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
-                    } else if (conv.unreadCount > 0) {
-                        Text("${conv.unreadCount} chưa đọc", style = MaterialTheme.typography.labelSmall, color = SemanticColors.WarningText)
-                    }
-                }
-                HomeCompactCtaButton("Trả lời") {
-                    viewModel.openCrmHub(tab = "inbox")
-                }
+            val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Facebook" else "Zalo OA"
+            val subText = when {
+                conv.slaBreached -> "Quá hạn 10 phút"
+                conv.unreadCount > 0 -> "${conv.unreadCount} chưa đọc"
+                else -> "Hộp thư đa kênh"
             }
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "$channelLabel · ${conv.contactFullName ?: conv.externalDisplayName ?: "Khách hàng"}",
+                subtitle = subText,
+                subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else if (conv.unreadCount > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
+                onClick = { viewModel.openCrmHub(tab = "inbox") }
+            )
         }
         data.managedProjectAppointments.take(4).forEach { appt ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(appt.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${appt.projectName ?: appt.projectId.orEmpty()} · ${HomeContract.formatShortDateVi(appt.scheduledAt)}",
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HomeCompactCtaButton("Xem lịch") {
-                    viewModel.openCrmHub(tab = "leads", careCycleId = appt.careCycleId)
-                }
-            }
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = appt.fullName,
+                subtitle = "${appt.projectName ?: appt.projectId.orEmpty()} · ${HomeContract.formatShortDateVi(appt.scheduledAt)}",
+                onClick = { viewModel.openCrmHub(tab = "leads", careCycleId = appt.careCycleId) }
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeCrmManageCardView(
     data: HomeCardCrmManage,
@@ -1315,110 +1312,95 @@ private fun HomeCrmManageCardView(
     ) {
         HomeCardHeaderRow(
             title = if (data.resolverOnlyMode) "Giải quyết khiếu nại ghi công" else "Điều hành & Đối soát CRM",
-            actions = {
+            actionLabel = if (data.resolverOnlyMode) "Khiếu nại mở" else "Quản lý CRM",
+            actionTestTag = if (data.resolverOnlyMode) "home_crm_resolver_open_disputes_cta" else null,
+            onActionClick = {
                 if (data.resolverOnlyMode) {
-                    HomeCompactCtaButton(
-                        label = "Khiếu nại mở",
-                        testTag = "home_crm_resolver_open_disputes_cta"
-                    ) {
-                        viewModel.openCrmHub(tab = "management")
-                        viewModel.openCrmDisputesSheet()
-                    }
+                    viewModel.openCrmHub(tab = "management")
+                    viewModel.openCrmDisputesSheet()
                 } else {
-                    HomeCompactCtaButton("Đối soát") {
-                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=reconcile")
-                    }
-                    HomeCompactCtaButton("Điều phối kho") {
-                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=queue")
-                    }
+                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=reconcile")
                 }
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (data.resolverOnlyMode) {
-                HomeKpiChip("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0)
+        HomeKpiStatStrip(
+            metrics = if (data.resolverOnlyMode) {
+                listOf(HomeKpiMetric("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0))
             } else {
-                HomeKpiChip("Kho Lead chung", data.commonPoolQueued.toString())
-                HomeKpiChip("Chờ gán hộp thư", data.inboxNeedsAssignmentCount.toString(), highlightDanger = data.inboxNeedsAssignmentCount > 0)
-                HomeKpiChip("Chờ đối soát", data.pendingReconcileCount.toString(), highlightDanger = data.pendingReconcileCount > 0)
-                HomeKpiChip("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0)
-                HomeKpiChip("Đề xuất ngừng chăm sóc", data.stopCareProposedCount.toString())
+                listOf(
+                    HomeKpiMetric("Kho chung", data.commonPoolQueued.toString()),
+                    HomeKpiMetric("Chờ gán thư", data.inboxNeedsAssignmentCount.toString(), highlightDanger = data.inboxNeedsAssignmentCount > 0),
+                    HomeKpiMetric("Chờ đối soát", data.pendingReconcileCount.toString(), highlightDanger = data.pendingReconcileCount > 0),
+                    HomeKpiMetric("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0),
+                    HomeKpiMetric("Ngừng CS", data.stopCareProposedCount.toString())
+                )
             }
-        }
+        )
         data.openDisputeItems.take(4).forEach { dispute ->
-            Column(
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp)
+                    .clickable {
+                        viewModel.openCrmHub(tab = "management")
+                        viewModel.openCrmDisputesSheet()
+                    }
+                    .padding(vertical = 8.dp)
                     .testTag("home_crm_manage_dispute_${dispute.disputeId}"),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(dispute.fullName)
+                                dispute.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.TextPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        HrpStatusBadge(
+                            text = CrmContract.qldaDisputeStatusLabelVi(dispute.qldaResponseStatus),
+                            containerColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorBg else SemanticColors.WarningBg,
+                            contentColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorText else SemanticColors.WarningText
+                        )
+                    }
                     Text(
-                        text = buildString {
-                            append(dispute.fullName)
-                            dispute.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
+                        text = "NVTV: ${dispute.claimantDisplayName} · Dự án: ${dispute.projectName ?: dispute.employeeCode}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SemanticColors.TextMuted
                     )
-                    HrpStatusBadge(
-                        text = CrmContract.qldaDisputeStatusLabelVi(dispute.qldaResponseStatus),
-                        containerColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorBg else SemanticColors.WarningBg,
-                        contentColor = if (dispute.qldaResponseStatus == "DECLINED") SemanticColors.ErrorText else SemanticColors.WarningText
-                    )
+                    dispute.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
+                        Text("QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                    }
                 }
-                Text(
-                    text = "NVTV: ${dispute.claimantDisplayName} · Dự án: ${dispute.projectName ?: dispute.employeeCode}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
                 )
-                dispute.qldaResponseNote?.takeIf { it.isNotBlank() }?.let { note ->
-                    Text("QLDA: $note", style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
-                }
-                HomeCompactCtaButton("Mở duyệt khiếu nại") {
-                    viewModel.openCrmHub(tab = "management")
-                    viewModel.openCrmDisputesSheet()
-                }
             }
         }
         if (!data.resolverOnlyMode) {
             data.reconcileItems.take(4).forEach { item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hrpMutedTile(cornerRadius = 10.dp)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = HomeContract.RECONCILE_TIER_LABELS[item.matchTier] ?: "Chờ đối soát",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    HomeCompactCtaButton("Mở đối soát") {
-                        viewModel.openCrmHub(tab = "management")
-                    }
-                }
+                HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+                HomeTappableRowItem(
+                    title = item.fullName,
+                    subtitle = HomeContract.RECONCILE_TIER_LABELS[item.matchTier] ?: "Chờ đối soát",
+                    onClick = { viewModel.openCrmHub(tab = "management") }
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeRecruitOpsCardView(
     data: HomeCardRecruitOps,
@@ -1438,52 +1420,61 @@ private fun HomeRecruitOpsCardView(
     ) {
         HomeCardHeaderRow(
             title = "Vận hành Tuyển dụng & QLDA",
-            actions = {
-                if (canDirectEntry) {
-                    HomeCompactCtaButton("+ Nhập hồ sơ") {
-                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/direct-entry")
-                    }
-                }
-                HomeCompactCtaButton(if (data.isProjectManager) "+ Đăng tin" else "Tin đang tuyển") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/recruitment-posts")
-                }
+            actionLabel = if (canDirectEntry) "+ Nhập hồ sơ" else "Tin tuyển dụng",
+            onActionClick = {
+                val target = if (canDirectEntry) "/direct-entry" else "/recruitment-posts"
+                executeHomeRouteAction(context, actor, viewModel, serverUrl, target)
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HomeKpiChip("Tuyển tuần", data.myHiredWeekCount.toString())
-            HomeKpiChip("Tuyển tháng", data.myHiredMonthCount.toString())
-            HomeKpiChip("Chờ xác nhận", data.pendingConfirmationCount.toString())
-            HomeKpiChip("Cần rà soát CCCD", data.cccdNeedsReviewCount.toString(), highlightDanger = data.cccdNeedsReviewCount > 0)
-            HomeKpiChip("Điều chuyển", data.transferUnreadCount.toString(), highlightDanger = data.transferUnreadCount > 0)
-        }
+        HomeKpiStatStrip(
+            metrics = listOf(
+                HomeKpiMetric("Tuyển tuần", data.myHiredWeekCount.toString()),
+                HomeKpiMetric("Tuyển tháng", data.myHiredMonthCount.toString()),
+                HomeKpiMetric("Chờ xác nhận", data.pendingConfirmationCount.toString()),
+                HomeKpiMetric(
+                    label = "Rà soát CCCD",
+                    value = data.cccdNeedsReviewCount.toString(),
+                    highlightDanger = data.cccdNeedsReviewCount > 0,
+                    onClick = if (data.cccdNeedsReviewCount > 0) {
+                        { executeHomeRouteAction(context, actor, viewModel, serverUrl, "/dashboard?tab=cccd-review") }
+                    } else null
+                ),
+                HomeKpiMetric(
+                    label = "Điều chuyển",
+                    value = data.transferUnreadCount.toString(),
+                    highlightDanger = data.transferUnreadCount > 0,
+                    onClick = if (data.transferUnreadCount > 0) {
+                        { executeHomeRouteAction(context, actor, viewModel, serverUrl, "/direct-entry/workers?scope=managed") }
+                    } else null
+                )
+            )
+        )
         var rejectHandoffTarget by remember { mutableStateOf<CrmPendingHandoffItem?>(null) }
         var rejectHandoffReason by remember { mutableStateOf("") }
         var declineDisputeTarget by remember { mutableStateOf<CrmQldaPendingDisputeItem?>(null) }
         var declineDisputeNote by remember { mutableStateOf("") }
 
         data.pendingItems.take(4).forEach { item ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             if (item.isTemporaryLoan) {
                 val loanTargetId = item.targetEntryId?.trim().orEmpty()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.InfoBg)
-                        .padding(10.dp)
+                        .padding(vertical = 8.dp)
                         .testTag("home_recruit_loan_item_${loanTargetId.ifBlank { item.entryId }}"),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = "${item.workerName} (${item.employeeCode})",
                         style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
                     )
                     Text(
                         text = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Đề nghị tăng cường tạm thời",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         color = SemanticColors.InfoText
                     )
                     val routeLine = listOfNotNull(
@@ -1491,11 +1482,12 @@ private fun HomeRecruitOpsCardView(
                         (item.targetProjectName ?: item.projectName)?.let { "Tăng cường: $it" }
                     ).joinToString(" → ")
                     if (routeLine.isNotBlank()) {
-                        Text(routeLine, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextSecondary)
+                        Text(routeLine, style = MaterialTheme.typography.labelSmall, color = SemanticColors.TextMuted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HomeCompactCtaButton(
+                        HomeTonalInlineAction(
                             label = "Đồng ý tăng cường",
+                            highlightPrimary = true,
                             testTag = "home_loan_approve_$loanTargetId"
                         ) {
                             if (loanTargetId.isNotEmpty()) {
@@ -1508,7 +1500,7 @@ private fun HomeRecruitOpsCardView(
                                 viewModel.openTemporaryLoanDecisionFromHomeItem(item)
                             }
                         }
-                        HomeCompactCtaButton(
+                        HomeTonalInlineAction(
                             label = "Từ chối tăng cường",
                             testTag = "home_loan_reject_$loanTargetId"
                         ) {
@@ -1517,69 +1509,55 @@ private fun HomeRecruitOpsCardView(
                     }
                 }
             } else {
-                val ctaLabel = when (item.issueKind) {
-                    "TRANSFER_NOTIFICATION" -> "Mở & Cho nghỉ"
-                    "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "Rà soát"
-                    else -> "Xem hồ sơ"
-                }
                 val targetPath = when (item.issueKind) {
                     "TRANSFER_NOTIFICATION" -> "/direct-entry/workers?scope=managed"
                     "CCCD_MISMATCH", "CCCD_QR_UNREADABLE", "CCCD_PENDING" -> "/dashboard?tab=cccd-review"
                     else -> "/direct-entry/workers?scope=recruited"
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hrpMutedTile(cornerRadius = 10.dp)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${item.workerName} (${item.employeeCode})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Chờ xác nhận đầu vào",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SemanticColors.WarningText
-                        )
-                    }
-                    HomeCompactCtaButton(ctaLabel) {
-                        executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath)
-                    }
-                }
+                HomeTappableRowItem(
+                    title = "${item.workerName} (${item.employeeCode})",
+                    subtitle = HomeContract.RECRUIT_ISSUE_LABELS[item.issueKind] ?: "Chờ xác nhận đầu vào",
+                    subtitleColor = SemanticColors.WarningText,
+                    onClick = { executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath) }
+                )
             }
         }
         data.crmPendingHandoffs?.takeIf { it.actionableTotalCount > 0 || it.items.isNotEmpty() || it.qldaDisputes.isNotEmpty() }?.let { handoffs ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp)
+                    .padding(vertical = 6.dp)
                     .testTag("home_recruit_crm_handoffs_section"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.openCrmHandoffsSheet() },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Bàn giao CRM & Khiếu nại QLDA (${handoffs.actionableTotalCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge.tabularNums(),
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
-                    HomeCompactCtaButton("Xem hàng đợi") {
-                        viewModel.openCrmHandoffsSheet()
-                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 handoffs.items.take(4).forEach { h ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(SemanticColors.SurfaceLight, RoundedCornerShape(8.dp))
-                            .padding(8.dp),
+                            .hrpMutedTile(cornerRadius = 10.dp)
+                            .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -1588,18 +1566,18 @@ private fun HomeRecruitOpsCardView(
                                 h.workerCode?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "Dự án: ${h.targetProjectName ?: h.targetProjectId} · NVTV: ${h.advisorDisplayName}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SemanticColors.TextSecondary
+                            color = SemanticColors.TextMuted
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            HomeCompactCtaButton("Tiếp nhận") {
+                            HomeTonalInlineAction("Tiếp nhận", highlightPrimary = true) {
                                 viewModel.acceptCrmHandoffToNewEntry(h)
                             }
-                            HomeCompactCtaButton("Từ chối") {
+                            HomeTonalInlineAction("Từ chối") {
                                 rejectHandoffTarget = h
                                 rejectHandoffReason = ""
                             }
@@ -1610,14 +1588,14 @@ private fun HomeRecruitOpsCardView(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(SemanticColors.WarningBg, RoundedCornerShape(8.dp))
-                            .padding(8.dp),
+                            .hrpMutedTile(cornerRadius = 10.dp, containerColor = SemanticColors.WarningBg)
+                            .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "Khiếu nại: ${d.fullName}${d.workerCode?.let { " · $it" }.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "NVTV: ${d.claimantDisplayName} · ${d.reason}",
@@ -1627,10 +1605,10 @@ private fun HomeRecruitOpsCardView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            HomeCompactCtaButton("Đã xử lý") {
+                            HomeTonalInlineAction("Đã xử lý", highlightPrimary = true) {
                                 viewModel.submitQldaDisputeResponse(d.disputeId, "HANDLED")
                             }
-                            HomeCompactCtaButton("Từ chối") {
+                            HomeTonalInlineAction("Từ chối") {
                                 declineDisputeTarget = d
                                 declineDisputeNote = ""
                             }
@@ -1702,56 +1680,31 @@ private fun HomeRecruitOpsCardView(
             )
         }
         data.qldaSalaryAdvanceAttention?.items?.take(4)?.forEach { adv ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${adv.workerName} · ${HomeContract.formatVndVi(adv.requestedAmountVnd)}",
-                        style = MaterialTheme.typography.bodySmall.tabularNums(),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = HomeContract.formatSalaryAdvanceStateVi(adv.requestState, adv.evidenceReviewState),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SemanticColors.WarningText
-                    )
-                }
-                HomeCompactCtaButton("Xử lý") {
-                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/salary-advances")
-                }
-            }
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "${adv.workerName} · ${HomeContract.formatVndVi(adv.requestedAmountVnd)}",
+                subtitle = HomeContract.formatSalaryAdvanceStateVi(adv.requestState, adv.evidenceReviewState),
+                subtitleColor = SemanticColors.WarningText,
+                onClick = { executeHomeRouteAction(context, actor, viewModel, serverUrl, "/salary-advances") }
+            )
         }
         data.workerAttendanceAnomalies?.takeIf { it.openCount > 0 }?.let { anom ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Bất thường chấm công NLĐ: ${anom.openCount} mục",
-                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                    modifier = Modifier.weight(1f)
-                )
-                HomeWebFallbackButton {
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "Bất thường chấm công NLĐ",
+                subtitle = "${anom.openCount} mục cần xử lý trên Web",
+                subtitleColor = SemanticColors.WarningText,
+                isExternalWeb = true,
+                onClick = {
                     openBiWebCustomTab(context, serverUrl, "/attendance/workers") {
                         viewModel.showBanner(it, isError = true)
                     }
                 }
-            }
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeManagerPeopleCardView(
     data: HomeCardManagerPeople,
@@ -1770,96 +1723,56 @@ private fun HomeManagerPeopleCardView(
     ) {
         HomeCardHeaderRow(
             title = "Quản lý Nhân sự & Phê duyệt",
-            actions = {
+            actionLabel = when {
+                data.canApproveLeave -> "Duyệt phép"
+                data.canViewAttendanceReport || data.canViewLeaveAdmin -> "Mở Web"
+                else -> null
+            },
+            onActionClick = {
                 if (data.canApproveLeave) {
-                    HomeCompactCtaButton("Duyệt phép") {
-                        executeHomeRouteAction(context, actor, viewModel, serverUrl, "/leave?tab=approvals")
-                    }
-                }
-                if (data.canViewLeaveAdmin || data.canViewAttendanceReport) {
+                    executeHomeRouteAction(context, actor, viewModel, serverUrl, "/leave?tab=approvals")
+                } else {
                     val webTarget = if (data.canViewAttendanceReport) "/admin/attendance" else "/leave/admin"
-                    HomeWebFallbackButton {
-                        openBiWebCustomTab(context, serverUrl, webTarget) {
-                            viewModel.showBanner(it, isError = true)
-                        }
+                    openBiWebCustomTab(context, serverUrl, webTarget) {
+                        viewModel.showBanner(it, isError = true)
                     }
                 }
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HomeKpiChip("Chờ duyệt phép", data.leavePendingCount.toString(), highlightDanger = data.leavePendingCount > 0)
-            HomeKpiChip("Chờ duyệt giải trình", data.explanationPendingCount.toString(), highlightDanger = data.explanationPendingCount > 0)
-            HomeKpiChip("Chờ duyệt báo cáo", data.workReportPendingCount.toString(), highlightDanger = data.workReportPendingCount > 0)
+        HomeKpiStatStrip(
+            metrics = listOf(
+                HomeKpiMetric("Duyệt phép", data.leavePendingCount.toString(), highlightDanger = data.leavePendingCount > 0),
+                HomeKpiMetric("Giải trình", data.explanationPendingCount.toString(), highlightDanger = data.explanationPendingCount > 0),
+                HomeKpiMetric("Duyệt báo cáo", data.workReportPendingCount.toString(), highlightDanger = data.workReportPendingCount > 0)
+            )
+        )
+        data.leavePendingItems.take(3).forEach { item ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = item.employeeName,
+                subtitle = "${HomeContract.LEAVE_PAY_LABELS[item.payTreatment] ?: "Nghỉ phép"} · ${HomeContract.formatHalfDaysVi(item.requestedUnits)}",
+                onClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.LEAVE_APPROVAL) }
+            )
         }
-        data.leavePendingItems.take(4).forEach { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.employeeName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${HomeContract.LEAVE_PAY_LABELS[item.payTreatment] ?: "Nghỉ phép"} · ${HomeContract.formatHalfDaysVi(item.requestedUnits)}",
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HomeCompactCtaButton("Duyệt phép") {
-                    viewModel.selectAttendanceSubTab(AttendanceAreaTab.LEAVE_APPROVAL)
-                }
-            }
+        data.explanationPendingItems.take(3).forEach { item ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = item.employeeName,
+                subtitle = "${HomeContract.SLOT_STATUS_LABELS[item.originalSlotStatus] ?: "Cần giải trình"} · ${HomeContract.formatShortDateVi(item.businessDate)}",
+                onClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.EXPLANATION_APPROVAL) }
+            )
         }
-        data.explanationPendingItems.take(4).forEach { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.employeeName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${HomeContract.SLOT_STATUS_LABELS[item.originalSlotStatus] ?: "Cần giải trình"} · ${HomeContract.formatShortDateVi(item.businessDate)}",
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HomeCompactCtaButton("Duyệt giải trình") {
-                    viewModel.selectAttendanceSubTab(AttendanceAreaTab.EXPLANATION_APPROVAL)
-                }
-            }
-        }
-        data.workReportPendingItems.take(4).forEach { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("${item.assigneeName} · ${item.templateName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(item.periodKey, style = MaterialTheme.typography.labelSmall.tabularNums(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                HomeCompactCtaButton("Duyệt báo cáo") {
-                    viewModel.navigateTo(MainDestination.WORK_REPORTS)
-                }
-            }
+        data.workReportPendingItems.take(3).forEach { item ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "${item.assigneeName} · ${item.templateName}",
+                subtitle = HomeContract.formatPeriodKeyVi(item.periodKey),
+                onClick = { viewModel.navigateTo(MainDestination.WORK_REPORTS) }
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeAttendanceSelfCardView(
     data: HomeCardAttendanceSelf,
@@ -1878,95 +1791,130 @@ private fun HomeAttendanceSelfCardView(
     ) {
         HomeCardHeaderRow(
             title = "Công việc & Cá nhân",
-            actions = {
-                HomeCompactCtaButton("Chấm công") {
-                    viewModel.selectAttendanceSubTab(AttendanceAreaTab.CHECK_IN)
-                }
-                if (canAccessLeave) {
-                    HomeCompactCtaButton("Nghỉ phép") {
-                        viewModel.selectAttendanceSubTab(AttendanceAreaTab.LEAVE_REQUEST)
-                    }
-                }
-            }
+            actionLabel = "Chấm công",
+            onActionClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.CHECK_IN) }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HomeKpiChip(
-                label = "Hôm nay",
-                value = if (data.todayCheckin.checkedIn) "${data.todayCheckin.checkinCount} lượt" else "Chưa chấm",
-                highlightDanger = !data.todayCheckin.checkedIn
-            )
-            HomeKpiChip("Ngày công tháng", "${data.monthAttendance.checkedInDays} ngày")
-            HomeKpiChip(
-                label = "Phép còn lại",
-                value = if (data.leave.profileConfigured) HomeContract.formatHalfDaysVi(data.leave.availableUnits) else "Chưa thiết lập"
-            )
-        }
-        if (canAccessLeave && (data.myExplanations.todayEligibleMissingOrLateCount > 0 || data.myExplanations.pendingCount > 0)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Giải trình chấm công: ${data.myExplanations.todayEligibleMissingOrLateCount} cần gửi · ${data.myExplanations.pendingCount} chờ duyệt",
-                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                    modifier = Modifier.weight(1f)
+        HomeKpiStatStrip(
+            metrics = listOf(
+                HomeKpiMetric(
+                    label = "Hôm nay",
+                    value = if (data.todayCheckin.checkedIn) "${data.todayCheckin.checkinCount} lượt" else "Chưa chấm",
+                    highlightDanger = !data.todayCheckin.checkedIn,
+                    onClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.CHECK_IN) }
+                ),
+                HomeKpiMetric(
+                    label = "Ngày công tháng",
+                    value = "${data.monthAttendance.checkedInDays} ngày"
+                ),
+                HomeKpiMetric(
+                    label = "Phép còn lại",
+                    value = if (data.leave.profileConfigured) HomeContract.formatHalfDaysVi(data.leave.availableUnits) else "Chưa cài",
+                    onClick = if (canAccessLeave) {
+                        { viewModel.selectAttendanceSubTab(AttendanceAreaTab.LEAVE_REQUEST) }
+                    } else null
                 )
-                HomeCompactCtaButton("Giải trình công") {
-                    viewModel.selectAttendanceSubTab(AttendanceAreaTab.EXPLANATION)
-                }
-            }
+            )
+        )
+        if (canAccessLeave && (data.myExplanations.todayEligibleMissingOrLateCount > 0 || data.myExplanations.pendingCount > 0)) {
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "Giải trình chấm công",
+                subtitle = "${data.myExplanations.todayEligibleMissingOrLateCount} cần gửi · ${data.myExplanations.pendingCount} chờ duyệt",
+                subtitleColor = if (data.myExplanations.todayEligibleMissingOrLateCount > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
+                onClick = { viewModel.selectAttendanceSubTab(AttendanceAreaTab.EXPLANATION) }
+            )
         }
-        if (data.myWorkReports.hasObligations) {
-            data.myWorkReports.items.take(3).forEach { wr ->
+        if (data.myWorkReports.hasObligations && data.myWorkReports.items.isNotEmpty()) {
+            val visibleReports = data.myWorkReports.items.take(2)
+            val totalReportCount = maxOf(data.myWorkReports.items.size, data.myWorkReports.activeCount)
+            visibleReports.forEach { wr ->
                 val stateLabel = if (wr.isOverdue) "Quá hạn"
                 else HomeContract.WORK_REPORT_STATE_LABELS[wr.submissionState] ?: wr.submissionState
+                val formattedDate = HomeContract.formatPeriodKeyVi(wr.periodKey)
+                HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+                HomeTappableRowItem(
+                    title = wr.templateName,
+                    subtitle = "$stateLabel · $formattedDate",
+                    subtitleColor = if (wr.isOverdue || wr.submissionState == "REJECTED") SemanticColors.ErrorText else SemanticColors.TextMuted,
+                    onClick = { viewModel.navigateTo(MainDestination.WORK_REPORTS) },
+                    testTag = "home_work_report_row_${wr.obligationId}"
+                )
+            }
+            if (totalReportCount > visibleReports.size) {
+                HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .hrpMutedTile(cornerRadius = 10.dp)
-                        .padding(10.dp),
+                        .clickable { viewModel.navigateTo(MainDestination.WORK_REPORTS) }
+                        .padding(vertical = 8.dp)
+                        .testTag("home_work_reports_view_all_row"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(wr.templateName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Text("$stateLabel · ${wr.periodKey}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    HomeCompactCtaButton(if (wr.submissionState == "REJECTED") "Sửa & nộp lại" else "Mở") {
-                        viewModel.navigateTo(MainDestination.WORK_REPORTS)
-                    }
+                    Text(
+                        text = "Xem tất cả báo cáo ($totalReportCount)",
+                        style = MaterialTheme.typography.labelMedium.tabularNums(),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
-        HorizontalDivider(color = SemanticColors.SurfaceBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenBulletins)
+                .padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Bản tin HRPartner (${data.bulletins.unreadCount} mới)", style = MaterialTheme.typography.labelLarge.tabularNums(), fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Bản tin HRPartner",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SemanticColors.TextPrimary
+                )
+                Text(
+                    text = if (data.bulletins.unreadCount > 0) "${data.bulletins.unreadCount} bản tin mới" else "Không có tin mới",
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                    color = if (data.bulletins.unreadCount > 0) MaterialTheme.colorScheme.primary else SemanticColors.TextMuted
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (data.bulletins.unreadCount > 0) {
-                    TextButton(onClick = { viewModel.markAllHomeBulletinsReadAndRefresh() }) {
-                        Text("Đọc tất cả", style = MaterialTheme.typography.labelSmall)
-                    }
+                    Text(
+                        text = "Đọc tất cả",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { viewModel.markAllHomeBulletinsReadAndRefresh() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                 }
-                TextButton(onClick = onOpenBulletins) {
-                    Text("Xem kho tin", style = MaterialTheme.typography.labelSmall)
-                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Xem kho tin",
+                    tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomePartnerFinanceCardView(
     data: HomeCardPartnerFinance,
@@ -1985,61 +1933,47 @@ private fun HomePartnerFinanceCardView(
     ) {
         HomeCardHeaderRow(
             title = "Tài chính Đối tác & Ứng lương",
-            actions = {
+            actionLabel = "Mở Web",
+            onActionClick = {
                 val targetPath = if (data.vendorFinance != null) "/finance/vendors" else "/salary-advances"
-                HomeWebFallbackButton {
-                    openBiWebCustomTab(context, serverUrl, targetPath) {
-                        viewModel.showBanner(it, isError = true)
-                    }
+                openBiWebCustomTab(context, serverUrl, targetPath) {
+                    viewModel.showBanner(it, isError = true)
                 }
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            data.vendorFinance?.let { vf ->
-                HomeKpiChip("Quá hạn đối tác", HomeContract.formatVndVi(vf.overduePayableMinor), highlightDanger = vf.overdueEntryCount > 0)
-                HomeKpiChip("Đến hạn hôm nay", HomeContract.formatVndVi(vf.dueTodayPayableMinor))
+        HomeKpiStatStrip(
+            metrics = buildList {
+                data.vendorFinance?.let { vf ->
+                    add(HomeKpiMetric("Quá hạn đối tác", HomeContract.formatVndVi(vf.overduePayableMinor), highlightDanger = vf.overdueEntryCount > 0))
+                    add(HomeKpiMetric("Đến hạn hôm nay", HomeContract.formatVndVi(vf.dueTodayPayableMinor)))
+                }
+                data.salaryAdvanceAccountant?.let { sa ->
+                    add(HomeKpiMetric("Ứng lương mở", "${sa.openCount} đơn", highlightDanger = sa.openCount > 0))
+                    add(HomeKpiMetric("Chờ đối chiếu", "${sa.pendingReviewCount} đơn"))
+                }
             }
-            data.salaryAdvanceAccountant?.let { sa ->
-                HomeKpiChip("Ứng lương mở", "${sa.openCount} đơn", highlightDanger = sa.openCount > 0)
-                HomeKpiChip("Chờ đối chiếu", "${sa.pendingReviewCount} đơn")
-            }
-        }
+        )
         data.vendorFinance?.hotSubledgers?.take(4)?.forEach { ledger ->
             val targetPath = if (ledger.partnerKind == "VENDOR") {
                 "/finance/vendors/${Uri.encode(ledger.partnerId)}"
             } else {
                 "/finance/vendors"
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .hrpMutedTile(cornerRadius = 10.dp)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(ledger.partnerDisplayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${HomeContract.DUE_STATUS_LABELS[ledger.dueStatus] ?: "Phải trả"} · ${HomeContract.formatVndVi(ledger.currentBalanceMinor)}",
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HomeWebFallbackButton {
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = ledger.partnerDisplayName,
+                subtitle = "${HomeContract.DUE_STATUS_LABELS[ledger.dueStatus] ?: "Phải trả"} · ${HomeContract.formatVndVi(ledger.currentBalanceMinor)}",
+                isExternalWeb = true,
+                onClick = {
                     openBiWebCustomTab(context, serverUrl, targetPath) {
                         viewModel.showBanner(it, isError = true)
                     }
                 }
-            }
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeAdminCardView(
     data: HomeCardAdmin,
@@ -2058,27 +1992,25 @@ private fun HomeAdminCardView(
     ) {
         HomeCardHeaderRow(
             title = "Quản trị Hệ thống",
-            actions = {
-                HomeWebFallbackButton {
-                    openBiWebCustomTab(context, serverUrl, "/admin/organization/persons") {
-                        viewModel.showBanner(it, isError = true)
-                    }
+            actionLabel = "Mở Web",
+            onActionClick = {
+                openBiWebCustomTab(context, serverUrl, "/admin/organization/persons") {
+                    viewModel.showBanner(it, isError = true)
                 }
             }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HomeKpiChip(
-                label = "Bảo trì BI",
-                value = if (data.maintenance.biEnabled) "Đang bật" else "Hoạt động",
-                highlightDanger = data.maintenance.biEnabled
+        HomeKpiStatStrip(
+            metrics = listOf(
+                HomeKpiMetric(
+                    label = "Bảo trì BI",
+                    value = if (data.maintenance.biEnabled) "Đang bật" else "Hoạt động",
+                    highlightDanger = data.maintenance.biEnabled
+                ),
+                HomeKpiMetric("Tài khoản", "${data.activeUsersCount}/${data.totalUsersCount}"),
+                HomeKpiMetric("Chưa gắn NS", data.unlinkedActiveUsersCount.toString()),
+                HomeKpiMetric("Đối soát ĐD", data.openReviewHoldsCount.toString(), highlightDanger = data.openReviewHoldsCount > 0)
             )
-            HomeKpiChip("Tài khoản hoạt động", "${data.activeUsersCount}/${data.totalUsersCount}")
-            HomeKpiChip("Chưa gắn nhân sự", data.unlinkedActiveUsersCount.toString())
-            HomeKpiChip("Đối soát định danh", data.openReviewHoldsCount.toString(), highlightDanger = data.openReviewHoldsCount > 0)
-        }
+        )
     }
 }
 
@@ -2087,7 +2019,6 @@ private fun HomeAdminCardView(
  * Renders aggregate workforce, CRM 30d funnel, omnichannel, and finance counts ONLY.
  * Never renders names, phones, CCCDs, emails, codes, or the literal token `"0-PII"`.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeBod0PiiCardView(
     data: HomeCardBod0Pii,
@@ -2107,26 +2038,20 @@ private fun HomeBod0PiiCardView(
     ) {
         HomeCardHeaderRow(
             title = "Tổng hợp Điều hành Ban Giám đốc",
-            actions = {
-                if (canViewReporting) {
-                    HomeCompactCtaButton("Báo cáo chuyên sâu") {
-                        viewModel.setHomeOverviewMode("reporting")
-                    }
-                }
-            }
+            actionLabel = if (canViewReporting) "Báo cáo" else null,
+            onActionClick = { viewModel.setHomeOverviewMode("reporting") }
         )
         data.workforce3Channels?.let { wf ->
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HomeKpiChip("Tuyển mới 30 ngày", wf.hired30dTotal.toString())
-                HomeKpiChip("Đang làm việc", wf.workingOnCount.toString())
-                HomeKpiChip("Chờ nhận việc", wf.waitingPendingCount.toString())
-                wf.d7RetentionPct?.let {
-                    HomeKpiChip("Giữ chân 7 ngày", "${String.format(Locale.US, "%.1f", it)}%")
+            HomeKpiStatStrip(
+                metrics = buildList {
+                    add(HomeKpiMetric("Tuyển mới 30N", wf.hired30dTotal.toString()))
+                    add(HomeKpiMetric("Đang làm việc", wf.workingOnCount.toString()))
+                    add(HomeKpiMetric("Chờ nhận việc", wf.waitingPendingCount.toString()))
+                    wf.d7RetentionPct?.let {
+                        add(HomeKpiMetric("Giữ chân 7N", "${String.format(Locale.US, "%.1f", it)}%"))
+                    }
                 }
-            }
+            )
             wf.channels.forEach { ch ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2134,56 +2059,51 @@ private fun HomeBod0PiiCardView(
                 ) {
                     Text(
                         text = HomeContract.BOD_CHANNEL_KEY_LABELS[ch.channelKey] ?: ch.channelKey,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextSecondary
                     )
                     Text(
                         text = "30 ngày: ${ch.hired30d} · Đang làm: ${ch.workingOn}",
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
                     )
                 }
             }
         }
         data.crm30dAndOmnichannel?.let { crm ->
-            HorizontalDivider(color = SemanticColors.SurfaceBorder)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HomeKpiChip("Chu kỳ CRM 30 ngày", crm.totalCycles30d.toString())
-                HomeKpiChip("Hẹn phỏng vấn", crm.interviewScheduled30d.toString())
-                HomeKpiChip("Đã chuyển đổi", crm.converted30d.toString())
-                HomeKpiChip("Tỷ lệ chuyển đổi", "${String.format(Locale.US, "%.1f", crm.conversionRatePct)}%")
-            }
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeKpiStatStrip(
+                metrics = listOf(
+                    HomeKpiMetric("Chu kỳ CRM 30N", crm.totalCycles30d.toString()),
+                    HomeKpiMetric("Hẹn PV", crm.interviewScheduled30d.toString()),
+                    HomeKpiMetric("Chuyển đổi", crm.converted30d.toString()),
+                    HomeKpiMetric("Tỷ lệ CĐ", "${String.format(Locale.US, "%.1f", crm.conversionRatePct)}%")
+                )
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HomeCompactCtaButton("Báo cáo hiệu suất") {
+                HomeTonalInlineAction("Báo cáo hiệu suất") {
                     executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=analytics")
                 }
                 if (crm.canEditDispatchWeights) {
-                    HomeCompactCtaButton("Trọng số chia Lead") {
+                    HomeTonalInlineAction("Trọng số chia Lead") {
                         executeHomeRouteAction(context, actor, viewModel, serverUrl, "/crm/management?tab=weights")
                     }
                 }
             }
         }
         data.vendorFinanceOverdue?.let { vf ->
-            HorizontalDivider(color = SemanticColors.SurfaceBorder)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Công nợ quá hạn: ${HomeContract.formatVndVi(vf.totalOverduePayableMinor)}",
-                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                    fontWeight = FontWeight.SemiBold
-                )
-                HomeWebFallbackButton {
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "Công nợ quá hạn",
+                subtitle = HomeContract.formatVndVi(vf.totalOverduePayableMinor),
+                isExternalWeb = true,
+                onClick = {
                     openBiWebCustomTab(context, serverUrl, "/finance/reports") {
                         viewModel.showBanner(it, isError = true)
                     }
                 }
-            }
+            )
         }
     }
 }
@@ -2197,7 +2117,7 @@ private fun RenderQuietHomeCardBar(
     serverUrl: String
 ) {
     val context = LocalContext.current
-    val (title, ctaLabel, targetPath, isWebOnly) = when (card.id) {
+    val (title, _, targetPath, isWebOnly) = when (card.id) {
         "card_crm_operate" -> QuietCardMeta("Chăm sóc hồ sơ CRM", "Hồ sơ & Chăm sóc", "/crm/leads", false)
         "card_crm_manage" -> QuietCardMeta("Điều hành CRM", "Mở Quản lý CRM", "/crm/management", false)
         "card_recruit_ops" -> QuietCardMeta("Vận hành Tuyển dụng", "Tin tuyển dụng", "/recruitment-posts", false)
@@ -2214,24 +2134,33 @@ private fun RenderQuietHomeCardBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .hrpCardSurface()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clickable {
+                if (isWebOnly) {
+                    openBiWebCustomTab(context, serverUrl, targetPath) {
+                        viewModel.showBanner(it, isError = true)
+                    }
+                } else {
+                    executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath)
+                }
+            }
+            .padding(horizontal = 14.dp, vertical = 13.dp)
             .testTag("home_quiet_${card.id}"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        if (isWebOnly) {
-            HomeWebFallbackButton {
-                openBiWebCustomTab(context, serverUrl, targetPath) {
-                    viewModel.showBanner(it, isError = true)
-                }
-            }
-        } else {
-            HomeCompactCtaButton(ctaLabel) {
-                executeHomeRouteAction(context, actor, viewModel, serverUrl, targetPath)
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = SemanticColors.TextPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = if (isWebOnly) Icons.AutoMirrored.Filled.OpenInNew else Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = SemanticColors.TextMuted.copy(alpha = 0.75f),
+            modifier = Modifier.size(if (isWebOnly) 15.dp else 18.dp)
+        )
     }
 }
 
@@ -2242,10 +2171,19 @@ private data class QuietCardMeta(
     val isWebOnly: Boolean
 )
 
+private data class HomeKpiMetric(
+    val label: String,
+    val value: String,
+    val highlightDanger: Boolean = false,
+    val onClick: (() -> Unit)? = null
+)
+
 @Composable
 private fun HomeCardHeaderRow(
     title: String,
-    actions: @Composable () -> Unit
+    actionLabel: String? = null,
+    actionTestTag: String? = null,
+    onActionClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -2254,41 +2192,180 @@ private fun HomeCardHeaderRow(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
             fontWeight = FontWeight.Bold,
+            color = SemanticColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            actions()
+        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onActionClick)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .then(if (actionTestTag != null) Modifier.testTag(actionTestTag) else Modifier)
+            )
         }
     }
 }
 
+/**
+ * Borderless 3-column typographic KPI stat strip (`tabular-nums`):
+ * highlights non-zero alerts with subtle semantic tint/text instead of mini bordered boxes.
+ */
 @Composable
-private fun HomeKpiChip(
-    label: String,
-    value: String,
-    highlightDanger: Boolean = false
+private fun HomeKpiStatStrip(
+    metrics: List<HomeKpiMetric>
 ) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (highlightDanger) SemanticColors.ErrorBg else SemanticColors.SurfaceSubtle,
-        border = BorderStroke(1.dp, SemanticColors.SurfaceBorder)
+    if (metrics.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+        metrics.chunked(3).forEach { rowMetrics ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                rowMetrics.forEach { metric ->
+                    val cellMod = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (metric.highlightDanger) {
+                                Modifier.background(SemanticColors.ErrorBg.copy(alpha = 0.55f))
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(if (metric.onClick != null) Modifier.clickable(onClick = metric.onClick) else Modifier)
+                        .padding(horizontal = if (metric.highlightDanger) 8.dp else 2.dp, vertical = 6.dp)
+                    Column(
+                        modifier = cellMod,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = metric.value,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp).tabularNums(),
+                            fontWeight = FontWeight.Bold,
+                            color = if (metric.highlightDanger) SemanticColors.ErrorText else SemanticColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = metric.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (metric.highlightDanger) SemanticColors.ErrorText.copy(alpha = 0.85f) else SemanticColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                repeat(3 - rowMetrics.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean full-row tappable list item with subtle trailing chevron `›` (replaces repetitive `[Mở]` buttons).
+ */
+@Composable
+private fun HomeTappableRowItem(
+    title: String,
+    subtitle: String,
+    subtitleColor: Color = SemanticColors.TextMuted,
+    isExternalWeb: Boolean = false,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (highlightDanger) SemanticColors.ErrorText else MaterialTheme.colorScheme.onSurfaceVariant
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = SemanticColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = value,
-                style = MaterialTheme.typography.titleSmall.tabularNums(),
-                fontWeight = FontWeight.ExtraBold,
-                color = if (highlightDanger) SemanticColors.ErrorText else MaterialTheme.colorScheme.onSurface
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = if (isExternalWeb) Icons.AutoMirrored.Filled.OpenInNew else Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+            modifier = Modifier.size(if (isExternalWeb) 15.dp else 18.dp)
+        )
+    }
+}
+
+/**
+ * Borderless soft tonal inline action chip used strictly for multi-choice decisions
+ * (e.g. Temporary Loan Approve/Reject, CRM Call/Quick-Log).
+ */
+@Composable
+private fun HomeTonalInlineAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    highlightPrimary: Boolean = false,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (highlightPrimary) MaterialTheme.colorScheme.primaryContainer else SemanticColors.ChipNeutralBg,
+        modifier = Modifier
+            .heightIn(min = 34.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (highlightPrimary) MaterialTheme.colorScheme.onPrimaryContainer else SemanticColors.TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlightPrimary) MaterialTheme.colorScheme.onPrimaryContainer else SemanticColors.TextPrimary,
+                maxLines = 1
             )
         }
     }
@@ -2301,20 +2378,13 @@ internal fun HomeCompactCtaButton(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        modifier = Modifier
-            .heightIn(min = 44.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-        }
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-    }
+    HomeTonalInlineAction(
+        label = label,
+        icon = icon,
+        highlightPrimary = false,
+        testTag = testTag,
+        onClick = onClick
+    )
 }
 
 @Composable
@@ -2323,18 +2393,13 @@ internal fun HomeWebFallbackButton(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        modifier = Modifier
-            .heightIn(min = 44.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-    ) {
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-    }
+    HomeTonalInlineAction(
+        label = label,
+        icon = Icons.AutoMirrored.Filled.OpenInNew,
+        highlightPrimary = false,
+        testTag = testTag,
+        onClick = onClick
+    )
 }
 
 /**
@@ -2364,6 +2429,7 @@ fun UnifiedNotificationsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SemanticColors.SurfaceLight,
+        tonalElevation = 0.dp,
         shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
         modifier = Modifier.testTag("unified_notifications_dialog"),
         title = {

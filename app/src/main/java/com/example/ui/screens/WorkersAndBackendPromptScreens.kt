@@ -41,7 +41,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -67,6 +69,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +80,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -107,6 +112,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -168,6 +174,8 @@ import com.example.ui.components.HrpSegmentedTabGroup
 import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpSkeletonCard
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpTonalChip
+import com.example.ui.components.HrpUnderlineTabs
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.theme.JetBrainsMono
@@ -2885,6 +2893,51 @@ fun WorkersAndDirectEntryScreen(
     var selectedStatusCode by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedProviderTypeFilter by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedConfirmationStatus by remember(actor.appUserId) { mutableStateOf<String?>(null) }
+    var filtersSheetOpen by remember(actor.appUserId) { mutableStateOf(false) }
+
+    val activeWorkerFilterCount = remember(
+        selectedProviderTypeFilter,
+        selectedStatusCode,
+        selectedConfirmationStatus,
+        selectedProjectId,
+        selectedRecruiterId
+    ) {
+        listOfNotNull(
+            selectedProviderTypeFilter,
+            selectedStatusCode,
+            selectedConfirmationStatus,
+            selectedProjectId,
+            selectedRecruiterId
+        ).size
+    }
+
+    val activeWorkerFilterSummary = remember(
+        selectedProviderTypeFilter,
+        selectedStatusCode,
+        selectedConfirmationStatus,
+        selectedProjectId,
+        selectedRecruiterId,
+        catalog
+    ) {
+        buildList {
+            when (selectedProviderTypeFilter) {
+                "hrp_direct" -> add("HRP trực tiếp")
+                "hrp_ctv" -> add("CTV")
+                "vendor" -> add("Vendor")
+            }
+            WORK_STATUS_FILTER_OPTIONS.firstOrNull { it.first == selectedStatusCode }?.second?.let { add(it) }
+            when (selectedConfirmationStatus) {
+                "PENDING" -> add("Chờ xác nhận")
+                "CONFIRMED" -> add("Đã xác nhận")
+            }
+            selectedProjectId?.let { pid ->
+                add(catalog?.projects?.firstOrNull { it.projectId == pid }?.displayName ?: pid)
+            }
+            selectedRecruiterId?.let { rid ->
+                add(catalog?.recruiters?.firstOrNull { it.recruiterId == rid }?.displayName ?: rid)
+            }
+        }.joinToString(" · ")
+    }
 
     LaunchedEffect(actor.appUserId, actor.safeAllowedWorkerTabs) {
         if (visibleTabs.isEmpty()) {
@@ -2946,421 +2999,395 @@ fun WorkersAndDirectEntryScreen(
     }
 
     val haptic = LocalHapticFeedback.current
+    val showCreateEntryFab = canCreateNewEntry || (visibleTabs.isEmpty() && "uploader" in actor.safeAllowedWorkerTabs)
 
-    PullToRefreshBox(
-        isRefreshing = workerLoading && (workers.isNotEmpty() || ownSubmissions.isNotEmpty()),
-        onRefresh = {
-            focusManager.clearFocus()
-            keyboardController?.hide()
-            if (visibleTabs.isNotEmpty() && activeScopeKey.isNotBlank()) {
-                if (actor.canAttemptPmSalaryAdvanceContext()) {
-                    viewModel.loadSalaryAdvanceContextIfNeeded(actor = actor, force = true)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Row 1: Sleek Underline Tabs flush below TopBar (no stacked pill boxes!)
+            if (visibleTabs.isNotEmpty()) {
+                val underlineTabs = remember(visibleTabs) {
+                    visibleTabs.map { tab ->
+                        HrpSegmentedTabItem(
+                            key = tab.key,
+                            label = tab.label,
+                            testTag = "worker_scope_tab_${tab.key}"
+                        )
+                    }
                 }
-                effectiveSelectTab(activeScopeKey)
-            } else if (isUploaderOnly) {
-                viewModel.refreshOwnSubmissionsForHistory(actor = actor)
+                HrpUnderlineTabs(
+                    items = underlineTabs,
+                    selectedKey = activeScopeKey,
+                    onSelect = { selectedKey ->
+                        focusManager.clearFocus()
+                        effectiveSelectTab(selectedKey)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("worker_scope_grid")
+                )
             }
-        },
-        modifier = Modifier.fillMaxSize()
-    ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = {
+
+            PullToRefreshBox(
+                isRefreshing = workerLoading && (workers.isNotEmpty() || ownSubmissions.isNotEmpty()),
+                onRefresh = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
-                })
-            }
-            .testTag("workers_lazy_column"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (visibleTabs.isNotEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    if (visibleTabs.isNotEmpty() && activeScopeKey.isNotBlank()) {
+                        if (actor.canAttemptPmSalaryAdvanceContext()) {
+                            viewModel.loadSalaryAdvanceContextIfNeeded(actor = actor, force = true)
+                        }
+                        effectiveSelectTab(activeScopeKey)
+                    } else if (isUploaderOnly) {
+                        viewModel.refreshOwnSubmissionsForHistory(actor = actor)
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            })
+                        }
+                        .testTag("workers_lazy_column"),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = if (showCreateEntryFab) 88.dp else 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val segmentedTabs = remember(visibleTabs) {
-                        visibleTabs.map { tab ->
-                            HrpSegmentedTabItem(
-                                key = tab.key,
-                                label = tab.label,
-                                testTag = "worker_scope_tab_${tab.key}"
-                            )
-                        }
-                    }
-                    HrpSegmentedTabGroup(
-                        items = segmentedTabs,
-                        selectedKey = activeScopeKey,
-                        onSelect = { selectedKey ->
-                            focusManager.clearFocus()
-                            effectiveSelectTab(selectedKey)
-                        },
-                        maxItemsPerRow = 3,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("worker_scope_grid")
-                    )
-
-                    if (canShowSalaryAdvance || canCreateNewEntry) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (canShowSalaryAdvance) {
-                                OutlinedButton(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        HrpHaptics.tick(haptic)
-                                        effectiveOpenSalaryAdvance()
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                        contentColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .testTag("salary_advance_open_button")
-                                ) {
-                                    Text(
-                                        text = "Ứng lương",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (canCreateNewEntry) {
-                                Button(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        HrpHaptics.tick(haptic)
-                                        onOpenNewEntryScreen()
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .testTag("go_to_new_entry_from_workers")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Cấp mới",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    crmPendingHandoffs?.takeIf { it.actionableTotalCount > 0 || it.items.isNotEmpty() || it.qldaDisputes.isNotEmpty() }?.let { handoffs ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = SemanticColors.InfoBg,
-                            border = BorderStroke(1.dp, SemanticColors.InfoBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { viewModel.openCrmHandoffsSheet(projectId = selectedProjectId) }
-                                .testTag("workers_crm_handoffs_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    if (visibleTabs.isNotEmpty()) {
+                        // Quiet inline metadata + subtle trailing Ứng lương link (zero heavy button row!)
+                        item(key = "workers_meta_and_search") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "Bàn giao CRM & Khiếu nại QLDA (${handoffs.actionableTotalCount})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SemanticColors.InfoText
-                                    )
-                                    Text(
-                                        text = "${handoffs.totalCount} chờ tiếp nhận · ${handoffs.qldaDisputesCount} khiếu nại ghi công",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SemanticColors.TextSecondary
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.openCrmHandoffsSheet(projectId = selectedProjectId) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.heightIn(min = 36.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Mở hàng đợi", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (workerSummary != null) {
+                                            "${workerSummary!!.totalWorkers} NLĐ · ${workerSummary!!.projectCount} dự án"
+                                        } else {
+                                            "Danh sách người lao động"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                        color = SemanticColors.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (canShowSalaryAdvance) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    HrpHaptics.tick(haptic)
+                                                    effectiveOpenSalaryAdvance()
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                .testTag("salary_advance_open_button"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Ứng lương",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                    }
 
-                    Text(
-                        text = if (workerSummary != null) {
-                            "Tổng: ${workerSummary!!.totalWorkers} NLĐ · ${workerSummary!!.projectCount} dự án · ${workerSummary!!.recruiterCount} người tuyển"
-                        } else {
-                            "Chọn phạm vi để xem danh sách NLĐ từ máy chủ"
-                        },
-                        style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = SemanticColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        } else if (canCreateNewEntry || "uploader" in actor.safeAllowedWorkerTabs) {
-            item {
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                        HrpHaptics.tick(haptic)
-                        onOpenNewEntryScreen()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .testTag("go_to_new_entry_from_workers")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Cấp mới",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
+                                // Row 2: Single unified borderless tonal Search bar + integrated Bộ lọc icon & badge
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = SemanticColors.ChipNeutralBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 46.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = SemanticColors.TextMuted,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text(
+                                                    text = "Tìm họ tên, CCCD, mã NLD- hoặc hrp-…",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = SemanticColors.TextMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = { q ->
+                                                    searchQuery = q
+                                                    if (onSearchAndFilterChange != null) {
+                                                        onSearchAndFilterChange(q, selectedProjectId, selectedStatusCode)
+                                                    } else if (activeScopeKey.isNotBlank()) {
+                                                        viewModel.updateWorkerSearchDebounced(
+                                                            tabKey = activeScopeKey,
+                                                            search = q,
+                                                            projectId = selectedProjectId,
+                                                            recruiterId = selectedRecruiterId,
+                                                            employmentStatus = selectedStatusCode,
+                                                            providerType = selectedProviderTypeFilter,
+                                                            intakeConfirmationStatus = selectedConfirmationStatus
+                                                        )
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp)
+                                                    .testTag("worker_search_input")
+                                            )
+                                        }
+                                        if (searchQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    searchQuery = ""
+                                                    effectiveFilterChange(
+                                                        "",
+                                                        selectedProjectId,
+                                                        selectedRecruiterId,
+                                                        selectedStatusCode,
+                                                        selectedProviderTypeFilter,
+                                                        selectedConfirmationStatus
+                                                    )
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Xóa tìm kiếm",
+                                                    tint = SemanticColors.TextMuted,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
 
-        if (transferNotificationUnreadCount > 0 || transferNotifications.isNotEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                    color = SemanticColors.WarningBg,
-                    border = BorderStroke(1.dp, SemanticColors.WarningText.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showTransferNotificationsDialog = true }
-                        .testTag("workers_transfer_notifications_banner")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (transferNotificationUnreadCount > 0) {
-                                    "Có $transferNotificationUnreadCount thông báo chuyển dự án cần chốt nghỉ"
-                                } else {
-                                    "Thông báo chuyển dự án (${transferNotifications.size})"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = SemanticColors.WarningText
-                            )
-                            Text(
-                                text = "Chạm để xem danh sách và mở thẳng hồ sơ nguồn cần chốt nghỉ.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SemanticColors.TextSecondary
-                            )
-                        }
-                        Text(
-                            text = "Xem",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = SemanticColors.WarningText
-                        )
-                    }
-                }
-            }
-        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(0.8.dp)
+                                                .height(22.dp)
+                                                .background(SemanticColors.HairlineDivider)
+                                        )
 
-        if (visibleTabs.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { q ->
-                            searchQuery = q
-                            if (onSearchAndFilterChange != null) {
-                                onSearchAndFilterChange(q, selectedProjectId, selectedStatusCode)
-                            } else if (activeScopeKey.isNotBlank()) {
-                                viewModel.updateWorkerSearchDebounced(
-                                    tabKey = activeScopeKey,
-                                    search = q,
-                                    projectId = selectedProjectId,
-                                    recruiterId = selectedRecruiterId,
-                                    employmentStatus = selectedStatusCode,
-                                    providerType = selectedProviderTypeFilter,
-                                    intakeConfirmationStatus = selectedConfirmationStatus
-                                )
-                            }
-                        },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        label = { Text("Tìm họ tên, CCCD, mã NLD- hoặc hrp-…") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("worker_search_input")
-                    )
+                                        Row(
+                                            modifier = Modifier
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    HrpHaptics.tick(haptic)
+                                                    filtersSheetOpen = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                .testTag("worker_open_filter_sheet_button"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Tune,
+                                                contentDescription = "Bộ lọc NLĐ",
+                                                tint = if (activeWorkerFilterCount > 0) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    SemanticColors.TextSecondary
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            if (activeWorkerFilterCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(18.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary)
+                                                        .testTag("worker_active_filter_badge"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = activeWorkerFilterCount.toString(),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularNums(),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(
-                            null to "Tất cả",
-                            "hrp_direct" to "HRP trực tiếp",
-                            "hrp_ctv" to "CTV",
-                            "vendor" to "Vendor"
-                        ).forEach { (code, label) ->
-                            val tagSuffix = code ?: "all"
-                            FilterChip(
-                                selected = selectedProviderTypeFilter == code,
-                                onClick = {
-                                    selectedProviderTypeFilter = code
-                                    if (onProviderTypeFilterChange != null) {
-                                        onProviderTypeFilterChange(code)
-                                    } else {
-                                        effectiveFilterChange(
-                                            searchQuery,
-                                            selectedProjectId,
-                                            selectedRecruiterId,
-                                            selectedStatusCode,
-                                            code,
-                                            selectedConfirmationStatus
+                                // Dismissible active-filter summary strip (ONLY rendered when filters are active!)
+                                if (activeWorkerFilterCount > 0 && activeWorkerFilterSummary.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .hrpMutedTile(cornerRadius = 10.dp)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("worker_active_filter_strip"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Đang lọc: $activeWorkerFilterSummary",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SemanticColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Xóa",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    selectedStatusCode = null
+                                                    selectedConfirmationStatus = null
+                                                    selectedProjectId = null
+                                                    selectedRecruiterId = null
+                                                    selectedProviderTypeFilter = null
+                                                    onProviderTypeFilterChange?.invoke(null)
+                                                    effectiveFilterChange(searchQuery, null, null, null, null, null)
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                .testTag("worker_clear_filters_button")
                                         )
                                     }
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("worker_source_filter_$tagSuffix")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = selectedStatusCode == null,
-                            onClick = {
-                                selectedStatusCode = null
-                                effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, null, selectedProviderTypeFilter, selectedConfirmationStatus)
-                            },
-                            label = { Text("Mọi trạng thái") }
-                        )
-                        WORK_STATUS_FILTER_OPTIONS.forEach { (code, label) ->
-                            FilterChip(
-                                selected = selectedStatusCode == code,
-                                onClick = {
-                                    val next = if (selectedStatusCode == code) null else code
-                                    selectedStatusCode = next
-                                    effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, next, selectedProviderTypeFilter, selectedConfirmationStatus)
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                        listOf("PENDING" to "Chờ xác nhận", "CONFIRMED" to "Đã xác nhận").forEach { (confCode, confLabel) ->
-                            FilterChip(
-                                selected = selectedConfirmationStatus == confCode,
-                                onClick = {
-                                    val next = if (selectedConfirmationStatus == confCode) null else confCode
-                                    selectedConfirmationStatus = next
-                                    effectiveFilterChange(searchQuery, selectedProjectId, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter, next)
-                                },
-                                label = { Text(confLabel) },
-                                modifier = Modifier.testTag("worker_confirmation_filter_$confCode")
-                            )
-                        }
-                        catalog?.projects?.forEach { proj ->
-                            FilterChip(
-                                selected = selectedProjectId == proj.projectId,
-                                onClick = {
-                                    val next = if (selectedProjectId == proj.projectId) null else proj.projectId
-                                    selectedProjectId = next
-                                    effectiveFilterChange(searchQuery, next, selectedRecruiterId, selectedStatusCode, selectedProviderTypeFilter, selectedConfirmationStatus)
-                                },
-                                label = { Text(proj.displayName) }
-                            )
-                        }
-                        catalog?.recruiters?.take(12)?.forEach { rec ->
-                            FilterChip(
-                                selected = selectedRecruiterId == rec.recruiterId,
-                                onClick = {
-                                    val next = if (selectedRecruiterId == rec.recruiterId) null else rec.recruiterId
-                                    selectedRecruiterId = next
-                                    effectiveFilterChange(searchQuery, selectedProjectId, next, selectedStatusCode, selectedProviderTypeFilter, selectedConfirmationStatus)
-                                },
-                                label = { Text("NT: ${rec.displayName}") }
-                            )
-                        }
-                        if (selectedStatusCode != null ||
-                            selectedConfirmationStatus != null ||
-                            selectedProjectId != null ||
-                            selectedRecruiterId != null ||
-                            selectedProviderTypeFilter != null ||
-                            searchQuery.isNotBlank()
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    selectedStatusCode = null
-                                    selectedConfirmationStatus = null
-                                    selectedProjectId = null
-                                    selectedRecruiterId = null
-                                    selectedProviderTypeFilter = null
-                                    searchQuery = ""
-                                    onProviderTypeFilterChange?.invoke(null)
-                                    effectiveFilterChange("", null, null, null, null, null)
                                 }
-                            ) {
-                                Icon(Icons.Default.FilterAltOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Xóa lọc")
+
+                                crmPendingHandoffs?.takeIf { it.actionableTotalCount > 0 || it.items.isNotEmpty() || it.qldaDisputes.isNotEmpty() }?.let { handoffs ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = SemanticColors.InfoBg,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { viewModel.openCrmHandoffsSheet(projectId = selectedProjectId) }
+                                            .testTag("workers_crm_handoffs_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "Bàn giao CRM & Khiếu nại QLDA (${handoffs.actionableTotalCount})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = SemanticColors.InfoText
+                                                )
+                                                Text(
+                                                    text = "${handoffs.totalCount} chờ tiếp nhận · ${handoffs.qldaDisputesCount} khiếu nại ghi công",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SemanticColors.TextSecondary
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = null,
+                                                tint = SemanticColors.InfoText,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-        }
+
+                    if (transferNotificationUnreadCount > 0 || transferNotifications.isNotEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                color = SemanticColors.WarningBg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(HrpDesignTokens.RadiusMD))
+                                    .clickable { showTransferNotificationsDialog = true }
+                                    .testTag("workers_transfer_notifications_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (transferNotificationUnreadCount > 0) {
+                                                "Có $transferNotificationUnreadCount thông báo chuyển dự án cần chốt nghỉ"
+                                            } else {
+                                                "Thông báo chuyển dự án (${transferNotifications.size})"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SemanticColors.WarningText
+                                        )
+                                        Text(
+                                            text = "Chạm để xem danh sách và mở thẳng hồ sơ nguồn cần chốt nghỉ.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.TextSecondary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = SemanticColors.WarningText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
         if (workerLoading && workers.isEmpty()) {
             items(3, key = { "worker_skeleton_$it" }) {
@@ -3437,21 +3464,18 @@ fun WorkersAndDirectEntryScreen(
                                 Text(
                                     text = match.displayName.ifBlank { match.workerCode },
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = SemanticColors.TextPrimary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.openStandaloneWorkerProfileDetail(match.workerId, actorOverride = actor)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = "Xem chi tiết",
+                                    tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
                                     modifier = Modifier
-                                        .heightIn(min = 36.dp)
+                                        .size(18.dp)
                                         .testTag("unattached_worker_detail_${match.workerId}")
-                                ) {
-                                    Text("Xem chi tiết", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                                }
+                                )
                             }
                             Text(
                                 text = listOfNotNull(
@@ -3511,16 +3535,98 @@ fun WorkersAndDirectEntryScreen(
                 }
             }
         }
+                }
+            }
+        }
+
+        if (showCreateEntryFab) {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    HrpHaptics.tick(haptic)
+                    onOpenNewEntryScreen()
+                },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Cấp mới",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("go_to_new_entry_from_workers")
+            )
+        }
     }
+
+    if (filtersSheetOpen && visibleTabs.isNotEmpty()) {
+        WorkerFiltersBottomSheet(
+            catalog = catalog,
+            selectedProviderType = selectedProviderTypeFilter,
+            selectedStatusCode = selectedStatusCode,
+            selectedConfirmationStatus = selectedConfirmationStatus,
+            selectedProjectId = selectedProjectId,
+            selectedRecruiterId = selectedRecruiterId,
+            onApply = { providerType, statusCode, confirmationStatus, projectId, recruiterId ->
+                val providerChanged = providerType != selectedProviderTypeFilter
+                selectedProviderTypeFilter = providerType
+                selectedStatusCode = statusCode
+                selectedConfirmationStatus = confirmationStatus
+                selectedProjectId = projectId
+                selectedRecruiterId = recruiterId
+                filtersSheetOpen = false
+                if (providerChanged && onProviderTypeFilterChange != null) {
+                    onProviderTypeFilterChange(providerType)
+                }
+                effectiveFilterChange(
+                    searchQuery,
+                    projectId,
+                    recruiterId,
+                    statusCode,
+                    providerType,
+                    confirmationStatus
+                )
+            },
+            onDismiss = { filtersSheetOpen = false }
+        )
     }
 
     selectedDetail?.let { detail ->
+        val matchingWorker = remember(workers, detail.entryId) {
+            workers.firstOrNull { it.entryId == detail.entryId }
+        }
         WorkerEntryDetailDialog(
             detail = detail,
             catalog = catalog,
             serverBaseUrl = serverUrl,
             workerProfileDetail = selectedWorkerProfileDetail,
             workerProfileLoading = workerProfileDetailLoading,
+            canDirectEdit = matchingWorker?.allowedActions?.directEdit == true,
+            canProposeChange = matchingWorker?.allowedActions?.proposeChange == true,
+            onDirectEdit = matchingWorker?.takeIf { it.allowedActions.directEdit }?.let { w ->
+                {
+                    effectiveCloseDetail()
+                    effectiveOpenDirectEdit(w)
+                }
+            },
+            onProposeChange = matchingWorker?.takeIf { !it.allowedActions.directEdit && it.allowedActions.proposeChange }?.let { w ->
+                {
+                    effectiveCloseDetail()
+                    effectiveOpenPropose(w)
+                }
+            },
             onDismiss = effectiveCloseDetail,
             onDownloadDocument = { downloadPath ->
                 viewModel.downloadEntryDocument(
@@ -3778,6 +3884,253 @@ private fun OwnSubmissionRowCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun WorkerFiltersBottomSheet(
+    catalog: DirectEntryCatalog?,
+    selectedProviderType: String?,
+    selectedStatusCode: String?,
+    selectedConfirmationStatus: String?,
+    selectedProjectId: String?,
+    selectedRecruiterId: String?,
+    onApply: (
+        providerType: String?,
+        statusCode: String?,
+        confirmationStatus: String?,
+        projectId: String?,
+        recruiterId: String?
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var draftProvider by remember(selectedProviderType) { mutableStateOf(selectedProviderType) }
+    var draftStatus by remember(selectedStatusCode) { mutableStateOf(selectedStatusCode) }
+    var draftConfirmation by remember(selectedConfirmationStatus) { mutableStateOf(selectedConfirmationStatus) }
+    var draftProjectId by remember(selectedProjectId) { mutableStateOf(selectedProjectId) }
+    var draftRecruiterId by remember(selectedRecruiterId) { mutableStateOf(selectedRecruiterId) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp)
+                .testTag("worker_filter_bottom_sheet"),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bộ lọc NLĐ",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = SemanticColors.TextPrimary
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng bộ lọc",
+                        tint = SemanticColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Nguồn tuyển",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            null to "Tất cả",
+                            "hrp_direct" to "HRP trực tiếp",
+                            "hrp_ctv" to "CTV",
+                            "vendor" to "Vendor"
+                        ).forEach { (code, label) ->
+                            val tagSuffix = code ?: "all"
+                            HrpTonalChip(
+                                label = label,
+                                selected = draftProvider == code,
+                                onClick = { draftProvider = code },
+                                testTag = "worker_source_filter_$tagSuffix"
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Trạng thái làm việc",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HrpTonalChip(
+                            label = "Mọi trạng thái",
+                            selected = draftStatus == null,
+                            onClick = { draftStatus = null },
+                            testTag = "worker_status_filter_all"
+                        )
+                        WORK_STATUS_FILTER_OPTIONS.forEach { (code, label) ->
+                            HrpTonalChip(
+                                label = label,
+                                selected = draftStatus == code,
+                                onClick = { draftStatus = if (draftStatus == code) null else code },
+                                testTag = "worker_status_filter_$code"
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Xác nhận tiếp nhận",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HrpTonalChip(
+                            label = "Tất cả",
+                            selected = draftConfirmation == null,
+                            onClick = { draftConfirmation = null },
+                            testTag = "worker_confirmation_filter_all"
+                        )
+                        listOf("PENDING" to "Chờ xác nhận", "CONFIRMED" to "Đã xác nhận").forEach { (confCode, confLabel) ->
+                            HrpTonalChip(
+                                label = confLabel,
+                                selected = draftConfirmation == confCode,
+                                onClick = { draftConfirmation = if (draftConfirmation == confCode) null else confCode },
+                                testTag = "worker_confirmation_filter_$confCode"
+                            )
+                        }
+                    }
+                }
+
+                if (!catalog?.projects.isNullOrEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Dự án",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.TextPrimary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            catalog?.projects.orEmpty().take(16).forEach { proj ->
+                                HrpTonalChip(
+                                    label = proj.displayName,
+                                    selected = draftProjectId == proj.projectId,
+                                    onClick = {
+                                        draftProjectId = if (draftProjectId == proj.projectId) null else proj.projectId
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!catalog?.recruiters.isNullOrEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Người tuyển",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SemanticColors.TextPrimary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            catalog?.recruiters.orEmpty().take(12).forEach { rec ->
+                                HrpTonalChip(
+                                    label = rec.displayName,
+                                    selected = draftRecruiterId == rec.recruiterId,
+                                    onClick = {
+                                        draftRecruiterId = if (draftRecruiterId == rec.recruiterId) null else rec.recruiterId
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = {
+                        draftProvider = null
+                        draftStatus = null
+                        draftConfirmation = null
+                        draftProjectId = null
+                        draftRecruiterId = null
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .testTag("worker_filter_reset_button")
+                ) {
+                    Text(
+                        text = "Đặt lại",
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextSecondary
+                    )
+                }
+                Button(
+                    onClick = {
+                        onApply(draftProvider, draftStatus, draftConfirmation, draftProjectId, draftRecruiterId)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1.6f)
+                        .heightIn(min = 44.dp)
+                        .testTag("worker_filter_apply_button")
+                ) {
+                    Text("Áp dụng", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkerOperationsRowCard(
@@ -3788,63 +4141,55 @@ internal fun WorkerOperationsRowCard(
     isDirectEditLoading: Boolean = false
 ) {
     val actions = worker.allowedActions
-    val statusLabel = when (worker.employmentStatus) {
-        "ON" -> "Đang làm"
-        "UNCONFIRMED" -> "Đang chờ việc"
-        "OFF" -> "Đã nghỉ"
-        else -> worker.employmentStatus
-    }
-    val (statusBg, statusFg) = when (worker.employmentStatus) {
-        "ON" -> SemanticColors.SuccessBg to SemanticColors.SuccessText
-        "UNCONFIRMED" -> SemanticColors.WarningBg to SemanticColors.WarningText
-        else -> SemanticColors.ErrorBg to SemanticColors.ErrorText
+    val isPendingConfirm = worker.intakeConfirmationStatus?.trim().equals("PENDING", ignoreCase = true)
+    val (pillLabel, pillBg, pillFg) = when {
+        isPendingConfirm -> Triple("Chờ xác nhận", SemanticColors.WarningBg, SemanticColors.WarningText)
+        worker.employmentStatus == "ON" -> Triple("Đang làm", SemanticColors.SuccessBg, SemanticColors.SuccessText)
+        worker.employmentStatus == "UNCONFIRMED" -> Triple("Đang chờ việc", SemanticColors.WarningBg, SemanticColors.WarningText)
+        else -> Triple("Đã nghỉ", SemanticColors.ChipNeutralBg, SemanticColors.TextSecondary)
     }
 
     val sourceBadgeLabel = DirectEntryContract.workerSourceBadgeLabel(worker.providerType, worker.collaboratorId)
-    val (sourceBg, sourceFg) = when (sourceBadgeLabel) {
-        "CTV" -> SemanticColors.InfoBg to SemanticColors.InfoText
-        "Vendor" -> SemanticColors.WarningBg to SemanticColors.WarningText
-        else -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
-    }
+    val primaryCode = worker.workerCode?.trim()?.takeIf { it.isNotEmpty() }
+        ?: worker.employeeCode.trim().takeIf { it.isNotEmpty() }
+    val laborPart = worker.laborTypeDisplay.trim().takeIf { it.isNotEmpty() }
     val ctvPart = if (!worker.providerType.equals("vendor", ignoreCase = true) && !worker.collaboratorId.isNullOrBlank()) {
         val ctvName = worker.collaboratorDisplayName?.trim()?.ifEmpty { null } ?: worker.collaboratorId.trim()
         "CTV: $ctvName"
     } else {
         null
     }
-    val recruiterPart = worker.recruiterDisplay.trim().takeIf { it.isNotEmpty() }?.let { "NT: $it" }
+    val recruiterPart = worker.recruiterDisplay.trim().takeIf { it.isNotEmpty() && ctvPart != null }?.let { "NT: $it" }
     val datePart = worker.firstWorkDate.trim().takeIf { it.isNotEmpty() }?.let {
         "Vào: ${DirectEntryContract.isoDateToUiDate(it)}"
     }
-    val codePart = listOfNotNull(
-        worker.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let { "Mã NLĐ: $it" },
-        worker.employeeCode.trim().takeIf { it.isNotEmpty() }?.let { "Mã đợt: $it" }
-    ).joinToString(" · ").takeIf { it.isNotEmpty() }
-    val metaLine = listOfNotNull(codePart, ctvPart, recruiterPart, datePart).joinToString(" · ")
-    val confirmationLabel = DirectEntryContract.intakeConfirmationUiLabel(worker.intakeConfirmationStatus)
-    val (confirmBg, confirmFg) = when (worker.intakeConfirmationStatus?.trim()?.uppercase(Locale.ROOT)) {
-        "PENDING" -> SemanticColors.WarningBg to SemanticColors.WarningText
-        "CONFIRMED" -> SemanticColors.InfoBg to SemanticColors.InfoText
-        else -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
-    }
+    val metaLine = listOfNotNull(primaryCode, sourceBadgeLabel, laborPart, ctvPart, recruiterPart, datePart)
+        .joinToString(" · ")
+
+    val hasOverflowAction = actions.directEdit || actions.proposeChange
+    var moreMenuExpanded by remember(worker.entryId) { mutableStateOf(false) }
+
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .hrpCardSurface(cornerRadius = 16.dp)
+        .let { baseMod ->
+            if (actions.view) {
+                baseMod
+                    .clickable(onClick = onViewDetail)
+                    .testTag("worker_detail_${worker.entryId}")
+            } else {
+                baseMod
+            }
+        }
+        .padding(horizontal = 14.dp, vertical = 12.dp)
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .hrpCardSurface(cornerRadius = 14.dp)
-            .let { baseMod ->
-                if (actions.view) {
-                    baseMod.clickable(onClick = onViewDetail)
-                } else {
-                    baseMod
-                }
-            }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+        modifier = cardModifier,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             HrpInitialsAvatar(
@@ -3856,71 +4201,125 @@ internal fun WorkerOperationsRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                FlowRow(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Line 1: FULL worker name (never crushed by competing pills!) + ONE calm status pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = worker.displayName.ifBlank { "Chưa cập nhật họ tên" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp),
+                        fontWeight = FontWeight.SemiBold,
                         color = SemanticColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f)
                     )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = sourceBg
-                    ) {
-                        Text(
-                            text = sourceBadgeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = sourceFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                        )
-                    }
-                    if (worker.laborTypeDisplay.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                        ) {
-                            Text(
-                                text = worker.laborTypeDisplay.trim(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
+                    HrpStatusBadge(
+                        text = pillLabel,
+                        containerColor = pillBg,
+                        contentColor = pillFg
+                    )
+                }
+
+                // Line 2: Clean project/company name + quiet trailing affordance (chevron / subtle overflow)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = worker.projectDisplay.trim().ifBlank { "Chưa gắn dự án" },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Normal,
+                        color = SemanticColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasOverflowAction) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isDirectEditLoading) {
+                                        moreMenuExpanded = true
+                                    }
+                                    .testTag("worker_more_actions_${worker.entryId}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDirectEditLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Thao tác hồ sơ",
+                                        tint = SemanticColors.TextMuted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = moreMenuExpanded,
+                                onDismissRequest = { moreMenuExpanded = false }
+                            ) {
+                                if (actions.directEdit) {
+                                    DropdownMenuItem(
+                                        text = { Text("Sửa trực tiếp") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onDirectEdit()
+                                        },
+                                        modifier = Modifier.testTag("worker_direct_edit_${worker.entryId}")
+                                    )
+                                } else if (actions.proposeChange) {
+                                    DropdownMenuItem(
+                                        text = { Text("Đề xuất thay đổi") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onProposeChange()
+                                        },
+                                        modifier = Modifier.testTag("worker_propose_${worker.entryId}")
+                                    )
+                                }
+                            }
                         }
+                    }
+                    if (actions.view) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Xem chi tiết",
+                            tint = SemanticColors.TextMuted.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 
-                Text(
-                    text = worker.projectDisplay.trim().ifBlank { "Chưa gắn dự án" },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = SemanticColors.TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
+                // Line 3: Quiet dot-separated metadata caption (zero competing badge soup!)
                 if (metaLine.isNotEmpty()) {
                     Text(
                         text = metaLine,
                         style = MaterialTheme.typography.labelSmall.tabularNums(),
-                        color = SemanticColors.TextSecondary.copy(alpha = 0.85f),
+                        color = SemanticColors.TextMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                // Concise loan badge ONLY when actually loaned
                 val loanBadges = buildList {
                     worker.activeLoanOutProjectName?.takeIf { it.isNotBlank() }?.let {
                         add("Đang tăng cường tại $it" to true)
@@ -3949,128 +4348,6 @@ internal fun WorkerOperationsRowCard(
                                 containerColor = if (isInfo) SemanticColors.InfoBg else SemanticColors.WarningBg,
                                 contentColor = if (isInfo) SemanticColors.InfoText else SemanticColors.WarningText
                             )
-                        }
-                    }
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HrpStatusBadge(
-                    text = statusLabel,
-                    containerColor = statusBg,
-                    contentColor = statusFg
-                )
-                if (confirmationLabel != null) {
-                    HrpStatusBadge(
-                        text = confirmationLabel,
-                        containerColor = confirmBg,
-                        contentColor = confirmFg
-                    )
-                }
-
-                if (actions.directEdit || actions.proposeChange || actions.view) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (actions.directEdit) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                ),
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(
-                                        enabled = !isDirectEditLoading,
-                                        onClick = onDirectEdit
-                                    )
-                                    .testTag("worker_direct_edit_${worker.entryId}")
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isDirectEditLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Edit,
-                                            contentDescription = "Sửa trực tiếp",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        } else if (actions.proposeChange) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = SemanticColors.InfoBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    SemanticColors.InfoText.copy(alpha = 0.30f)
-                                ),
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onProposeChange)
-                                    .testTag("worker_propose_${worker.entryId}")
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Đề xuất thay đổi",
-                                        tint = SemanticColors.InfoText,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (actions.view) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = SemanticColors.SurfaceSubtle,
-                                border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onViewDetail)
-                                    .testTag("worker_detail_${worker.entryId}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "Xem chi tiết",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -4110,6 +4387,10 @@ internal fun WorkerEntryDetailDialog(
     serverBaseUrl: String = "",
     workerProfileDetail: WorkerProfileSummary? = null,
     workerProfileLoading: Boolean = false,
+    canDirectEdit: Boolean = false,
+    canProposeChange: Boolean = false,
+    onDirectEdit: (() -> Unit)? = null,
+    onProposeChange: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onDownloadDocument: ((downloadPath: String) -> Unit)? = null
 ) {
@@ -4482,6 +4763,25 @@ internal fun WorkerEntryDetailDialog(
                 }
             }
         },
+        dismissButton = if ((canDirectEdit && onDirectEdit != null) || (canProposeChange && onProposeChange != null)) {
+            {
+                if (canDirectEdit && onDirectEdit != null) {
+                    TextButton(
+                        onClick = onDirectEdit,
+                        modifier = Modifier.testTag("worker_detail_dialog_edit_button")
+                    ) {
+                        Text("Sửa hồ sơ", fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (canProposeChange && onProposeChange != null) {
+                    TextButton(
+                        onClick = onProposeChange,
+                        modifier = Modifier.testTag("worker_detail_dialog_propose_button")
+                    ) {
+                        Text("Đề xuất sửa", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else null,
         confirmButton = {
             Button(
                 onClick = onDismiss,
@@ -6827,128 +7127,37 @@ internal fun SalaryAdvanceWorkspaceScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("salary_advance_workspace_screen"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .testTag("salary_advance_workspace_screen")
     ) {
-        // Capsule segmented pill switcher đồng bộ chuẩn iOS & WorkersAndDirectEntryScreen
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hrpCardSurface(cornerRadius = 14.dp)
-                .padding(5.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val isCreateActive = workspaceTab == "CREATE"
-                val isListOrDetailActive = workspaceTab == "LIST" || workspaceTab == "DETAIL"
-
-                Surface(
-                    selected = isCreateActive,
-                    onClick = {
-                        if (!isCreateActive) {
-                            HrpHaptics.tick(haptic)
-                            viewModel.switchSalaryAdvanceWorkspaceTab("CREATE")
-                        }
-                    },
-                    enabled = !anyMutationBusy,
-                    shape = RoundedCornerShape(50),
-                    color = if (isCreateActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier
-                        .weight(0.95f)
-                        .height(38.dp)
-                        .testTag("salary_advance_tab_create")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            tint = if (isCreateActive) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Tạo yêu cầu",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isCreateActive) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isCreateActive) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Surface(
-                    selected = isListOrDetailActive,
-                    onClick = {
-                        if (workspaceTab != "LIST") {
-                            HrpHaptics.tick(haptic)
-                            viewModel.switchSalaryAdvanceWorkspaceTab("LIST")
-                        }
-                    },
-                    enabled = !anyMutationBusy,
-                    shape = RoundedCornerShape(50),
-                    color = if (isListOrDetailActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .height(38.dp)
-                        .testTag("salary_advance_tab_requests")
-                ) {
-                    val listLabel = buildString {
-                        append("Yêu cầu")
-                        if (requests.isNotEmpty()) {
-                            append(" (${requests.size})")
-                        }
-                        if (actionableCount > 0) {
-                            append(" · $actionableCount cần XL")
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = listLabel,
-                            style = MaterialTheme.typography.labelLarge.tabularNums(),
-                            fontWeight = if (isListOrDetailActive) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isListOrDetailActive) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+        val activeAdvanceTabKey = if (workspaceTab == "CREATE") "CREATE" else "LIST"
+        val salaryAdvanceTabs = remember(actionableCount) {
+            listOf(
+                HrpSegmentedTabItem(
+                    key = "CREATE",
+                    label = "Tạo yêu cầu",
+                    testTag = "salary_advance_tab_create"
+                ),
+                HrpSegmentedTabItem(
+                    key = "LIST",
+                    label = "Danh sách yêu cầu",
+                    badgeCount = actionableCount.takeIf { it > 0 },
+                    testTag = "salary_advance_tab_requests"
+                )
+            )
         }
+        HrpUnderlineTabs(
+            items = salaryAdvanceTabs,
+            selectedKey = activeAdvanceTabKey,
+            enabled = !anyMutationBusy,
+            onSelect = { tabKey ->
+                if (tabKey == "CREATE" && workspaceTab != "CREATE") {
+                    viewModel.switchSalaryAdvanceWorkspaceTab("CREATE")
+                } else if (tabKey == "LIST" && workspaceTab != "LIST") {
+                    viewModel.switchSalaryAdvanceWorkspaceTab("LIST")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
 
         // Nội dung chính của từng phân khu trong Workspace (hỗ trợ kéo xuống để làm mới)
         PullToRefreshBox(
@@ -6963,6 +7172,7 @@ internal fun SalaryAdvanceWorkspaceScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             when (workspaceTab) {
                 "LIST" -> {
@@ -7188,9 +7398,9 @@ internal fun SalaryAdvanceCreateRequestDialog(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .then(if (renderInDialog) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
                     .padding(if (renderInDialog) 16.dp else 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 if (renderInDialog) {
                     Row(
@@ -7274,19 +7484,13 @@ internal fun SalaryAdvanceCreateRequestDialog(
                         )
                     }
 
-                    // 2. Tra cứu NLĐ theo từ khóa
-                    Box(
+                    // 2. Tra cứu NLĐ theo từ khóa (phẳng trực tiếp trong form — bỏ khung xám lồng hộp & câu hướng dẫn lặp)
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .hrpMutedTile(cornerRadius = 14.dp)
-                            .testTag("salary_advance_worker_list")
+                            .testTag("salary_advance_worker_list"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -7301,10 +7505,11 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                         text = if (hasActiveSearchQuery) {
                                             "Kết quả tra cứu NLĐ (${filteredWorkers.size})"
                                         } else {
-                                            "Tìm người lao động ứng lương *"
+                                            "Người lao động ứng lương *"
                                         },
                                         style = MaterialTheme.typography.labelLarge.tabularNums(),
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SemanticColors.TextPrimary
                                     )
                                     if (workersLoading) {
                                         CircularProgressIndicator(
@@ -7340,9 +7545,9 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable(enabled = !submitting) { onSetWorkerPickerExpanded(true) }
                                         .testTag("salary_advance_worker_collapsed_bar")
                                 ) {
@@ -7397,7 +7602,7 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                             }
                                         }
                                     } else null,
-                                    label = { Text("Nhập họ tên hoặc mã NLĐ để tìm kiếm…") },
+                                    placeholder = { Text("Tìm họ tên hoặc mã NLĐ…") },
                                     singleLine = true,
                                     enabled = !submitting && selectedProjectId.isNotBlank(),
                                     shape = RoundedCornerShape(12.dp),
@@ -7409,12 +7614,10 @@ internal fun SalaryAdvanceCreateRequestDialog(
 
                                 if (!hasActiveSearchQuery) {
                                     Text(
-                                        text = "Nhập họ tên hoặc mã NLĐ vào ô tìm kiếm phía trên để tra cứu người lao động thuộc dự án.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .padding(vertical = 4.dp)
-                                            .testTag("salary_advance_worker_search_prompt")
+                                        text = "Gõ tên hoặc mã để tra cứu NLĐ thuộc dự án.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SemanticColors.TextMuted,
+                                        modifier = Modifier.testTag("salary_advance_worker_search_prompt")
                                     )
                                 } else {
                                     Row(
@@ -7589,7 +7792,6 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                     }
                                 }
                             }
-                        }
                     }
 
                     // 3. Thông tin NLĐ đã chọn + Tóm tắt 30 ngày gần nhất + Nút Xem lịch sử ứng lương
@@ -7758,16 +7960,12 @@ internal fun SalaryAdvanceCreateRequestDialog(
                         ) {
                             SalaryAdvanceContract.PAYMENT_METHODS.forEach { method ->
                                 val label = SalaryAdvanceContract.paymentMethodLabel(method)
-                                FilterChip(
+                                HrpTonalChip(
+                                    label = label,
                                     selected = paymentMethod == method,
-                                    onClick = {
-                                        HrpHaptics.tick(haptic)
-                                        onSelectPaymentMethod(method)
-                                    },
                                     enabled = !submitting,
-                                    shape = RoundedCornerShape(50),
-                                    label = { Text(label) },
-                                    modifier = Modifier.testTag("salary_advance_method_$method")
+                                    onClick = { onSelectPaymentMethod(method) },
+                                    testTag = "salary_advance_method_$method"
                                 )
                             }
                         }
@@ -7864,8 +8062,6 @@ internal fun SalaryAdvanceCreateRequestDialog(
                             .testTag("salary_advance_content_input")
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
                     if (!createError.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -7882,7 +8078,15 @@ internal fun SalaryAdvanceCreateRequestDialog(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = SemanticColors.HairlineDivider
+                )
+                Spacer(modifier = Modifier.height(12.dp))
 
                 if (renderInDialog) {
                     Row(

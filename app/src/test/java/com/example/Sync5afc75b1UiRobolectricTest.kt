@@ -58,7 +58,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
@@ -215,11 +215,9 @@ class Sync5afc75b1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        // Entire worker card is tappable to open detail (no bulky bordered "Xem chi tiết" button on list row)
         composeTestRule.onNodeWithTag("worker_detail_$entryId").assertIsDisplayed()
-        composeTestRule.onNode(
-            hasTestTag("worker_detail_$entryId") and hasAnyDescendant(hasText("Xem chi tiết")),
-            useUnmergedTree = true
-        ).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Xem chi tiết").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
         assertTrue(detailClicked)
 
@@ -288,7 +286,7 @@ class Sync5afc75b1UiRobolectricTest {
     fun `T1_4 and T2_2 HomeRecruitOpsCardView routes TEMPORARY_LOAN_NOTIFICATION to targetEntryId decision and NEVER opens Direct Edit`() {
         val homeEntryId = "11111111-1111-4111-8111-111111111111"
         val targetEntryId = "22222222-2222-4222-8222-222222222222"
-        val recordedCalls = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val recordedCalls = CopyOnWriteArrayList<Pair<String, String>>()
 
         val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -296,8 +294,8 @@ class Sync5afc75b1UiRobolectricTest {
                 val body = request.body.readUtf8()
                 recordedCalls.add("${request.method} $path" to body)
                 return when {
-                    path.startsWith("/api/auth/session") ->
-                        MockResponse().setResponseCode(200).setBody(
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
                             """
                             {
                               "ok": true,
@@ -435,15 +433,15 @@ class Sync5afc75b1UiRobolectricTest {
     @Test
     fun `T1_3 and T2_1 CrmLead360BottomSheet renders workerCode mismatch 3 buttons target project and linked CCCD convert`() {
         val cycleId = "11111111-2222-4333-8444-555555555577"
-        val recordedPosts = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val recordedPosts = CopyOnWriteArrayList<Pair<String, String>>()
         val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 val body = request.body.readUtf8()
                 if (request.method == "POST") recordedPosts.add(path to body)
                 return when {
-                    path.startsWith("/api/auth/session") ->
-                        MockResponse().setResponseCode(200).setBody(
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
                             """{"ok":true,"actor":{"app_user_id":"11111111-2222-4333-8444-555555555502","display_name":"TVV A","capabilities":[],"scopes":[{"kind":"own","reference":"own","valid_from":"2026-01-01","valid_to":null}]}}"""
                         )
                     path == "/api/crm/access" ->
@@ -624,8 +622,8 @@ class Sync5afc75b1UiRobolectricTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
-                    path.startsWith("/api/auth/session") ->
-                        MockResponse().setResponseCode(200).setBody(
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
                             """{"ok":true,"actor":{"app_user_id":"11111111-2222-4333-8444-555555555503","display_name":"QLDA B","capabilities":["entry_read","entry_create","submission_create"],"scopes":[{"kind":"own","reference":"own","valid_from":"2026-01-01","valid_to":null}],"allowed_worker_tabs":["managed"]}}"""
                         )
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
@@ -708,5 +706,257 @@ class Sync5afc75b1UiRobolectricTest {
         assertEquals("001099055555", draft.cccd)
         assertEquals("Vũ Thị Handoff", draft.fullName)
         assertEquals("0911223344", draft.phone)
+    }
+
+    @Test
+    fun `V1_0_2_12122026 declutter - NLD moves filters to bottom sheet, renders FAB and underline tabs, and full-card click opens detail`() {
+        val entryId = "77771111-2222-4333-8444-555555555501"
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "11111111-2222-4333-8444-555555555588",
+                                "display_name": "Đỗ Tuấn Anh 3",
+                                "capabilities": ["entry_read", "entry_create", "submission_create"],
+                                "scopes": [{"kind": "own", "reference": "own", "valid_from": "2026-01-01", "valid_to": null}],
+                                "allowed_worker_tabs": ["recruited", "managed"]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path.startsWith("/api/direct-entry/workers") -> {
+                        val reqScope = request.requestUrl?.queryParameter("scope") ?: "managed"
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """
+                                {
+                                  "ok": true,
+                                  "scope": "$reqScope",
+                                  "summary": { "total_workers": 43, "project_count": 11, "recruiter_count": 1 },
+                                  "items": [
+                                    {
+                                      "entry_id": "$entryId",
+                                      "entry_version": 1,
+                                      "submission_state": "SUBMITTED",
+                                      "worker_code": "NLD-0003308",
+                                      "employee_code": "hrp-2026-004891",
+                                      "display_name": "Hà Thị Hường",
+                                      "project_id": "PRJ_V",
+                                      "project_display": "Công Ty Tnhh Valuetronics Việt Nam",
+                                      "first_work_date": "2026-12-01",
+                                      "provider_type": "hrp",
+                                      "labor_type": "TEMPORARY",
+                                      "labor_type_display": "Thời vụ",
+                                      "employment_status": "ON",
+                                      "intake_confirmation_status": "CONFIRMED",
+                                      "recruiter_id": "33333333-3333-4333-8333-333333333333",
+                                      "recruiter_display": "Đỗ Tuấn Anh 3",
+                                      "allowed_actions": { "view": true, "propose_change": false, "direct_edit": true }
+                                    }
+                                  ],
+                                  "page_size": 25,
+                                  "has_more": false,
+                                  "next_cursor": null
+                                }
+                                """.trimIndent()
+                            )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+        val (vm, _, _) = setupVm(dispatcher)
+        composeTestRule.waitUntil(timeoutMillis = 10_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.currentActor.value != null
+        }
+        val actor = vm.currentActor.value!!
+        var openedDetailId: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.screens.WorkersAndDirectEntryScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onBackToDashboard = {},
+                    onOpenEntryDetail = { openedDetailId = it }
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 10_000) {
+            ShadowLooper.idleMainLooper()
+            vm.workerRows.value.isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Underline tabs + unified search + FAB present; ZERO stacked filter chip rows on main list
+        composeTestRule.onNodeWithTag("worker_scope_tab_recruited").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_scope_tab_managed").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("go_to_new_entry_from_workers").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_source_filter_hrp_direct").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_status_filter_ON").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Mọi trạng thái").assertDoesNotExist()
+
+        // Full-name worker card clickable without bulky "Xem chi tiết" button
+        composeTestRule.onNodeWithText("Hà Thị Hường", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Xem chi tiết").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("worker_detail_$entryId").performClick()
+        assertEquals(entryId, openedDetailId)
+
+        // Open Bộ lọc NLĐ bottom sheet -> apply source + status filter -> active badge + dismissible strip -> clear
+        composeTestRule.onNodeWithTag("worker_open_filter_sheet_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_filter_bottom_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_source_filter_vendor").performClick()
+        composeTestRule.onNodeWithTag("worker_status_filter_ON").performClick()
+        composeTestRule.onNodeWithTag("worker_filter_apply_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_active_filter_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_active_filter_strip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_clear_filters_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_active_filter_badge", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `V1_0_2_12122026 declutter - Home formats work-report dates as dd_MM_yyyy, removes Mo button soup, and keeps calm Card 0`() {
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
+                            """
+                            {
+                              "ok": true,
+                              "actor": {
+                                "app_user_id": "11111111-2222-4333-8444-555555555591",
+                                "display_name": "Đỗ Tuấn Anh 3",
+                                "capabilities": ["entry_read", "report_view"],
+                                "scopes": [{"kind": "all", "reference": "all", "valid_from": "2026-01-01", "valid_to": null}],
+                                "allowed_worker_tabs": ["managed", "recruited"]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path.startsWith("/api/home/summary") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "generated_at": "2026-12-12T07:40:00.000Z",
+                                "today_vn": "2026-12-12",
+                                "actor": { "app_user_id": "11111111-2222-4333-8444-555555555591", "display_name": "Đỗ Tuấn Anh 3", "employee_code": "HRP0041" },
+                                "capabilities": {
+                                  "has_recruitment_reporting_scope": true,
+                                  "can_operate_crm": false,
+                                  "can_direct_entry": true,
+                                  "is_project_manager": true,
+                                  "can_access_leave": true,
+                                  "allowed_worker_tabs": ["managed", "recruited"]
+                                },
+                                "cards_status": { "profile_banner": "ok", "card_attendance_self": "ok" },
+                                "profile_banner": {
+                                  "profile_state": "LINKED",
+                                  "read_only": true,
+                                  "href": "/profile",
+                                  "missing_fields": ["phone", "contact_email", "address", "job_title"],
+                                  "missing_count": 4,
+                                  "is_complete": false,
+                                  "person_id": "p-41",
+                                  "employee_code": "HRP0041"
+                                },
+                                "card_attendance_self": {
+                                  "today_vn": "2026-12-12",
+                                  "today_checkin": { "checked_in": false, "checkin_count": 0 },
+                                  "month_attendance": { "year_month": "2026-12", "checked_in_days": 7, "total_checkins": 14, "approved_leave_days_units": 0, "approved_explanations_count": 0 },
+                                  "leave": { "profile_configured": true, "employment_status": "OFFICIAL", "available_units": 12, "reserved_units": 0, "pending_requests_count": 0, "carry_over_units": 0 },
+                                  "my_explanations": { "pending_count": 0, "today_eligible_missing_or_late_count": 3 },
+                                  "my_work_reports": {
+                                    "has_obligations": true,
+                                    "active_count": 3,
+                                    "overdue_count": 3,
+                                    "rejected_count": 0,
+                                    "items": [
+                                      { "obligation_id": "ob-1", "template_name": "Báo cáo công việc hằng ngày", "period_key": "2026-11-05", "due_at": "2026-11-05T17:00:00Z", "submission_state": "NOT_STARTED", "is_overdue": true },
+                                      { "obligation_id": "ob-2", "template_name": "Báo cáo công việc hằng ngày", "period_key": "2026-11-06", "due_at": "2026-11-06T17:00:00Z", "submission_state": "NOT_STARTED", "is_overdue": true },
+                                      { "obligation_id": "ob-3", "template_name": "Báo cáo công việc hằng ngày", "period_key": "2026-11-07", "due_at": "2026-11-07T17:00:00Z", "submission_state": "NOT_STARTED", "is_overdue": true }
+                                    ]
+                                  },
+                                  "bulletins": { "unread_count": 0, "items": [] }
+                                }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+        val (vm, _, _) = setupVm(dispatcher)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(viewModel = vm)
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.currentActor.value != null
+        }
+        composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.homeSummary.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        // Hero shows full user name without truncation or boxed "Làm mới" button
+        composeTestRule.onNodeWithText("Xin chào, Đỗ Tuấn Anh 3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Làm mới").assertDoesNotExist()
+        // Sleek 1-row Card 0 keeps mandatory read-only copy and omits boxed "Xem hồ sơ" button
+        composeTestRule.onNodeWithText(com.example.data.MANDATORY_PROFILE_READ_ONLY_COPY, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Xem hồ sơ").assertDoesNotExist()
+
+        // Scroll to Công việc & Cá nhân -> verify dd/MM/yyyy dates, ZERO raw ISO dates, ZERO "Mở" button soup
+        composeTestRule.onNodeWithTag("home_workspace_lazy_column").performScrollToNode(hasTestTag("home_card_attendance_self"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Quá hạn · 05/11/2026", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Quá hạn · 06/11/2026", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("2026-11-05", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("2026-11-06", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("2026-11-07", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_work_reports_view_all_row").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mở").assertDoesNotExist()
+    }
+
+    @Test
+    fun `V1_0_2_12122026 declutter - HrpUnderlineTabs renders cleanly and switches selection state`() {
+        val selected = androidx.compose.runtime.mutableStateOf("CREATE")
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.HrpUnderlineTabs(
+                    items = listOf(
+                        com.example.ui.components.HrpSegmentedTabItem("CREATE", "Tạo yêu cầu", testTag = "test_tab_create"),
+                        com.example.ui.components.HrpSegmentedTabItem("LIST", "Danh sách yêu cầu", badgeCount = 2, testTag = "test_tab_list")
+                    ),
+                    selectedKey = selected.value,
+                    onSelect = { selected.value = it }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("test_tab_create").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_tab_list").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("LIST", selected.value)
     }
 }

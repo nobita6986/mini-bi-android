@@ -5,6 +5,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -291,7 +294,9 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("hrp_readonly_profile_sheet").assertIsDisplayed()
-        composeTestRule.onNodeWithText(MANDATORY_PROFILE_READ_ONLY_COPY).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText(MANDATORY_PROFILE_READ_ONLY_COPY) and hasAnyAncestor(hasTestTag("hrp_readonly_profile_sheet"))
+        ).assertIsDisplayed()
         composeTestRule.runOnIdle { vm.closeMyHrpProfileSheet() }
         composeTestRule.waitForIdle()
 

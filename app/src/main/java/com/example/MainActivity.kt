@@ -584,7 +584,6 @@ fun MiniBiAppRoot(
                                     transferNotifDialogOpen = true
                                 }
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
                         }
 
                         HrpTopBarBadgedActionButton(
@@ -599,8 +598,6 @@ fun MiniBiAppRoot(
                                 bulletinDialogOpen = true
                             }
                         )
-
-                        Spacer(modifier = Modifier.width(4.dp))
 
                         HrpTopBarBadgedActionButton(
                             icon = Icons.Default.AccessAlarm,
@@ -906,7 +903,8 @@ fun MiniBiAppRoot(
 }
 
 /**
- * Circular top-bar icon button with an optional red count badge in the upper-right corner.
+ * Borderless 44dp calm top-bar icon button with muted slate icon;
+ * brand accent is reserved strictly for the unread count badge when `badgeCount > 0`.
  */
 @Composable
 private fun HrpTopBarBadgedActionButton(
@@ -918,50 +916,28 @@ private fun HrpTopBarBadgedActionButton(
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier.size(40.dp),
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(buttonTestTag),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = CircleShape,
-            color = if (badgeCount > 0) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-            } else {
-                SemanticColors.SurfaceSubtle
-            },
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (badgeCount > 0) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                } else {
-                    SemanticColors.SurfaceBorder
-                }
-            ),
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .testTag(buttonTestTag)
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = SemanticColors.TextSecondary,
+            modifier = Modifier.size(21.dp)
+        )
 
         if (badgeCount > 0) {
             Surface(
                 shape = CircleShape,
-                color = SemanticColors.ErrorLight,
-                border = BorderStroke(1.dp, SemanticColors.SurfaceLight),
+                color = MaterialTheme.colorScheme.primary,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .padding(top = 5.dp, end = 4.dp)
                     .testTag(badgeTestTag)
             ) {
                 Text(
@@ -970,7 +946,7 @@ private fun HrpTopBarBadgedActionButton(
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp)
                 )
             }
         }
