@@ -916,19 +916,24 @@ private fun HrpTopBarBadgedActionButton(
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .testTag(buttonTestTag),
+        modifier = Modifier.size(44.dp),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = SemanticColors.TextSecondary,
-            modifier = Modifier.size(21.dp)
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .testTag(buttonTestTag),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = SemanticColors.TextSecondary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
 
         if (badgeCount > 0) {
             Surface(
