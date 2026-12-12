@@ -80,7 +80,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -173,6 +172,7 @@ import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpSegmentedTabGroup
 import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpSkeletonCard
+import com.example.ui.components.HrpSoftTonalButton
 import com.example.ui.components.HrpStatusBadge
 import com.example.ui.components.HrpTonalChip
 import com.example.ui.components.HrpUnderlineTabs
@@ -1670,19 +1670,15 @@ private fun WorkerMultiEntryCard(
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    FilterChip(
+                                    HrpTonalChip(
+                                        label = if (draft.editingExistingPersonalInfo) "Đang sửa thông tin cá nhân" else "Sửa thông tin cá nhân",
                                         selected = draft.editingExistingPersonalInfo,
+                                        showSelectedCheck = true,
                                         onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
-                                        label = {
-                                            Text(
-                                                if (draft.editingExistingPersonalInfo) "Đang sửa thông tin cá nhân" else "Sửa thông tin cá nhân",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("row_${rowNumber}_toggle_edit_personal")
+                                        testTag = "row_${rowNumber}_toggle_edit_personal"
                                     )
                                 }
                                 if (draft.lookupLoanHomeCandidates.isNotEmpty()) {
@@ -1694,12 +1690,14 @@ private fun WorkerMultiEntryCard(
                                         color = SemanticColors.TextPrimary
                                     )
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.testTag("row_${rowNumber}_assignment_mode_selector")
                                     ) {
-                                        FilterChip(
+                                        HrpTonalChip(
+                                            label = "Chuyển dự án chính thức",
                                             selected = !draft.isTemporaryLoanAssignment,
+                                            showSelectedCheck = true,
                                             onClick = {
                                                 onUpdate(
                                                     draft.copy(
@@ -1708,11 +1706,12 @@ private fun WorkerMultiEntryCard(
                                                     )
                                                 )
                                             },
-                                            label = { Text("Chuyển dự án chính thức", style = MaterialTheme.typography.labelSmall) },
-                                            modifier = Modifier.testTag("row_${rowNumber}_mode_standard")
+                                            testTag = "row_${rowNumber}_mode_standard"
                                         )
-                                        FilterChip(
+                                        HrpTonalChip(
+                                            label = "Tăng cường tạm thời",
                                             selected = draft.isTemporaryLoanAssignment,
+                                            showSelectedCheck = true,
                                             onClick = {
                                                 val singleHomeId = if (draft.lookupLoanHomeCandidates.size == 1) {
                                                     draft.lookupLoanHomeCandidates.first().entryId
@@ -1731,8 +1730,7 @@ private fun WorkerMultiEntryCard(
                                                     )
                                                 )
                                             },
-                                            label = { Text("Tăng cường tạm thời", style = MaterialTheme.typography.labelSmall) },
-                                            modifier = Modifier.testTag("row_${rowNumber}_mode_temporary_loan")
+                                            testTag = "row_${rowNumber}_mode_temporary_loan"
                                         )
                                     }
                                     if (draft.isTemporaryLoanAssignment) {
@@ -3946,8 +3944,8 @@ private fun WorkerFiltersBottomSheet(
                         color = SemanticColors.TextPrimary
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
                             null to "Tất cả",
@@ -3959,6 +3957,7 @@ private fun WorkerFiltersBottomSheet(
                             HrpTonalChip(
                                 label = label,
                                 selected = draftProvider == code,
+                                showSelectedCheck = true,
                                 onClick = { draftProvider = code },
                                 testTag = "worker_source_filter_$tagSuffix"
                             )
@@ -3974,12 +3973,13 @@ private fun WorkerFiltersBottomSheet(
                         color = SemanticColors.TextPrimary
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         HrpTonalChip(
                             label = "Mọi trạng thái",
                             selected = draftStatus == null,
+                            showSelectedCheck = true,
                             onClick = { draftStatus = null },
                             testTag = "worker_status_filter_all"
                         )
@@ -3987,6 +3987,7 @@ private fun WorkerFiltersBottomSheet(
                             HrpTonalChip(
                                 label = label,
                                 selected = draftStatus == code,
+                                showSelectedCheck = true,
                                 onClick = { draftStatus = if (draftStatus == code) null else code },
                                 testTag = "worker_status_filter_$code"
                             )
@@ -4002,12 +4003,13 @@ private fun WorkerFiltersBottomSheet(
                         color = SemanticColors.TextPrimary
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         HrpTonalChip(
                             label = "Tất cả",
                             selected = draftConfirmation == null,
+                            showSelectedCheck = true,
                             onClick = { draftConfirmation = null },
                             testTag = "worker_confirmation_filter_all"
                         )
@@ -4015,6 +4017,7 @@ private fun WorkerFiltersBottomSheet(
                             HrpTonalChip(
                                 label = confLabel,
                                 selected = draftConfirmation == confCode,
+                                showSelectedCheck = true,
                                 onClick = { draftConfirmation = if (draftConfirmation == confCode) null else confCode },
                                 testTag = "worker_confirmation_filter_$confCode"
                             )
@@ -4031,13 +4034,14 @@ private fun WorkerFiltersBottomSheet(
                             color = SemanticColors.TextPrimary
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             catalog?.projects.orEmpty().take(16).forEach { proj ->
                                 HrpTonalChip(
                                     label = proj.displayName,
                                     selected = draftProjectId == proj.projectId,
+                                    showSelectedCheck = true,
                                     onClick = {
                                         draftProjectId = if (draftProjectId == proj.projectId) null else proj.projectId
                                     }
@@ -4056,13 +4060,14 @@ private fun WorkerFiltersBottomSheet(
                             color = SemanticColors.TextPrimary
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             catalog?.recruiters.orEmpty().take(12).forEach { rec ->
                                 HrpTonalChip(
                                     label = rec.displayName,
                                     selected = draftRecruiterId == rec.recruiterId,
+                                    showSelectedCheck = true,
                                     onClick = {
                                         draftRecruiterId = if (draftRecruiterId == rec.recruiterId) null else rec.recruiterId
                                     }
@@ -4080,7 +4085,8 @@ private fun WorkerFiltersBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
+                HrpSoftTonalButton(
+                    label = "Đặt lại",
                     onClick = {
                         draftProvider = null
                         draftStatus = null
@@ -4088,28 +4094,22 @@ private fun WorkerFiltersBottomSheet(
                         draftProjectId = null
                         draftRecruiterId = null
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .testTag("worker_filter_reset_button")
-                ) {
-                    Text(
-                        text = "Đặt lại",
-                        fontWeight = FontWeight.SemiBold,
-                        color = SemanticColors.TextSecondary
-                    )
-                }
+                    minHeight = 44.dp,
+                    cornerRadius = 12.dp,
+                    testTag = "worker_filter_reset_button",
+                    modifier = Modifier.weight(1f)
+                )
                 Button(
                     onClick = {
                         onApply(draftProvider, draftStatus, draftConfirmation, draftProjectId, draftRecruiterId)
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .weight(1.6f)
-                        .heightIn(min = 44.dp)
+                        .weight(1.4f)
+                        .height(44.dp)
                         .testTag("worker_filter_apply_button")
                 ) {
-                    Text("Áp dụng", fontWeight = FontWeight.Bold)
+                    Text("Áp dụng", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -4944,14 +4944,15 @@ internal fun WorkerProposeChangeDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     targetOptions.forEach { (kind, label) ->
-                        FilterChip(
+                        HrpTonalChip(
+                            label = label,
                             selected = selectedTargetKind == kind,
+                            showSelectedCheck = true,
                             onClick = {
                                 selectedTargetKind = kind
                                 localError = null
                             },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag("propose_target_$kind")
+                            testTag = "propose_target_$kind"
                         )
                     }
                 }
@@ -5158,11 +5159,12 @@ internal fun WorkerProposeChangeDialog(
                                 WORK_STATUS_FILTER_OPTIONS
                                     .filter { (code, _) -> code in allowedStatusCodes }
                                     .forEach { (code, label) ->
-                                        FilterChip(
+                                        HrpTonalChip(
+                                            label = label,
                                             selected = targetStatus == code,
+                                            showSelectedCheck = true,
                                             onClick = { targetStatus = code },
-                                            label = { Text(label) },
-                                            modifier = Modifier.testTag("propose_status_chip_$code")
+                                            testTag = "propose_status_chip_$code"
                                         )
                                     }
                             }
@@ -5770,8 +5772,10 @@ internal fun WorkerPrivilegedEditDialog(
                                         } else {
                                             label
                                         }
-                                        FilterChip(
+                                        HrpTonalChip(
+                                            label = chipLabel,
                                             selected = form.employmentStatus == code,
+                                            showSelectedCheck = true,
                                             onClick = {
                                                 if (code != form.employmentStatus) {
                                                     val baselineEffUi = DirectEntryContract.isoDateToUiDate(
@@ -5792,8 +5796,7 @@ internal fun WorkerPrivilegedEditDialog(
                                                     )
                                                 }
                                             },
-                                            label = { Text(chipLabel) },
-                                            modifier = Modifier.testTag("direct_edit_status_chip_$code")
+                                            testTag = "direct_edit_status_chip_$code"
                                         )
                                     }
                             }
@@ -5900,11 +5903,12 @@ internal fun WorkerPrivilegedEditDialog(
                                     "OTHER" to "Khác"
                                 ).forEach { (gCode, gLabel) ->
                                     val tagSuffix = if (gCode.isEmpty()) "EMPTY" else gCode
-                                    FilterChip(
+                                    HrpTonalChip(
+                                        label = gLabel,
                                         selected = form.gender == gCode,
+                                        showSelectedCheck = true,
                                         onClick = { form = form.copy(gender = gCode) },
-                                        label = { Text(gLabel) },
-                                        modifier = Modifier.testTag("direct_edit_gender_chip_$tagSuffix")
+                                        testTag = "direct_edit_gender_chip_$tagSuffix"
                                     )
                                 }
                             }
@@ -6760,26 +6764,28 @@ internal fun CrmQldaHandoffsBottomSheet(
                                 Button(
                                     enabled = !busy,
                                     onClick = { onAcceptHandoff(h) },
+                                    shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .heightIn(min = 38.dp)
                                         .testTag("qlda_handoff_accept_${h.conversionId}")
                                 ) {
-                                    Text("Tiếp nhận", style = MaterialTheme.typography.labelSmall)
+                                    Text("Tiếp nhận", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                                 }
-                                OutlinedButton(
+                                HrpSoftTonalButton(
+                                    label = "Từ chối",
                                     enabled = !busy,
                                     onClick = {
                                         rejectTarget = h
                                         rejectReason = ""
                                     },
+                                    containerColor = SemanticColors.ErrorBg,
+                                    contentColor = SemanticColors.ErrorText,
+                                    minHeight = 38.dp,
+                                    cornerRadius = 10.dp,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 38.dp)
-                                        .testTag("qlda_handoff_reject_${h.conversionId}")
-                                ) {
-                                    Text("Từ chối", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
-                                }
+                                    testTag = "qlda_handoff_reject_${h.conversionId}"
+                                )
                             }
                         }
                     }
@@ -6831,26 +6837,28 @@ internal fun CrmQldaHandoffsBottomSheet(
                                 Button(
                                     enabled = !busy,
                                     onClick = { onRespondQldaDispute(d.disputeId, "HANDLED", null) },
+                                    shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .heightIn(min = 38.dp)
                                         .testTag("qlda_dispute_handled_${d.disputeId}")
                                 ) {
-                                    Text("Đã xử lý", style = MaterialTheme.typography.labelSmall)
+                                    Text("Đã xử lý", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                                 }
-                                OutlinedButton(
+                                HrpSoftTonalButton(
+                                    label = "Từ chối",
                                     enabled = !busy,
                                     onClick = {
                                         declineTarget = d
                                         declineNote = ""
                                     },
+                                    containerColor = SemanticColors.ErrorBg,
+                                    contentColor = SemanticColors.ErrorText,
+                                    minHeight = 38.dp,
+                                    cornerRadius = 10.dp,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 38.dp)
-                                        .testTag("qlda_dispute_declined_${d.disputeId}")
-                                ) {
-                                    Text("Từ chối", style = MaterialTheme.typography.labelSmall, color = SemanticColors.ErrorText)
-                                }
+                                    testTag = "qlda_dispute_declined_${d.disputeId}"
+                                )
                             }
                         }
                     }
@@ -7617,16 +7625,12 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                             Triple("INELIGIBLE", "Chưa đủ ĐK ($ineligibleCount)", ineligibleCount)
                                         )
                                         filterChipItems.forEach { (filterKey, filterLabel, _) ->
-                                            FilterChip(
+                                            HrpTonalChip(
+                                                label = filterLabel,
                                                 selected = workerEligibilityFilter == filterKey,
-                                                onClick = {
-                                                    HrpHaptics.tick(haptic)
-                                                    onWorkerEligibilityFilterChange(filterKey)
-                                                },
+                                                onClick = { onWorkerEligibilityFilterChange(filterKey) },
                                                 enabled = !submitting,
-                                                shape = RoundedCornerShape(50),
-                                                label = { Text(filterLabel, style = MaterialTheme.typography.labelSmall.tabularNums()) },
-                                                modifier = Modifier.testTag("salary_advance_worker_filter_$filterKey")
+                                                testTag = "salary_advance_worker_filter_$filterKey"
                                             )
                                         }
                                     }
@@ -8317,15 +8321,11 @@ private fun SalaryAdvanceRequestListTabContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 SalaryAdvanceContract.REQUEST_STATE_FILTER_OPTIONS.forEach { (key, label) ->
-                                    FilterChip(
+                                    HrpTonalChip(
+                                        label = label,
                                         selected = stateFilter == key,
-                                        onClick = {
-                                            HrpHaptics.tick(haptic)
-                                            onStateFilterChange(key)
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("salary_advance_list_state_filter_$key")
+                                        onClick = { onStateFilterChange(key) },
+                                        testTag = "salary_advance_list_state_filter_$key"
                                     )
                                 }
                             }
@@ -8343,15 +8343,11 @@ private fun SalaryAdvanceRequestListTabContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 SalaryAdvanceContract.EVIDENCE_REVIEW_STATE_FILTER_OPTIONS.forEach { (key, label) ->
-                                    FilterChip(
+                                    HrpTonalChip(
+                                        label = label,
                                         selected = evidenceFilter == key,
-                                        onClick = {
-                                            HrpHaptics.tick(haptic)
-                                            onEvidenceFilterChange(key)
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("salary_advance_list_evidence_filter_$key")
+                                        onClick = { onEvidenceFilterChange(key) },
+                                        testTag = "salary_advance_list_evidence_filter_$key"
                                     )
                                 }
                             }
@@ -9215,11 +9211,11 @@ private fun SalaryAdvanceRequestDetailTabContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             sortedVersions.forEach { verItem ->
-                                FilterChip(
+                                HrpTonalChip(
+                                    label = "Ảnh v${verItem.evidenceVersion}",
                                     selected = activeEvidenceItem?.evidenceVersion == verItem.evidenceVersion,
                                     onClick = { onSelectEvidenceVersion(verItem.evidenceVersion) },
-                                    label = { Text("Ảnh v${verItem.evidenceVersion}", style = MaterialTheme.typography.labelMedium.tabularNums()) },
-                                    modifier = Modifier.testTag("salary_advance_evidence_version_${verItem.evidenceVersion}")
+                                    testTag = "salary_advance_evidence_version_${verItem.evidenceVersion}"
                                 )
                             }
                         }
@@ -9549,11 +9545,11 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SalaryAdvanceContract.HISTORY_PERIOD_MODES.forEach { (modeKey, modeLabel) ->
-                            FilterChip(
+                            HrpTonalChip(
+                                label = modeLabel,
                                 selected = periodMode == modeKey,
                                 onClick = { onSelectPeriodMode(modeKey) },
-                                label = { Text(modeLabel) },
-                                modifier = Modifier.testTag("salary_advance_history_mode_$modeKey")
+                                testTag = "salary_advance_history_mode_$modeKey"
                             )
                         }
                     }

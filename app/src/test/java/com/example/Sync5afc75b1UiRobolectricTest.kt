@@ -29,6 +29,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CrmAccess
@@ -42,14 +43,18 @@ import com.example.data.CrmPendingHandoffItem
 import com.example.data.CrmPendingHandoffsResponse
 import com.example.data.CrmProjectOption
 import com.example.data.CrmQldaPendingDisputeItem
+import com.example.data.CrmRecordAttemptInput
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
+import com.example.data.PendingCrmDialSession
 import com.example.data.WorkerEntryDetail
 import com.example.data.WorkerProfileEntity
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
 import com.example.ui.screens.CrmLead360BottomSheet
 import com.example.ui.screens.CrmQldaHandoffsBottomSheet
+import com.example.ui.screens.CrmQuickLogBottomSheet
+import com.example.ui.screens.CrmTelesaleLeadCard
 import com.example.ui.screens.WorkerEntryDetailDialog
 import com.example.ui.screens.WorkerOperationsRowCard
 import com.example.ui.screens.WorkerPrivilegedEditDialog
@@ -1188,5 +1193,174 @@ class Sync5afc75b1UiRobolectricTest {
         themLeadNode.performClick()
         assertEquals(1, workersClicks)
         assertEquals(1, crmClicks)
+    }
+
+    @Test
+    fun `V1_0_4_12122026 crm-refine - CrmQuickLogBottomSheet renders sleek HrpTonalChip pills, DNC toggle gate, soft note input, and 46dp CTA`() {
+        val target = PendingCrmDialSession(
+            careCycleId = "cyc-refine-1",
+            leadDisplayName = "Hoàng Thanh Trúc",
+            phoneDisplay = "0366067009",
+            expectedVersion = 4,
+            launchedAtMonotonicMs = 1_000L
+        )
+        var submitted: CrmRecordAttemptInput? = null
+        val managerMode = androidx.compose.runtime.mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CrmQuickLogBottomSheet(
+                    target = target,
+                    canManageCrm = managerMode.value,
+                    busy = false,
+                    onSubmit = { submitted = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Agent mode: DNC outcome & toggle MUST stay hidden
+        composeTestRule.onNodeWithTag("crm_quick_log_bottom_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_quicklog_outcome_CONNECTED_DO_NOT_CONTACT").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_quicklog_dnc_toggle").assertDoesNotExist()
+
+        // Sleek compact HrpTonalChip pills (<= 40dp visual height, not bloated 48dp M3 FilterChip bricks)
+        val channelChip = composeTestRule.onNodeWithTag("crm_quicklog_channel_ZALO").assertIsDisplayed()
+        val channelHeight = channelChip.getUnclippedBoundsInRoot().height
+        assertTrue("HrpTonalChip height ($channelHeight) must stay compact (34dp..40dp)", channelHeight >= 33.dp && channelHeight <= 40.dp)
+        channelChip.performClick()
+
+        composeTestRule.onNodeWithTag("crm_quicklog_outcome_NO_ANSWER").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("crm_quicklog_callback_PLUS_2H").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("crm_quicklog_stage_CONTACTING").performScrollTo().performClick()
+
+        // Switch to Manager mode -> DNC toggle row appears and works cleanly
+        composeTestRule.runOnIdle { managerMode.value = true }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_quicklog_dnc_toggle").performScrollTo().assertIsDisplayed().performClick()
+
+        composeTestRule.onNodeWithTag("crm_quicklog_note_input").performScrollTo().performTextInput("Khách hẹn gọi lại chiều nay")
+        val submitBtn = composeTestRule.onNodeWithTag("crm_quicklog_submit_button").performScrollTo().assertIsDisplayed()
+        val submitHeight = submitBtn.getUnclippedBoundsInRoot().height
+        assertTrue("Primary CTA height ($submitHeight) must be refined ~46dp", submitHeight >= 45.dp && submitHeight <= 48.dp)
+        submitBtn.performClick()
+        composeTestRule.waitForIdle()
+
+        val result = submitted
+        assertTrue("Quick-Log submit callback must fire", result != null)
+        assertEquals("ZALO", result!!.channel)
+        assertEquals("NO_ANSWER", result.outcomeCode)
+        assertEquals("CONTACTING", result.newStage)
+        assertEquals("Khách hẹn gọi lại chiều nay", result.summaryNote)
+        assertTrue(result.markDoNotContact)
+        assertTrue(!result.nextActionDueAt.isNullOrBlank())
+    }
+
+    @Test
+    fun `V1_0_4_12122026 crm-refine - CrmTelesaleLeadCard renders calm inline Goi and Ghi nhanh actions while enforcing phoneMasked lock`() {
+        val dialableId = "cyc-card-dial-1"
+        val maskedId = "cyc-card-mask-2"
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(
+                            """{"ok":true,"actor":{"app_user_id":"11111111-2222-4333-8444-555555555521","display_name":"Phạm Thành Luân","capabilities":[],"scopes":[{"kind":"own","reference":"own","valid_from":"2026-01-01","valid_to":null}]}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+        val (vm, _, _) = setupVm(dispatcher)
+        composeTestRule.waitUntil(timeoutMillis = 10_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.currentActor.value != null
+        }
+
+        val dialableLead = CrmCareCycleItem(
+            careCycleId = dialableId,
+            contactId = "ct-1",
+            fullName = "Hoàng Thanh Trúc",
+            primaryPhone = "0366067009",
+            phoneMasked = false,
+            doNotContact = false,
+            workerId = "w-1",
+            workerCode = "NLD-0001174",
+            queueState = "ASSIGNED",
+            stage = "NEW",
+            assignedAppUserId = "u-1",
+            assignedDisplayName = "Phạm Thành Luân",
+            assignedAt = null,
+            assignmentOrigin = null,
+            priorityReclaimDueAt = null,
+            lastReclaimReason = null,
+            reclaimedToPoolCount = 0,
+            firstAttemptAt = null,
+            lastAttemptAt = null,
+            lastMeaningfulTouchAt = null,
+            lastOutcomeCode = null,
+            nextActionDueAt = null,
+            latestSourceChannel = "OFFBOARDING",
+            targetProjectId = "PRJ_DY",
+            targetProjectName = "Công Ty TNHH Dongyang Electronics Việt Nam",
+            targetIndustrialParkId = null,
+            targetIndustrialParkName = null,
+            hasNewInboundTouch = false,
+            reappliedAfterDnc = false,
+            offboardingOriginKind = null,
+            offboardingPartnerName = null,
+            offboardingLastProjectName = null,
+            offboardingLastOffDate = null,
+            daysSinceOff = null,
+            offboardingLeaveReason = null,
+            stopCareProposedAt = null,
+            stopCareProposedByDisplayName = null,
+            stopCareProposedReasonCode = null,
+            stopCareProposedNote = null,
+            archivedToStopCare = false,
+            stopCareReasonCode = null,
+            stopCareNote = null,
+            tags = emptyList(),
+            version = 2,
+            createdAt = "2026-12-12T08:00:00Z"
+        )
+        val maskedLead = dialableLead.copy(
+            careCycleId = maskedId,
+            fullName = "Văn Thị Thanh Chúc",
+            primaryPhone = "03****7009",
+            phoneMasked = true,
+            workerCode = "NLD-0001773"
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column {
+                    CrmTelesaleLeadCard(lead = dialableLead, canManageCrm = false, viewModel = vm)
+                    CrmTelesaleLeadCard(lead = maskedLead, canManageCrm = false, viewModel = vm)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Dialable card shows clean name, phone, worker code, inline Gọi + Ghi nhanh
+        composeTestRule.onNodeWithTag("crm_lead_card_$dialableId").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_lead_worker_code_$dialableId", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Hoàng Thanh Trúc", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("0366067009", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_lead_call_$dialableId").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_lead_quicklog_$dialableId").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Ghi nhanh", useUnmergedTree = true).onFirst().assertIsDisplayed()
+
+        // Masked card MUST hide Gọi (`tel:`) while keeping Ghi nhanh clickable
+        composeTestRule.onNodeWithTag("crm_lead_call_$maskedId").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_lead_quicklog_$maskedId").assertIsDisplayed()
+
+        // Clicking Ghi nhanh opens Quick-Log target for that lead
+        composeTestRule.onNodeWithTag("crm_lead_quicklog_$dialableId").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(dialableId, vm.activeCrmQuickLogTarget.value?.careCycleId)
+        assertEquals("Hoàng Thanh Trúc", vm.activeCrmQuickLogTarget.value?.leadDisplayName)
     }
 }
