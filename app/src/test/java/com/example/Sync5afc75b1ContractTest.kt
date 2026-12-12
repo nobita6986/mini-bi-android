@@ -680,7 +680,30 @@ class Sync5afc75b1ContractTest {
             val qldaRes = repo.crmService.respondQldaDispute(disputeId, "DECLINED", "Không có lịch sử nhận việc", "idem_qlda_1")
             assertEquals("DECLINED", qldaRes.qldaResponseStatus)
 
-            repo.crmService.resolveDispute(disputeId, "APPROVED_FOR_CLAIMANT", "Đã xác minh đầy đủ", 1, "idem_res_1")
+            val badResolveDecision = runCatching {
+                repo.crmService.resolveDispute(disputeId, "APPROVED_FOR_CLAIMANT", "Sai enum status", 1, "idem_res_bad_1")
+            }.exceptionOrNull() as BackendApiException
+            assertEquals("CRM_VALIDATION_ERROR", badResolveDecision.backendCode)
+
+            val badResolveDecision2 = runCatching {
+                repo.crmService.resolveDispute(disputeId, "REJECTED", "Sai enum status", 1, "idem_res_bad_2")
+            }.exceptionOrNull() as BackendApiException
+            assertEquals("CRM_VALIDATION_ERROR", badResolveDecision2.backendCode)
+
+            repo.crmService.resolveDispute(disputeId, "APPROVE_CLAIMANT", "Đã xác minh đầy đủ", 1, "idem_res_1")
+            val resolveApproveBody = JSONObject(recorded.last { it.first == "POST /api/crm/disputes/$disputeId/resolve" }.third)
+            assertEquals("APPROVE_CLAIMANT", resolveApproveBody.getString("decision"))
+
+            repo.crmService.resolveDispute(disputeId, "REJECT", "Không đủ bằng chứng tư vấn", 2, "idem_res_2")
+            val resolveRejectBody = JSONObject(recorded.last { it.first == "POST /api/crm/disputes/$disputeId/resolve" }.third)
+            assertEquals("REJECT", resolveRejectBody.getString("decision"))
+
+            // P2 analytics funnel contacting_count + pending_intake_count parsing
+            val analytics = CrmContract.parseAnalyticsSummary(
+                JSONObject("""{"ok":true,"data":{"funnel":{"total_cycles":40,"contacting_count":15,"interview_scheduled_count":8,"pending_intake_count":5,"converted_count":10,"closed_no_convert_count":2}}}""")
+            )
+            assertEquals(15, analytics.funnel.contactedCount)
+            assertEquals(5, analytics.funnel.pendingIntakeCount)
 
             recorded.filter { it.first.startsWith("POST ") }.forEach { (methodPath, idemHeader, bodyStr) ->
                 assertFalse("POST $methodPath must send Idempotency-Key header", idemHeader.isNullOrBlank())

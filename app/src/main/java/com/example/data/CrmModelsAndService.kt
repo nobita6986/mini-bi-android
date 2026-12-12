@@ -960,7 +960,7 @@ object CrmContract {
         return CrmAnalyticsSummary(
             funnel = CrmAnalyticsFunnelSummary(
                 totalCycles = funnelObj.optInt("total_cycles", 0).coerceAtLeast(0),
-                contactedCount = funnelObj.optInt("contacted_count", 0).coerceAtLeast(0),
+                contactedCount = funnelObj.optInt("contacting_count", funnelObj.optInt("contacted_count", 0)).coerceAtLeast(0),
                 interviewScheduledCount = funnelObj.optInt("interview_scheduled_count", 0).coerceAtLeast(0),
                 pendingIntakeCount = funnelObj.optInt("pending_intake_count", 0).coerceAtLeast(0),
                 convertedCount = funnelObj.optInt("converted_count", 0).coerceAtLeast(0),
@@ -1959,11 +1959,20 @@ class CrmService(
 
     suspend fun resolveDispute(
         disputeId: String,
-        decision: String, // "APPROVED_FOR_CLAIMANT" | "REJECTED"
+        decision: String, // "APPROVE_CLAIMANT" | "REJECT"
         resolutionNote: String,
         expectedVersion: Int,
         idempotencyKey: String
     ): JSONObject {
+        val normalizedDecision = decision.trim().uppercase(Locale.ROOT)
+        if (normalizedDecision !in setOf("APPROVE_CLAIMANT", "REJECT")) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "CRM_VALIDATION_ERROR",
+                message = "Quyết định giải quyết khiếu nại không hợp lệ (chỉ chấp nhận APPROVE_CLAIMANT hoặc REJECT)."
+            )
+        }
         val cleanNote = resolutionNote.trim()
         if (cleanNote.length !in 3..1500) {
             throw BackendApiException(
@@ -1974,7 +1983,7 @@ class CrmService(
             )
         }
         val body = JSONObject()
-            .put("decision", decision.trim().uppercase(Locale.ROOT))
+            .put("decision", normalizedDecision)
             .put("resolution_note", cleanNote)
             .put("expected_version", expectedVersion.coerceAtLeast(1))
         return httpClient.postJson(

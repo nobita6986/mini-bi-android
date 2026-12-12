@@ -2932,7 +2932,7 @@ private fun CrmDisputesBottomSheet(
                                 Button(
                                     enabled = !busy,
                                     onClick = {
-                                        resolveTarget = d to "APPROVED_FOR_CLAIMANT"
+                                        resolveTarget = d to "APPROVE_CLAIMANT"
                                         resolveNote = ""
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -2943,7 +2943,7 @@ private fun CrmDisputesBottomSheet(
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = {
-                                        resolveTarget = d to "REJECTED"
+                                        resolveTarget = d to "REJECT"
                                         resolveNote = ""
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -2965,7 +2965,7 @@ private fun CrmDisputesBottomSheet(
             onDismissRequest = { resolveTarget = null },
             title = {
                 Text(
-                    text = if (decision == "APPROVED_FOR_CLAIMANT") "Chấp nhận khiếu nại ghi công" else "Bác khiếu nại ghi công",
+                    text = if (decision == "APPROVE_CLAIMANT") "Chấp nhận khiếu nại ghi công" else "Bác khiếu nại ghi công",
                     fontWeight = FontWeight.Bold
                 )
             },
