@@ -1382,7 +1382,7 @@ object HomeContract {
             canViewAdmin = capsObj.optBoolean("can_view_admin", false),
             hasWorkReportObligations = capsObj.optBoolean("has_work_report_obligations", false),
             canAccessLeave = capsObj.optBoolean("can_access_leave", false),
-            allowedWorkerTabs = capsObj.optStringList("allowed_worker_tabs"),
+            allowedWorkerTabs = ActorContractParser.parseAllowedWorkerTabs(capsObj.opt("allowed_worker_tabs")),
             canResolveCrmDisputes = capsObj.optBoolean("can_resolve_crm_disputes", false)
         )
 

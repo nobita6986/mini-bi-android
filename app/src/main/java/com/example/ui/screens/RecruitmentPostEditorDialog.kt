@@ -41,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,8 +90,12 @@ fun RecruitmentPostEditorDialog(
     val staleReloadedItem by viewModel.recruitmentPostStaleReloadedItem.collectAsState()
     val liveContextState by viewModel.recruitmentPostContext.collectAsState()
     val effectiveContext = liveContextState ?: context
-    val canSubmitCurrentMode = mode == RecruitmentPostEditorMode.EDIT ||
-        (effectiveContext.canCreate && effectiveContext.managedProjects.isNotEmpty())
+    val isEditMode = mode == RecruitmentPostEditorMode.EDIT
+    val usesDbActorPhone = !isEditMode && effectiveContext.hasActorPhoneField
+    val dbActorPhone = effectiveContext.actorPhone?.trim().orEmpty()
+    val isMissingRequiredActorPhone = usesDbActorPhone && dbActorPhone.isEmpty()
+    val canSubmitCurrentMode = isEditMode ||
+        (effectiveContext.canCreate && effectiveContext.managedProjects.isNotEmpty() && !isMissingRequiredActorPhone)
 
     val seedContent = remember(initialPost, mode, defaultManagerName) {
         if (initialPost != null) {
@@ -214,7 +219,14 @@ fun RecruitmentPostEditorDialog(
     var shiftPattern by remember(seedContent) { mutableStateOf(seedContent.general.shiftPattern) }
     var shiftDetails by remember(seedContent) { mutableStateOf(seedContent.general.shiftDetails.orEmpty()) }
     var managerName by remember(seedContent) { mutableStateOf(seedContent.general.managerName) }
-    var managerPhone by remember(seedContent) { mutableStateOf(seedContent.general.managerPhone) }
+    var managerPhone by remember(seedContent, usesDbActorPhone, dbActorPhone) {
+        mutableStateOf(if (usesDbActorPhone) dbActorPhone else seedContent.general.managerPhone)
+    }
+    LaunchedEffect(usesDbActorPhone, dbActorPhone) {
+        if (usesDbActorPhone) {
+            managerPhone = dbActorPhone
+        }
+    }
     var laborTypeKeys by remember(seedContent) { mutableStateOf(seedContent.general.laborTypeKeys.toSet()) }
     var supplyScheduleText by remember(seedContent) { mutableStateOf(seedContent.general.supplyScheduleText.orEmpty()) }
     var expectedHeadcountText by remember(seedContent) { mutableStateOf(seedContent.general.expectedHeadcount?.toString().orEmpty()) }
@@ -442,6 +454,24 @@ fun RecruitmentPostEditorDialog(
                         }
                     }
 
+                    if (isMissingRequiredActorPhone) {
+                        Surface(
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            color = SemanticColors.WarningBg,
+                            border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("recruitment_editor_actor_phone_missing_warning")
+                        ) {
+                            Text(
+                                text = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.WarningText,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     // Project & KCN selector (editable only on CREATE / REPOST)
                     if (mode == RecruitmentPostEditorMode.EDIT && initialPost != null) {
                         Column(
@@ -640,17 +670,37 @@ fun RecruitmentPostEditorDialog(
                         Box(modifier = Modifier.weight(1f)) {
                             EditorTextField(
                                 value = managerName,
-                                onValueChange = { localError = null; managerName = it },
+                                onValueChange = {
+                                    if (!isEditMode) {
+                                        localError = null
+                                        managerName = it
+                                    }
+                                },
                                 label = "Người phụ trách *",
+                                readOnly = isEditMode,
+                                supportingText = if (isEditMode) "Khóa theo bài gốc" else null,
                                 testTag = "recruitment_editor_manager_name"
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
+                            val phoneReadOnly = isEditMode || usesDbActorPhone
                             EditorTextField(
-                                value = managerPhone,
-                                onValueChange = { localError = null; managerPhone = it },
+                                value = if (usesDbActorPhone) dbActorPhone else managerPhone,
+                                onValueChange = {
+                                    if (!phoneReadOnly) {
+                                        localError = null
+                                        managerPhone = it
+                                    }
+                                },
                                 label = "SĐT liên hệ *",
                                 keyboardType = KeyboardType.Phone,
+                                readOnly = phoneReadOnly,
+                                supportingText = when {
+                                    isEditMode -> "Khóa theo bài gốc"
+                                    usesDbActorPhone && dbActorPhone.isNotEmpty() -> "Lấy từ Hồ sơ cá nhân"
+                                    usesDbActorPhone -> "Chưa có trong Hồ sơ cá nhân"
+                                    else -> null
+                                },
                                 testTag = "recruitment_editor_manager_phone"
                             )
                         }
@@ -1078,6 +1128,10 @@ fun RecruitmentPostEditorDialog(
                     Button(
                         onClick = {
                             if (busy) return@Button
+                            if (isMissingRequiredActorPhone) {
+                                localError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
+                                return@Button
+                            }
                             val parsedHeadcount = expectedHeadcountText.trim().let {
                                 if (it.isEmpty()) null else it.toIntOrNull()
                             }
@@ -1108,7 +1162,7 @@ fun RecruitmentPostEditorDialog(
                                     shiftPattern = shiftPattern,
                                     shiftDetails = shiftDetails.ifBlank { null },
                                     managerName = managerName,
-                                    managerPhone = managerPhone,
+                                    managerPhone = if (usesDbActorPhone) dbActorPhone else managerPhone,
                                     laborTypeKeys = laborTypeKeys.toList(),
                                     supplyScheduleText = supplyScheduleText.ifBlank { null },
                                     expectedHeadcount = parsedHeadcount
@@ -1231,6 +1285,8 @@ private fun EditorTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     keyboardType: KeyboardType = KeyboardType.Text,
+    readOnly: Boolean = false,
+    supportingText: String? = null,
     testTag: String? = null
 ) {
     OutlinedTextField(
@@ -1239,6 +1295,8 @@ private fun EditorTextField(
         label = { Text(label) },
         singleLine = singleLine,
         minLines = minLines,
+        readOnly = readOnly,
+        supportingText = supportingText?.let { msg -> { Text(msg) } },
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
         modifier = Modifier

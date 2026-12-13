@@ -701,30 +701,22 @@ class DirectEntryAndWorkerContractTest {
     }
 
     @Test
-    fun `draft submission preflight and transition to SUBMITTED sends matching idempotency and duplicate CCCD ack`() = runBlocking {
+    fun `draft submission fetches version from submission detail when needed and transitions to SUBMITTED without calling retired preflight`() = runBlocking {
         val repo = createRepository()
         val submissionId = "11111111-2222-4333-8444-555555555555"
         val fingerprint = "a".repeat(64)
 
-        // 1. Preflight returning 1 duplicate CCCD conflict
+        // 1. GET /api/direct-entry/submissions/{id} returns current version
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
                 {
                   "ok": true,
-                  "submission_id": "$submissionId",
-                  "version": 1,
-                  "fingerprint": "$fingerprint",
-                  "conflict_count": 1,
-                  "conflicts": [
-                    {
-                      "conflict_ref": "c1",
-                      "draft_display_name": "Lê Văn Trùng",
-                      "project_display": "KCN Bắc Ninh",
-                      "employment_status": "ON",
-                      "cccd_last4": "6789"
-                    }
-                  ]
+                  "submission": {
+                    "submission_id": "$submissionId",
+                    "state": "DRAFT",
+                    "version": 1
+                  }
                 }
                 """.trimIndent()
             )
@@ -743,23 +735,21 @@ class DirectEntryAndWorkerContractTest {
             )
         )
 
-        val preflight = repo.directEntryService.preflightDuplicateCccd(submissionId)
-        assertEquals(1, preflight.conflictCount)
-        assertEquals(fingerprint, preflight.fingerprint)
-        assertTrue(preflight.conflicts.single().formatConflictLine().contains("*6789"))
+        val fetchedVersion = repo.directEntryService.getSubmissionVersion(submissionId)
+        assertEquals(1, fetchedVersion)
 
         val transitioned = repo.directEntryService.transitionSubmissionToSubmitted(
             submissionId = submissionId,
-            expectedVersion = preflight.version,
-            duplicateCccdFingerprint = preflight.fingerprint,
-            duplicateCccdCount = preflight.conflictCount
+            expectedVersion = fetchedVersion,
+            duplicateCccdFingerprint = fingerprint,
+            duplicateCccdCount = 1
         )
         assertEquals("SUBMITTED", transitioned.state)
         assertEquals(2, transitioned.version)
 
-        val preflightReq = server.takeRequest()
-        assertEquals("GET", preflightReq.method)
-        assertEquals("/api/direct-entry/submissions/$submissionId/duplicate-cccd-preflight", preflightReq.path)
+        val versionReq = server.takeRequest()
+        assertEquals("GET", versionReq.method)
+        assertEquals("/api/direct-entry/submissions/$submissionId", versionReq.path)
 
         val transitionReq = server.takeRequest()
         assertEquals("POST", transitionReq.method)
@@ -2645,8 +2635,9 @@ class DirectEntryAndWorkerContractTest {
         assertEquals(99, merged[0].version)
         assertEquals("22222222-2222-4333-8444-555555555552", merged[1].briefId)
 
-        // Fail-closed: extra key, WITHDRAWN status in feed, or float money string must throw
+        // Forward-compatible: unknown additive keys are ignored; missing required keys, WITHDRAWN in feed, or float money still throw
         val extraKeyItem = JSONObject(samplePostJson).apply { put("unexpected_field", "boom") }
+        val missingKeyItem = JSONObject(samplePostJson).apply { remove("general") }
         val withdrawnInFeedList = JSONObject(
             """
             {
@@ -2668,15 +2659,20 @@ class DirectEntryAndWorkerContractTest {
         val floatMoneyItem = JSONObject(samplePostJson).apply {
             getJSONObject("compensation").put("base_salary_vnd", "8500000.50")
         }
-        var threwExtra = false
+        val parsedExtra = com.example.data.RecruitmentPostContract.parseDetailEnvelope(
+            JSONObject("""{"ok":true,"data":{"post":$extraKeyItem}}""")
+        )
+        assertEquals("11111111-2222-4333-8444-555555555551", parsedExtra.briefId)
+
+        var threwMissing = false
         try {
             com.example.data.RecruitmentPostContract.parseDetailEnvelope(
-                JSONObject("""{"ok":true,"data":{"post":$extraKeyItem}}""")
+                JSONObject("""{"ok":true,"data":{"post":$missingKeyItem}}""")
             )
         } catch (_: BackendApiException) {
-            threwExtra = true
+            threwMissing = true
         }
-        assertTrue(threwExtra)
+        assertTrue(threwMissing)
 
         var threwWithdrawnFeed = false
         try {
@@ -3845,10 +3841,6 @@ class DirectEntryAndWorkerContractTest {
                     path.startsWith("/api/direct-entry/worker-profiles/$workerId") && request.method == "GET" ->
                         MockResponse().setResponseCode(200).setBody(
                             """{"ok":true,"profile":{"worker_id":"$workerId","worker_code":"NLD-2026-000501","display_name":"Tên Trên Server","version":5,"cccd_locked":true}}"""
-                        )
-                    path == "/api/direct-entry/submissions/$subId/duplicate-cccd-preflight" ->
-                        MockResponse().setResponseCode(200).setBody(
-                            """{"ok":true,"submission_id":"$subId","version":1,"fingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","conflict_count":0,"conflicts":[]}"""
                         )
                     path == "/api/direct-entry/submissions/$subId/transition" ->
                         MockResponse().setResponseCode(409).setBody(

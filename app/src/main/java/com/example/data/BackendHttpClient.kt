@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import coil.ImageLoader
+import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +38,9 @@ class BackendHttpClient(
     companion object {
         private val MUTATION_METHODS = setOf("POST", "PUT", "PATCH", "DELETE")
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        const val APP_ID_HEADER_VALUE = "vn.hrpartner.bi"
+
+        private data class BiRequestOriginTag(val origin: String)
 
         private val DIRECT_ENTRY_CODE_MESSAGES = mapOf(
             "WORKER_ACTIVE_EPISODE_EXISTS" to "CCCD đã có hồ sơ làm việc đang hoạt động. Hãy kết thúc hồ sơ cũ trước khi tạo đợt làm việc mới.",
@@ -82,6 +86,10 @@ class BackendHttpClient(
             "WORKER_PROFILE_MULTI_EPISODE_EDIT_DENIED" to "Hồ sơ này có nhiều đợt làm việc — tài khoản của bạn không có quyền sửa thông tin định danh gốc.",
             "WORKER_EDIT_REASON_REQUIRED" to "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
             "WORKER_CLOSED_EPISODE_OVERLAP" to "Khoảng thời gian làm việc bị trùng với một đợt đã nghỉ việc trước đó của người lao động.",
+            "LOAN_ZERO_KPI_RECRUITER_LOCKED" to "Đợt điều động tăng cường không tính KPI (0 công) phải giữ nguyên người tuyển, nhóm và nguồn tuyển của hồ sơ dự án chính.",
+            "INTAKE_PENDING_CANNOT_OFFBOARD" to "Hồ sơ đang chờ xác nhận tiếp nhận nên chưa thể chuyển sang trạng thái Đã nghỉ việc.",
+            "WORKER_EXPORT_ROW_LIMIT_EXCEEDED" to "Số lượng hồ sơ vượt quá giới hạn xuất dữ liệu (tối đa 10.000 dòng). Vui lòng thu hẹp bộ lọc rồi thử lại.",
+            "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" to "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.",
             "WORKER_PHONE_INVALID" to "Số điện thoại không hợp lệ (không được chứa ký tự che *).",
             "ASSIGNMENT_KIND_INVALID" to "Loại phân công không hợp lệ.",
             "LOAN_HOME_ENTRY_INVALID" to "Hồ sơ dự án chính cho đợt tăng cường không hợp lệ.",
@@ -380,13 +388,42 @@ class BackendHttpClient(
         if (!allowCleartextHttp && original.url.scheme != "https") {
             throw IOException("HTTPS_REQUIRED")
         }
+        val origin = extractOrigin(original.url)
         val builder = original.newBuilder()
             .removeHeader("X-Client-Platform")
+            .header("X-App-Version", BuildConfig.VERSION_NAME)
+            .header("X-App-Build", BuildConfig.VERSION_CODE.toString())
+            .header("X-App-Id", APP_ID_HEADER_VALUE)
+            .tag(BiRequestOriginTag::class.java, BiRequestOriginTag(origin))
 
         if (original.method.uppercase() in MUTATION_METHODS) {
-            builder.header("Origin", extractOrigin(original.url))
+            builder.header("Origin", origin)
         }
         chain.proceed(builder.build())
+    }
+
+    // Runs per wire hop (including 302 redirects to external R2/S3 hosts) to prevent leaking BI headers or cookies.
+    private val crossOriginRedirectGuardInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        if (!allowCleartextHttp && req.url.scheme != "https") {
+            throw IOException("HTTPS_REQUIRED")
+        }
+        val initialBiOrigin = req.tag(BiRequestOriginTag::class.java)?.origin
+        val currentOrigin = extractOrigin(req.url)
+        if (initialBiOrigin != null && !currentOrigin.equals(initialBiOrigin, ignoreCase = true)) {
+            val sanitized = req.newBuilder()
+                .removeHeader("Cookie")
+                .removeHeader("Authorization")
+                .removeHeader("Origin")
+                .removeHeader("X-App-Version")
+                .removeHeader("X-App-Build")
+                .removeHeader("X-App-Id")
+                .removeHeader("X-Client-Platform")
+                .build()
+            chain.proceed(sanitized)
+        } else {
+            chain.proceed(req)
+        }
     }
 
     // Read/write timeouts allow multi-document R2 staging + sequential server-side promotion on full-profile batches
@@ -396,9 +433,10 @@ class BackendHttpClient(
         .writeTimeout(90, TimeUnit.SECONDS)
         .cookieJar(cookieJar)
         .addInterceptor(securityAndOriginInterceptor)
+        .addNetworkInterceptor(crossOriginRedirectGuardInterceptor)
         .build()
 
-    // Dedicated cookie-free, Origin-free client for presigned R2 object storage PUT uploads
+    // Dedicated cookie-free, Origin-free, X-App-*-free client for presigned R2 object storage PUT uploads
     private val externalStorageHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -586,7 +624,10 @@ class BackendHttpClient(
             .url(parsedUrl)
             .put(bytes.toRequestBody(contentTypeHeader.toMediaType()))
         headers.forEach { (k, v) ->
-            if (k.isNotBlank()) {
+            val lower = k.trim().lowercase(Locale.ROOT)
+            if (lower.isNotEmpty() &&
+                lower !in setOf("cookie", "origin", "authorization", "x-app-version", "x-app-build", "x-app-id")
+            ) {
                 builder.header(k, v)
             }
         }

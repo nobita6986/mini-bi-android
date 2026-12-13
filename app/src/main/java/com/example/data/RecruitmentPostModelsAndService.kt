@@ -59,7 +59,9 @@ data class RecruitmentPostContext(
     val filterProjects: List<RecruitmentPostProjectSummary>,
     val provinces: List<RecruitmentPostContextProvinceOption>,
     val industrialParks: List<RecruitmentPostContextIndustrialParkOption>,
-    val laborTypes: List<RecruitmentPostContextLaborTypeOption>
+    val laborTypes: List<RecruitmentPostContextLaborTypeOption>,
+    val actorPhone: String? = null,
+    val hasActorPhoneField: Boolean = false
 )
 
 data class RecruitmentPostGeneralInput(
@@ -568,6 +570,7 @@ object RecruitmentPostContract {
         "RECRUITMENT_POST_ALREADY_WITHDRAWN" to "Tin tuyển dụng này đã được rút trước đó.",
         "RECRUITMENT_POST_CONTENT_INVALID" to "Nội dung tin tuyển dụng chưa hợp lệ. Vui lòng kiểm tra lại các mục bắt buộc.",
         "RECRUITMENT_POST_INPUT_INVALID" to "Dữ liệu gửi lên chưa đúng định dạng.",
+        "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" to "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.",
         "RECRUITMENT_POST_IDEMPOTENCY_CONFLICT" to "Yêu cầu trùng khóa thao tác nhưng nội dung đã thay đổi. Vui lòng gửi lại.",
         "RECRUITMENT_POST_IDEMPOTENCY_INVALID" to "Mã chống gửi trùng không hợp lệ.",
         "CLIENT_AUTHORITY_FIELD_FORBIDDEN" to "Yêu cầu chứa trường quyền không hợp lệ.",
@@ -619,7 +622,9 @@ object RecruitmentPostContract {
         }
     }
 
-    fun buildContextPath(): String = "/api/recruitment-posts/context"
+    fun buildContextPath(includeActorPhone: Boolean = false): String =
+        if (includeActorPhone) "/api/recruitment-posts/context?include_actor_phone=true"
+        else "/api/recruitment-posts/context"
 
     fun buildMinePath(
         pageSize: Int = DEFAULT_PAGE_SIZE,
@@ -1010,15 +1015,25 @@ object RecruitmentPostContract {
         }
         val data = root.optJSONObject("data")
             ?: throw contractInvalid("Phản hồi ngữ cảnh tin tuyển dụng thiếu data.")
-        requireExactKeys(data, CONTEXT_KEYS, "context data")
+        requireRequiredKeys(data, CONTEXT_KEYS, "context data")
         val canCreate = requireBoolean(data, "can_create")
+        val hasActorPhoneField = data.has("actor_phone")
+        val actorPhone = if (hasActorPhoneField && !data.isNull("actor_phone")) {
+            val rawPhone = data.opt("actor_phone")
+            if (rawPhone !is String) {
+                throw contractInvalid("Trường actor_phone phải là String hoặc null.")
+            }
+            rawPhone.trim().takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
 
         fun parseProjectList(arr: JSONArray?, label: String): List<RecruitmentPostProjectSummary> {
             if (arr == null) throw contractInvalid("$label phải là mảng.")
             return buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: throw contractInvalid("$label[$i] không phải object.")
-                    requireExactKeys(obj, PROJECT_KEYS, "$label[$i]")
+                    requireRequiredKeys(obj, PROJECT_KEYS, "$label[$i]")
                     add(
                         RecruitmentPostProjectSummary(
                             projectId = requireProjectId(obj, "project_id"),
@@ -1036,7 +1051,7 @@ object RecruitmentPostContract {
         val provinces = buildList(provincesArr.length()) {
             for (i in 0 until provincesArr.length()) {
                 val obj = provincesArr.optJSONObject(i) ?: throw contractInvalid("provinces[$i] không phải object.")
-                requireExactKeys(obj, CONTEXT_PROVINCE_KEYS, "provinces[$i]")
+                requireRequiredKeys(obj, CONTEXT_PROVINCE_KEYS, "provinces[$i]")
                 val code = requireNonEmptyString(obj, "province_code")
                 if (!LOCATION_CODE_PATTERN.matches(code)) {
                     throw contractInvalid("province_code không hợp lệ.")
@@ -1057,7 +1072,7 @@ object RecruitmentPostContract {
         val industrialParks = buildList(parksArr.length()) {
             for (i in 0 until parksArr.length()) {
                 val obj = parksArr.optJSONObject(i) ?: throw contractInvalid("industrial_parks[$i] không phải object.")
-                requireExactKeys(obj, CONTEXT_INDUSTRIAL_PARK_KEYS, "industrial_parks[$i]")
+                requireRequiredKeys(obj, CONTEXT_INDUSTRIAL_PARK_KEYS, "industrial_parks[$i]")
                 val code = requireNonEmptyString(obj, "industrial_park_code")
                 if (!LOCATION_CODE_PATTERN.matches(code)) {
                     throw contractInvalid("industrial_park_code không hợp lệ.")
@@ -1078,7 +1093,7 @@ object RecruitmentPostContract {
         val laborTypes = buildList(laborArr.length()) {
             for (i in 0 until laborArr.length()) {
                 val obj = laborArr.optJSONObject(i) ?: throw contractInvalid("labor_types[$i] không phải object.")
-                requireExactKeys(obj, CONTEXT_LABOR_TYPE_KEYS, "labor_types[$i]")
+                requireRequiredKeys(obj, CONTEXT_LABOR_TYPE_KEYS, "labor_types[$i]")
                 val key = requireNonEmptyString(obj, "labor_type_key")
                 if (!LABOR_TYPE_KEY_PATTERN.matches(key)) {
                     throw contractInvalid("labor_type_key không hợp lệ.")
@@ -1099,7 +1114,9 @@ object RecruitmentPostContract {
             filterProjects = filterProjects,
             provinces = provinces,
             industrialParks = industrialParks,
-            laborTypes = laborTypes
+            laborTypes = laborTypes,
+            actorPhone = actorPhone,
+            hasActorPhoneField = hasActorPhoneField
         )
     }
 
@@ -1109,7 +1126,7 @@ object RecruitmentPostContract {
         }
         val data = root.optJSONObject("data")
             ?: throw contractInvalid("Phản hồi cập nhật tin tuyển dụng thiếu data.")
-        requireExactKeys(data, MUTATION_DATA_KEYS, "mutation data")
+        requireRequiredKeys(data, MUTATION_DATA_KEYS, "mutation data")
         val postObj = data.optJSONObject("post") ?: throw contractInvalid("Trường post không hợp lệ.")
         return RecruitmentPostMutationResult(
             post = parsePostItem(postObj),
@@ -1122,14 +1139,7 @@ object RecruitmentPostContract {
         data: JSONObject,
         allowWithdrawn: Boolean = false
     ): RecruitmentPostListResult {
-        val actualKeys = HashSet<String>()
-        val iter = data.keys()
-        while (iter.hasNext()) {
-            actualKeys.add(iter.next())
-        }
-        if (!actualKeys.containsAll(LIST_DATA_REQUIRED_KEYS) || !LIST_DATA_KEYS.containsAll(actualKeys)) {
-            throw contractInvalid("Cấu trúc list data không khớp contract.")
-        }
+        requireRequiredKeys(data, LIST_DATA_REQUIRED_KEYS, "list data")
         val itemsArr = data.optJSONArray("items")
             ?: throw contractInvalid("Trường items phải là mảng.")
         val pageSize = requirePositiveInt(data, "page_size", 1, SERVER_MAX_PAGE_SIZE)
@@ -1209,18 +1219,11 @@ object RecruitmentPostContract {
         parkObj: JSONObject,
         strictExactKeys: Boolean = true
     ): RecruitmentPostIndustrialParkSummary {
-        if (strictExactKeys) {
-            requireExactKeys(parkObj, INDUSTRIAL_PARK_KEYS, "industrial_park")
-        } else {
-            val actualKeys = HashSet<String>()
-            val iter = parkObj.keys()
-            while (iter.hasNext()) {
-                actualKeys.add(iter.next())
-            }
-            if (!actualKeys.containsAll(INDUSTRIAL_PARK_KEYS) || !FACET_INDUSTRIAL_PARK_KEYS.containsAll(actualKeys)) {
-                throw contractInvalid("Cấu trúc industrial_parks facet không khớp contract.")
-            }
-        }
+        requireRequiredKeys(
+            parkObj,
+            INDUSTRIAL_PARK_KEYS,
+            if (strictExactKeys) "industrial_park" else "industrial_parks facet"
+        )
         val industrialParkCode = requireNonEmptyString(parkObj, "industrial_park_code")
         if (!LOCATION_CODE_PATTERN.matches(industrialParkCode)) {
             throw contractInvalid("industrial_park_code không hợp lệ.")
@@ -1244,14 +1247,7 @@ object RecruitmentPostContract {
         ltObj: JSONObject,
         seenLaborKeys: MutableSet<String>
     ): RecruitmentPostLaborTypeSummary {
-        val actualKeys = HashSet<String>()
-        val iter = ltObj.keys()
-        while (iter.hasNext()) {
-            actualKeys.add(iter.next())
-        }
-        if (!actualKeys.containsAll(LABOR_TYPE_KEYS) || !FACET_LABOR_TYPE_KEYS.containsAll(actualKeys)) {
-            throw contractInvalid("Cấu trúc labor_types facet không khớp contract.")
-        }
+        requireRequiredKeys(ltObj, LABOR_TYPE_KEYS, "labor_types facet")
         val key = requireNonEmptyString(ltObj, "labor_type_key")
         if (!LABOR_TYPE_KEY_PATTERN.matches(key) || !seenLaborKeys.add(key.lowercase(Locale.ROOT))) {
             throw contractInvalid("labor_type_key facet không hợp lệ hoặc bị trùng.")
@@ -1270,14 +1266,14 @@ object RecruitmentPostContract {
     }
 
     fun parseDetailData(data: JSONObject): RecruitmentPostItem {
-        requireExactKeys(data, DETAIL_DATA_KEYS, "detail data")
+        requireRequiredKeys(data, DETAIL_DATA_KEYS, "detail data")
         val postObj = data.optJSONObject("post")
             ?: throw contractInvalid("Trường post không hợp lệ.")
         return parsePostItem(postObj)
     }
 
     fun parsePostItem(obj: JSONObject): RecruitmentPostItem {
-        requireExactKeys(obj, POST_ITEM_KEYS, "post item")
+        requireRequiredKeys(obj, POST_ITEM_KEYS, "post item")
         val briefId = requireUuid(obj, "brief_id")
         val version = requirePositiveInt(obj, "version", 1, Int.MAX_VALUE)
         val status = requireNonEmptyString(obj, "status")
@@ -1287,7 +1283,7 @@ object RecruitmentPostContract {
 
         val projectObj = obj.optJSONObject("project")
             ?: throw contractInvalid("Thiếu project.")
-        requireExactKeys(projectObj, PROJECT_KEYS, "project")
+        requireRequiredKeys(projectObj, PROJECT_KEYS, "project")
         val project = RecruitmentPostProjectSummary(
             projectId = requireProjectId(projectObj, "project_id"),
             displayName = requireNonEmptyString(projectObj, "display_name")
@@ -1295,7 +1291,7 @@ object RecruitmentPostContract {
 
         val parkObj = obj.optJSONObject("industrial_park")
             ?: throw contractInvalid("Thiếu industrial_park.")
-        requireExactKeys(parkObj, INDUSTRIAL_PARK_KEYS, "industrial_park")
+        requireRequiredKeys(parkObj, INDUSTRIAL_PARK_KEYS, "industrial_park")
         val industrialParkCode = requireNonEmptyString(parkObj, "industrial_park_code")
         if (!LOCATION_CODE_PATTERN.matches(industrialParkCode)) {
             throw contractInvalid("industrial_park_code không hợp lệ.")
@@ -1309,7 +1305,7 @@ object RecruitmentPostContract {
 
         val provinceObj = obj.optJSONObject("province")
             ?: throw contractInvalid("Thiếu province.")
-        requireExactKeys(provinceObj, PROVINCE_KEYS, "province")
+        requireRequiredKeys(provinceObj, PROVINCE_KEYS, "province")
         val provinceCode = requireNonEmptyString(provinceObj, "province_code")
         if (!LOCATION_CODE_PATTERN.matches(provinceCode)) {
             throw contractInvalid("province_code không hợp lệ.")
@@ -1355,7 +1351,7 @@ object RecruitmentPostContract {
 
         val allowedObj = obj.optJSONObject("allowed_actions")
             ?: throw contractInvalid("Thiếu allowed_actions.")
-        requireExactKeys(allowedObj, ALLOWED_ACTIONS_KEYS, "allowed_actions")
+        requireRequiredKeys(allowedObj, ALLOWED_ACTIONS_KEYS, "allowed_actions")
         val allowedActions = RecruitmentPostAllowedActions(
             canEdit = requireBoolean(allowedObj, "can_edit"),
             canWithdraw = requireBoolean(allowedObj, "can_withdraw")
@@ -1428,7 +1424,7 @@ object RecruitmentPostContract {
         for (i in 0 until laborArr.length()) {
             val ltObj = laborArr.optJSONObject(i)
                 ?: throw contractInvalid("labor_types[$i] phải là object.")
-            requireExactKeys(ltObj, LABOR_TYPE_KEYS, "labor_types[$i]")
+            requireRequiredKeys(ltObj, LABOR_TYPE_KEYS, "labor_types[$i]")
             val key = requireNonEmptyString(ltObj, "labor_type_key")
             if (!LABOR_TYPE_KEY_PATTERN.matches(key) || !seenLaborKeys.add(key)) {
                 throw contractInvalid("labor_type_key không hợp lệ hoặc bị trùng.")
@@ -1440,7 +1436,7 @@ object RecruitmentPostContract {
     }
 
     private fun parseGeneralSection(obj: JSONObject): RecruitmentPostGeneralSection {
-        requireExactKeys(obj, GENERAL_KEYS, "general")
+        requireRequiredKeys(obj, GENERAL_KEYS, "general")
         val customerName = requireNonEmptyString(obj, "customer_name")
         val investmentOrigin = requireNullableNonEmptyString(obj, "investment_origin")
         val manufacturingIndustry = requireNullableNonEmptyString(obj, "manufacturing_industry")
@@ -1484,7 +1480,7 @@ object RecruitmentPostContract {
     }
 
     private fun parseCandidateSection(obj: JSONObject): RecruitmentPostCandidateSection {
-        requireExactKeys(obj, CANDIDATE_KEYS, "candidate")
+        requireRequiredKeys(obj, CANDIDATE_KEYS, "candidate")
         val ageMin = requireNullableInt(obj, "age_min", AGE_MIN, AGE_MAX)
         val ageMax = requireNullableInt(obj, "age_max", AGE_MIN, AGE_MAX)
         if (ageMin != null && ageMax != null && ageMax < ageMin) {
@@ -1528,7 +1524,7 @@ object RecruitmentPostContract {
     }
 
     internal fun parseCompensationSection(obj: JSONObject): RecruitmentPostCompensationSection {
-        requireExactKeys(obj, COMPENSATION_KEYS, "compensation")
+        requireRequiredKeys(obj, COMPENSATION_KEYS, "compensation")
         val baseSalaryVnd = requireNullableVndString(obj, "base_salary_vnd")
         val baseSalaryConditions = requireNullableNonEmptyString(obj, "base_salary_conditions")
         val attendanceBonusVnd = requireNullableVndString(obj, "attendance_bonus_vnd")
@@ -1606,7 +1602,7 @@ object RecruitmentPostContract {
     }
 
     internal fun parseDocumentsSection(obj: JSONObject): RecruitmentPostDocumentsSection {
-        requireExactKeys(obj, DOCUMENTS_KEYS, "documents")
+        requireRequiredKeys(obj, DOCUMENTS_KEYS, "documents")
         val requireOriginalCccdAndCopy = requireBoolean(obj, "require_original_cccd_and_copy")
         val requireCertifiedResume = requireBoolean(obj, "require_certified_resume")
         val requireHealthCertificateWithin6Months = requireBoolean(obj, "require_health_certificate_within_6_months")
@@ -1635,13 +1631,13 @@ object RecruitmentPostContract {
         )
     }
 
-    internal fun requireExactKeys(obj: JSONObject, expectedKeys: Set<String>, label: String) {
+    internal fun requireRequiredKeys(obj: JSONObject, requiredKeys: Set<String>, label: String) {
         val actualKeys = HashSet<String>()
         val iter = obj.keys()
         while (iter.hasNext()) {
             actualKeys.add(iter.next())
         }
-        if (actualKeys != expectedKeys) {
+        if (!actualKeys.containsAll(requiredKeys)) {
             throw contractInvalid("Cấu trúc $label không khớp contract.")
         }
     }
@@ -1820,7 +1816,10 @@ object RecruitmentPostContract {
         return trimmed.lowercase(Locale.ROOT)
     }
 
-    fun validateAndBuildContentJson(input: RecruitmentPostContentInput): JSONObject {
+    fun validateAndBuildContentJson(
+        input: RecruitmentPostContentInput,
+        relaxLockedManagerFields: Boolean = false
+    ): JSONObject {
         val g = input.general
         val customerName = cleanRequiredInputText(g.customerName, "tên khách hàng", 256)
         val investmentOrigin = cleanOptionalInputText(g.investmentOrigin, "vốn đầu tư", 128)
@@ -1843,14 +1842,23 @@ object RecruitmentPostContract {
         if (shiftPattern == "OTHER" && shiftDetails == null) {
             throw inputInvalid("Khi chọn ca làm việc Khác, vui lòng nhập chi tiết ca làm.")
         }
-        val managerName = cleanRequiredInputText(g.managerName, "tên người phụ trách", 256)
+        val managerName = if (relaxLockedManagerFields) {
+            if (CONTROL_CHAR_PATTERN.containsMatchIn(g.managerName)) {
+                throw inputInvalid("Tên người phụ trách chứa ký tự điều khiển không hợp lệ.")
+            }
+            g.managerName.trim()
+        } else {
+            cleanRequiredInputText(g.managerName, "tên người phụ trách", 256)
+        }
         if (CONTROL_CHAR_PATTERN.containsMatchIn(g.managerPhone)) {
             throw inputInvalid("Số điện thoại phụ trách không hợp lệ.")
         }
         val managerPhone = g.managerPhone.trim()
-        val phoneDigits = managerPhone.count { it.isDigit() }
-        if (!MANAGER_PHONE_PATTERN.matches(managerPhone) || phoneDigits < 6) {
-            throw inputInvalid("Số điện thoại phụ trách phải hợp lệ và có ít nhất 6 chữ số.")
+        if (!relaxLockedManagerFields) {
+            val phoneDigits = managerPhone.count { it.isDigit() }
+            if (!MANAGER_PHONE_PATTERN.matches(managerPhone) || phoneDigits < 6) {
+                throw inputInvalid("Số điện thoại phụ trách phải hợp lệ và có ít nhất 6 chữ số.")
+            }
         }
         val laborTypeKeys = g.laborTypeKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (laborTypeKeys.isEmpty() || laborTypeKeys.any { !LABOR_TYPE_KEY_PATTERN.matches(it) }) {
@@ -2041,7 +2049,7 @@ object RecruitmentPostContract {
         }
         return JSONObject().apply {
             put("expected_version", expectedVersion)
-            put("content", validateAndBuildContentJson(content))
+            put("content", validateAndBuildContentJson(content, relaxLockedManagerFields = true))
         }
     }
 
@@ -2069,7 +2077,19 @@ class RecruitmentPostService(
     private val httpClient: BackendHttpClient
 ) {
     suspend fun getRecruitmentPostContext(): RecruitmentPostContext {
-        val root = httpClient.getJson(RecruitmentPostContract.buildContextPath())
+        // Dual-compat: PR #107 accepts ?include_actor_phone=true, while live main@769cbe18 enforces parseNoQueryParams
+        // (400 RECRUITMENT_POST_INPUT_INVALID) and returns actor_phone unconditionally on plain /context.
+        val root = try {
+            httpClient.getJson(RecruitmentPostContract.buildContextPath(includeActorPhone = true))
+        } catch (e: BackendApiException) {
+            if (e.statusCode == 400 &&
+                e.backendCode?.trim()?.equals("RECRUITMENT_POST_INPUT_INVALID", ignoreCase = true) == true
+            ) {
+                httpClient.getJson(RecruitmentPostContract.buildContextPath(includeActorPhone = false))
+            } else {
+                throw e
+            }
+        }
         return RecruitmentPostContract.parseContextEnvelope(root)
     }
 

@@ -94,8 +94,9 @@ object ActorContractParser {
     }
 
     /**
-     * Strict fail-closed parser for `allowed_worker_tabs`.
-     * Missing, null, non-array, non-string element, unknown tab key, or duplicate tab key -> `emptyList()`.
+     * Forward-compatible fail-closed parser for `allowed_worker_tabs`.
+     * Missing, null, non-array, non-string/untrimmed/blank element, or duplicate tab key -> `emptyList()`.
+     * Unknown additive string tab keys from newer BE versions are safely filtered out while retaining known canonical tabs.
      */
     fun parseAllowedWorkerTabs(raw: Any?): List<String> {
         val arr = raw as? JSONArray ?: return emptyList()
@@ -105,13 +106,15 @@ object ActorContractParser {
             if (arr.isNull(i)) return emptyList()
             val elem = arr.opt(i) as? String ?: return emptyList()
             val trimmed = elem.trim()
-            if (trimmed != elem || trimmed !in ALLOWED_WORKER_TABS) {
+            if (trimmed.isEmpty() || trimmed != elem) {
                 return emptyList()
             }
             if (!seen.add(trimmed)) {
                 return emptyList()
             }
-            result.add(trimmed)
+            if (trimmed in ALLOWED_WORKER_TABS) {
+                result.add(trimmed)
+            }
         }
         return result
     }
@@ -122,13 +125,15 @@ object ActorContractParser {
         val seen = mutableSetOf<String>()
         for (elem in tabs) {
             val trimmed = elem.trim()
-            if (trimmed != elem || trimmed !in ALLOWED_WORKER_TABS) {
+            if (trimmed.isEmpty() || trimmed != elem) {
                 return emptyList()
             }
             if (!seen.add(trimmed)) {
                 return emptyList()
             }
-            result.add(trimmed)
+            if (trimmed in ALLOWED_WORKER_TABS) {
+                result.add(trimmed)
+            }
         }
         return result
     }

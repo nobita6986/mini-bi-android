@@ -463,7 +463,7 @@ object PublicJobsContract {
     fun parseJobItem(obj: JSONObject, httpStatusCode: Int = 200): PublicJobItem {
         return wrapContractErrors(httpStatusCode) {
             rejectForbiddenInternalKeys(obj, httpStatusCode)
-            RecruitmentPostContract.requireExactKeys(obj, JOB_ITEM_KEYS, "public job item")
+            RecruitmentPostContract.requireRequiredKeys(obj, JOB_ITEM_KEYS, "public job item")
 
             val id = RecruitmentPostContract.requireUuid(obj, "id")
             val briefId = RecruitmentPostContract.requireUuid(obj, "brief_id")
@@ -521,16 +521,16 @@ object PublicJobsContract {
         httpStatusCode: Int
     ): JSONObject {
         rejectForbiddenInternalKeys(root, httpStatusCode)
-        RecruitmentPostContract.requireExactKeys(root, ENVELOPE_KEYS, "public jobs envelope")
+        RecruitmentPostContract.requireRequiredKeys(root, ENVELOPE_KEYS, "public jobs envelope")
         RecruitmentPostContract.requirePositiveInt(root, "schema_version", SCHEMA_VERSION, SCHEMA_VERSION)
         val data = root.optJSONObject("data")
             ?: throw contractInvalid(httpStatusCode, "Phản hồi thiếu object data.")
-        RecruitmentPostContract.requireExactKeys(data, expectedDataKeys, label)
+        RecruitmentPostContract.requireRequiredKeys(data, expectedDataKeys, label)
         return data
     }
 
     private fun parsePagination(obj: JSONObject): PublicJobsPagination {
-        RecruitmentPostContract.requireExactKeys(obj, PAGINATION_KEYS, "pagination")
+        RecruitmentPostContract.requireRequiredKeys(obj, PAGINATION_KEYS, "pagination")
         val page = RecruitmentPostContract.requirePositiveInt(obj, "page", 1, Int.MAX_VALUE)
         val pageSize = RecruitmentPostContract.requirePositiveInt(obj, "page_size", 1, MAX_PAGE_SIZE)
         val totalCount = RecruitmentPostContract.requirePositiveInt(obj, "total_count", 0, Int.MAX_VALUE)
@@ -544,7 +544,7 @@ object PublicJobsContract {
     }
 
     private fun parseFacets(obj: JSONObject): PublicJobsFacets {
-        RecruitmentPostContract.requireExactKeys(obj, FACETS_KEYS, "facets")
+        RecruitmentPostContract.requireRequiredKeys(obj, FACETS_KEYS, "facets")
         val totalPublishedCount = RecruitmentPostContract.requirePositiveInt(
             obj,
             "total_published_count",
@@ -557,7 +557,7 @@ object PublicJobsContract {
         for (i in 0 until provincesArr.length()) {
             val pObj = provincesArr.optJSONObject(i)
                 ?: throw contractInvalid(200, "facets.provinces[$i] không phải object.")
-            RecruitmentPostContract.requireExactKeys(pObj, PROVINCE_FACET_KEYS, "facets.provinces[$i]")
+            RecruitmentPostContract.requireRequiredKeys(pObj, PROVINCE_FACET_KEYS, "facets.provinces[$i]")
             provinces.add(
                 PublicJobProvinceFacet(
                     provinceCode = requireLocationCode(pObj, "province_code"),
@@ -573,7 +573,7 @@ object PublicJobsContract {
         for (i in 0 until parksArr.length()) {
             val parkObj = parksArr.optJSONObject(i)
                 ?: throw contractInvalid(200, "facets.industrial_parks[$i] không phải object.")
-            RecruitmentPostContract.requireExactKeys(
+            RecruitmentPostContract.requireRequiredKeys(
                 parkObj,
                 INDUSTRIAL_PARK_FACET_KEYS,
                 "facets.industrial_parks[$i]"
@@ -594,7 +594,7 @@ object PublicJobsContract {
         for (i in 0 until laborArr.length()) {
             val ltObj = laborArr.optJSONObject(i)
                 ?: throw contractInvalid(200, "facets.labor_types[$i] không phải object.")
-            RecruitmentPostContract.requireExactKeys(ltObj, LABOR_TYPE_FACET_KEYS, "facets.labor_types[$i]")
+            RecruitmentPostContract.requireRequiredKeys(ltObj, LABOR_TYPE_FACET_KEYS, "facets.labor_types[$i]")
             val key = RecruitmentPostContract.requireNonEmptyString(ltObj, "labor_type_key")
             if (!RecruitmentPostContract.LABOR_TYPE_KEY_PATTERN.matches(key)) {
                 throw contractInvalid(200, "labor_type_key facet không hợp lệ.")
@@ -617,7 +617,7 @@ object PublicJobsContract {
     }
 
     private fun parseLocation(obj: JSONObject, httpStatusCode: Int): PublicJobLocation {
-        RecruitmentPostContract.requireExactKeys(obj, LOCATION_KEYS, "location")
+        RecruitmentPostContract.requireRequiredKeys(obj, LOCATION_KEYS, "location")
         return PublicJobLocation(
             provinceCode = requireLocationCode(obj, "province_code", httpStatusCode),
             provinceName = RecruitmentPostContract.requireNonEmptyString(obj, "province_name"),
@@ -627,7 +627,7 @@ object PublicJobsContract {
     }
 
     private fun parseGeneral(obj: JSONObject, httpStatusCode: Int): PublicJobGeneral {
-        RecruitmentPostContract.requireExactKeys(obj, GENERAL_KEYS, "general")
+        RecruitmentPostContract.requireRequiredKeys(obj, GENERAL_KEYS, "general")
         val shiftPattern = RecruitmentPostContract.requireNonEmptyString(obj, "shift_pattern")
         if (shiftPattern !in RecruitmentPostContract.SHIFT_PATTERN_LABELS.keys) {
             throw contractInvalid(httpStatusCode, "shift_pattern không hợp lệ.")
@@ -653,7 +653,7 @@ object PublicJobsContract {
     }
 
     private fun parseCandidate(obj: JSONObject, httpStatusCode: Int): PublicJobCandidate {
-        RecruitmentPostContract.requireExactKeys(obj, CANDIDATE_KEYS, "candidate")
+        RecruitmentPostContract.requireRequiredKeys(obj, CANDIDATE_KEYS, "candidate")
         val ageMin = RecruitmentPostContract.requireNullableInt(
             obj,
             "age_min",

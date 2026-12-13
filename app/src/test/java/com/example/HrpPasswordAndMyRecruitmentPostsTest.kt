@@ -599,6 +599,9 @@ class HrpPasswordAndMyRecruitmentPostsTest {
                 val path = request.path.orEmpty()
                 recorded.add(path)
                 return when {
+                    path == "/api/recruitment-posts/context?include_actor_phone=true" -> MockResponse()
+                        .setResponseCode(400)
+                        .setBody("""{"ok":false,"code":"RECRUITMENT_POST_INPUT_INVALID"}""")
                     path == "/api/recruitment-posts/context" -> MockResponse()
                         .setResponseCode(200)
                         .setBody(sampleContextJson())
@@ -645,11 +648,15 @@ class HrpPasswordAndMyRecruitmentPostsTest {
         assertTrue(ctx.canCreate)
         assertEquals("PRJ_MANAGED", ctx.managedProjects.single().projectId)
 
-        // Extra key on /context rejects contract
+        // Forward-compatible: unknown additive keys on /context are ignored while missing required keys still fail
         val extraKeyCtx = JSONObject(sampleContextJson()).apply {
             getJSONObject("data").put("extra_field", 123)
         }
-        assertTrue(runCatching { RecruitmentPostContract.parseContextEnvelope(extraKeyCtx) }.isFailure)
+        assertTrue(runCatching { RecruitmentPostContract.parseContextEnvelope(extraKeyCtx) }.isSuccess)
+        val missingKeyCtx = JSONObject(sampleContextJson()).apply {
+            getJSONObject("data").remove("managed_projects")
+        }
+        assertTrue(runCatching { RecruitmentPostContract.parseContextEnvelope(missingKeyCtx) }.isFailure)
 
         val page1 = repo.recruitmentPostService.listMyRecruitmentPosts()
         assertEquals(1, page1.items.size)
@@ -685,6 +692,9 @@ class HrpPasswordAndMyRecruitmentPostsTest {
                 return when {
                     path.startsWith("/api/auth/") || path.startsWith("/api/direct-entry/session") ->
                         MockResponse().setResponseCode(200).setBody(hrpSessionJson())
+                    path == "/api/recruitment-posts/context?include_actor_phone=true" -> MockResponse()
+                        .setResponseCode(400)
+                        .setBody("""{"ok":false,"code":"RECRUITMENT_POST_INPUT_INVALID"}""")
                     path == "/api/recruitment-posts/context" -> {
                         contextCalls.incrementAndGet()
                         val canCreate = !returnDeniedOnPatch.get()
@@ -825,6 +835,9 @@ class HrpPasswordAndMyRecruitmentPostsTest {
                 return when {
                     path.startsWith("/api/auth/") || path.startsWith("/api/direct-entry/session") ->
                         MockResponse().setResponseCode(200).setBody(hrpSessionJson())
+                    path == "/api/recruitment-posts/context?include_actor_phone=true" -> MockResponse()
+                        .setResponseCode(400)
+                        .setBody("""{"ok":false,"code":"RECRUITMENT_POST_INPUT_INVALID"}""")
                     path == "/api/recruitment-posts/context" -> MockResponse()
                         .setResponseCode(200)
                         .setBody(sampleContextJson(canCreate = true))
