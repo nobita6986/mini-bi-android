@@ -5792,7 +5792,7 @@ class MiniBiViewModel internal constructor(
         } catch (e: BackendApiException) {
             if (!isMutationSessionStillValid(sessionGuard)) return
             val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
+                (e.backendCode.isNullOrBlank() || e.backendCode in setOf("VERSION_CONFLICT", "CONFLICT", "ENTRY_VERSION_CONFLICT", "DOCUMENT_VERSION_CONFLICT"))
             refreshOwnSubmissionsForHistory()
             val errorDetail = when {
                 e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED" ->
@@ -5873,7 +5873,7 @@ class MiniBiViewModel internal constructor(
             } catch (e: BackendApiException) {
                 if (!isMutationSessionStillValid(sessionGuard)) return@launch
                 val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                    (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
+                    (e.backendCode.isNullOrBlank() || e.backendCode in setOf("VERSION_CONFLICT", "CONFLICT", "ENTRY_VERSION_CONFLICT", "DOCUMENT_VERSION_CONFLICT"))
                 if (isRealVersionConflict || e.backendCode in setOf("WORKER_IDENTITY_REVIEW_REQUIRED", "WORKER_DUPLICATE_EPISODE")) {
                     _pendingDuplicateCccdSubmission.value = null
                     refreshOwnSubmissionsForHistory()
@@ -7314,7 +7314,7 @@ class MiniBiViewModel internal constructor(
             } catch (e: BackendApiException) {
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 val isVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                    (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
+                    (e.backendCode.isNullOrBlank() || e.backendCode in setOf("VERSION_CONFLICT", "CONFLICT", "ENTRY_VERSION_CONFLICT", "DOCUMENT_VERSION_CONFLICT"))
                 if (isVersionConflict) {
                     // Version conflict: reload baseline from backend while preserving user's draft input
                     val currentWorker = _directEditTarget.value?.first
