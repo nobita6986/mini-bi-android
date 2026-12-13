@@ -3,10 +3,13 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -811,19 +814,24 @@ object DirectEntryContract {
     fun requiresPrivilegedEditReasonForStatusPatch(
         baselineStatus: String?,
         baselineEffectiveDate: String?,
-        patch: JSONObject
+        patch: JSONObject,
+        baselineLeaveReason: String? = null
     ): Boolean {
         val normBase = baselineStatus?.trim()?.uppercase(Locale.ROOT) ?: return false
         if (normBase != "OFF") return false
         val empObj = patch.optJSONObject("employment_status") ?: return false
         val nextStatus = empObj.optString("status", "").trim().uppercase(Locale.ROOT)
         val nextEffDate = empObj.optString("effective_date", "").trim()
+        val nextLeaveReason = empObj.optNullableString("leave_reason")
         val isReopen = nextStatus == "ON" || nextStatus == "UNCONFIRMED"
         val isLeaveDateEdited = nextStatus == "OFF" &&
-            !baselineEffectiveDate.isNullOrBlank() &&
             nextEffDate.isNotEmpty() &&
-            nextEffDate != baselineEffectiveDate.trim()
-        return isReopen || isLeaveDateEdited
+            (baselineEffectiveDate.isNullOrBlank() || nextEffDate != baselineEffectiveDate.trim())
+        val isLeaveReasonEdited = nextStatus == "OFF" &&
+            !nextLeaveReason.isNullOrBlank() &&
+            (baselineLeaveReason == null || nextLeaveReason != baselineLeaveReason.trim())
+        // BE direct_entry_privileged_edit requires non-empty reason for ANY employment_status patch on an OFF entry
+        return isReopen || isLeaveDateEdited || isLeaveReasonEdited || nextStatus == "OFF"
     }
 
     fun buildPrivilegedEditPayload(
@@ -831,7 +839,8 @@ object DirectEntryContract {
         patch: JSONObject,
         reason: String?,
         baselineEmploymentStatus: String? = null,
-        baselineEffectiveDate: String? = null
+        baselineEffectiveDate: String? = null,
+        baselineLeaveReason: String? = null
     ): JSONObject {
         if (expectedEntryVersion < 1) {
             throw invalid("PRIVILEGED_EDIT_INVALID", "Phiên bản hồ sơ không hợp lệ.")
@@ -843,8 +852,12 @@ object DirectEntryContract {
             throw invalid("PRIVILEGED_EDIT_INVALID", "Lý do chỉnh sửa trực tiếp tối đa 1000 ký tự.")
         }
         val normalizedReason = reason?.trim()?.ifEmpty { null }
-        if (requiresPrivilegedEditReasonForStatusPatch(baselineEmploymentStatus, baselineEffectiveDate, patch) &&
-            normalizedReason == null
+        if (requiresPrivilegedEditReasonForStatusPatch(
+                baselineStatus = baselineEmploymentStatus,
+                baselineEffectiveDate = baselineEffectiveDate,
+                patch = patch,
+                baselineLeaveReason = baselineLeaveReason
+            ) && normalizedReason == null
         ) {
             throw invalid(
                 "WORKER_EDIT_REASON_REQUIRED",
@@ -1771,10 +1784,9 @@ object DirectEntryContract {
                     errors["employment_leave_reason"] =
                         "Khi chọn trạng thái Đã nghỉ, bắt buộc phải nhập Lý do nghỉ việc."
                 }
-                val isReopenOrOffDateEdit = baseline.employmentStatus.equals("OFF", ignoreCase = true) &&
-                    statusChanged &&
-                    (cleanStatus != "OFF" || isoEff != baseline.employmentEffectiveDate.trim())
-                if (isReopenOrOffDateEdit && form.reason.trim().isEmpty()) {
+                val isOffStatusEdited = baseline.employmentStatus.equals("OFF", ignoreCase = true) &&
+                    statusChanged
+                if (isOffStatusEdited && form.reason.trim().isEmpty()) {
                     errors["reason"] =
                         "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc."
                 }
@@ -2055,9 +2067,9 @@ object DirectEntryContract {
                 val r = recruitersArr.optJSONObject(i) ?: throw contractInvalid("CATALOG_RECRUITER_INVALID")
                 val id = r.optString("recruiter_id", "").trim()
                 val name = r.optString("display_name", "").trim()
-                val code = r.optString("personnel_code", "").trim()
+                val code = r.optNullableString("personnel_code").orEmpty()
                 val providerType = r.optString("provider_type", "").trim()
-                val label = r.optString("label", "").trim().ifEmpty { name }
+                val label = r.optNullableString("label") ?: name
                 if (!UUID_REGEX.matches(id) || name.isEmpty() || (providerType != "hrp" && providerType != "vendor")) {
                     throw contractInvalid("CATALOG_RECRUITER_INVALID")
                 }
@@ -2631,6 +2643,26 @@ object DirectEntryContract {
             conflictCount = conflictCount,
             conflicts = conflicts
         )
+    }
+
+    fun parseSubmissionVersionResponse(
+        json: JSONObject,
+        expectedSubmissionId: String
+    ): Int {
+        val container = json.optJSONObject("submission")
+            ?: json.optJSONObject("data")
+            ?: json
+        val returnedId = container.optNullableString("submission_id")
+            ?: json.optNullableString("submission_id")
+        if (returnedId != null && !returnedId.equals(expectedSubmissionId.trim(), ignoreCase = true)) {
+            throw contractInvalid("SUBMISSION_VERSION_RESPONSE_INVALID")
+        }
+        val version = container.optInt("version", 0).takeIf { it >= 1 }
+            ?: json.optInt("version", 0)
+        if (version < 1) {
+            throw contractInvalid("SUBMISSION_VERSION_RESPONSE_INVALID")
+        }
+        return version
     }
 
     fun parseSubmissionTransitionResponse(
@@ -3567,14 +3599,21 @@ object DirectEntryContract {
             throw contractInvalid("ATTACH_OUTCOME_INVALID")
         }
         val workerId = json.optString("worker_id", "").trim()
-        val entryId = json.optString("entry_id", "").trim()
-        if (!UUID_REGEX.matches(workerId) || !UUID_REGEX.matches(entryId)) {
+        val entryId = json.optNullableString("entry_id")
+        val visible = json.optBoolean("visible", true)
+        if (!UUID_REGEX.matches(workerId)) {
+            throw contractInvalid("ATTACH_IDS_INVALID")
+        }
+        if (entryId != null && !UUID_REGEX.matches(entryId)) {
+            throw contractInvalid("ATTACH_IDS_INVALID")
+        }
+        if (entryId == null && (outcome != "EXISTING_EPISODE" || visible)) {
             throw contractInvalid("ATTACH_IDS_INVALID")
         }
         val conflictObj = json.optJSONObject("conflicting_episode")
         val conflict = conflictObj?.let {
-            val cEntryId = it.optString("entry_id", "").trim()
-            if (cEntryId.isNotEmpty()) {
+            val cEntryId = it.optNullableString("entry_id")
+            if (cEntryId != null) {
                 WorkerConflictingEpisode(
                     entryId = cEntryId,
                     projectId = it.optString("project_id", "").trim(),
@@ -3587,14 +3626,14 @@ object DirectEntryContract {
             created = json.optBoolean("created", outcome == "CREATED"),
             replayed = json.optBoolean("replayed", false),
             workerId = workerId,
-            workerCode = json.optString("worker_code", "").trim(),
+            workerCode = json.optNullableString("worker_code").orEmpty(),
             entryId = entryId,
-            employeeCode = json.optString("employee_code", "").trim(),
+            employeeCode = json.optNullableString("employee_code"),
             submissionId = json.optNullableString("submission_id"),
             submissionState = json.optNullableString("submission_state"),
             projectId = json.optString("project_id", "").trim(),
             firstWorkDate = json.optString("first_work_date", "").trim(),
-            visible = json.optBoolean("visible", true),
+            visible = visible,
             intakeConfirmationStatus = json.optNullableString("intake_confirmation_status"),
             intakeConfirmedAt = json.optNullableString("intake_confirmed_at"),
             transferSourceEntryId = json.optNullableString("transfer_source_entry_id"),
@@ -3741,13 +3780,160 @@ object DirectEntryContract {
 
 object DocumentImageCompressor {
     const val MAX_RAW_PICKER_BYTES = 20L * 1024L * 1024L
+    private val PNG_MAGIC = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+    )
+    private val PNG_IEND_TRAILER = byteArrayOf(
+        0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
+    )
+
+    fun isValidBackendJpeg(bytes: ByteArray): Boolean {
+        if (bytes.size < 4 || bytes.size > DirectEntryContract.MAX_STAGE_BYTES) return false
+        if ((bytes[0].toInt() and 0xFF) != 0xFF ||
+            (bytes[1].toInt() and 0xFF) != 0xD8 ||
+            (bytes[2].toInt() and 0xFF) != 0xFF
+        ) {
+            return false
+        }
+        var last = bytes.size - 1
+        while (last > 0 && bytes[last].toInt() == 0) {
+            last--
+        }
+        if (last < 3 ||
+            (bytes[last - 1].toInt() and 0xFF) != 0xFF ||
+            (bytes[last].toInt() and 0xFF) != 0xD9
+        ) {
+            return false
+        }
+        return !AttendanceContract.containsForbiddenBackendMarkup(bytes)
+    }
+
+    fun isValidBackendPng(bytes: ByteArray): Boolean {
+        if (bytes.size < 16 || bytes.size > DirectEntryContract.MAX_STAGE_BYTES) return false
+        for (i in PNG_MAGIC.indices) {
+            if (bytes[i] != PNG_MAGIC[i]) return false
+        }
+        val offset = bytes.size - PNG_IEND_TRAILER.size
+        for (i in PNG_IEND_TRAILER.indices) {
+            if (bytes[offset + i] != PNG_IEND_TRAILER[i]) return false
+        }
+        return !AttendanceContract.containsForbiddenBackendMarkup(bytes)
+    }
+
+    fun detectValidBackendImageMime(bytes: ByteArray): String? = when {
+        isValidBackendJpeg(bytes) -> "image/jpeg"
+        isValidBackendPng(bytes) -> "image/png"
+        else -> null
+    }
+
+    private fun decodeBitmap(rawBytes: ByteArray, maxDimensionPx: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val viaImageDecoder = runCatching {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val maxSide = maxOf(w, h)
+                    if (maxDimensionPx > 0 && maxSide > maxDimensionPx) {
+                        val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+                        decoder.setTargetSize(
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (viaImageDecoder != null && viaImageDecoder.width > 0 && viaImageDecoder.height > 0) {
+                return viaImageDecoder
+            }
+            viaImageDecoder?.recycle()
+        }
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts) }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return null
+        }
+
+        var sampleSize = 1
+        if (maxDimensionPx > 0) {
+            while (
+                boundsOpts.outWidth / (sampleSize * 2) >= maxDimensionPx &&
+                boundsOpts.outHeight / (sampleSize * 2) >= maxDimensionPx
+            ) {
+                sampleSize *= 2
+            }
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = runCatching {
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+        }.getOrNull() ?: return null
+        if (decoded.width <= 0 || decoded.height <= 0) {
+            decoded.recycle()
+            return null
+        }
+        return applyExifOrientation(decoded, rawBytes)
+    }
+
+    private fun transcodeToBackendJpeg(
+        bitmap: Bitmap,
+        maxDimensionPx: Int,
+        initialJpegQuality: Int
+    ): ByteArray? {
+        var working = bitmap
+        try {
+            val maxSide = maxOf(working.width, working.height)
+            if (maxSide > maxDimensionPx && maxDimensionPx > 0) {
+                val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+                val targetW = (working.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (working.height * ratio).toInt().coerceAtLeast(1)
+                val created = Bitmap.createScaledBitmap(working, targetW, targetH, true)
+                if (created !== working) {
+                    working.recycle()
+                }
+                working = created
+            }
+
+            val qualities = listOf(initialJpegQuality.coerceIn(50, 95), 76, 66, 56, 48).distinct()
+            repeat(3) { attempt ->
+                for (q in qualities) {
+                    val baos = ByteArrayOutputStream()
+                    if (!working.compress(Bitmap.CompressFormat.JPEG, q, baos)) continue
+                    val candidate = baos.toByteArray()
+                    if (isValidBackendJpeg(candidate)) {
+                        return candidate
+                    }
+                }
+                if (attempt < 2 && maxOf(working.width, working.height) > 320) {
+                    val nextW = (working.width * 0.7f).toInt().coerceAtLeast(1)
+                    val nextH = (working.height * 0.7f).toInt().coerceAtLeast(1)
+                    val down = Bitmap.createScaledBitmap(working, nextW, nextH, true)
+                    if (down !== working) {
+                        working.recycle()
+                    }
+                    working = down
+                }
+            }
+            return null
+        } finally {
+            if (!working.isRecycled) {
+                working.recycle()
+            }
+        }
+    }
 
     fun compressIfImage(
         rawBytes: ByteArray,
         mimeType: String,
         fileName: String,
         maxDimensionPx: Int = 1600,
-        jpegQuality: Int = 82
+        jpegQuality: Int = 82,
+        bitmapDecoder: (ByteArray, Int) -> Bitmap? = ::decodeBitmap
     ): Triple<ByteArray, String, String> {
         if (rawBytes.isEmpty()) {
             throw BackendApiException(
@@ -3769,34 +3955,14 @@ object DocumentImageCompressor {
             return Triple(rawBytes, mimeType, fileName)
         }
 
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            if (rawBytes.size > DirectEntryContract.MAX_STAGE_BYTES) {
-                throw BackendApiException(
-                    kind = BackendFailureKind.INVALID_REQUEST,
-                    statusCode = 413,
-                    backendCode = "DOCUMENT_SIZE_INVALID",
-                    message = "Kích thước tệp ảnh không được vượt quá 10 MB."
-                )
-            }
-            return Triple(rawBytes, mimeType, fileName)
-        }
+        val validRawMime = detectValidBackendImageMime(rawBytes)
+        val decoded = bitmapDecoder(rawBytes, maxDimensionPx)
+        val baseName = fileName.substringBeforeLast('.', fileName).ifBlank { "photo" }
 
-        var sampleSize = 1
-        while (
-            boundsOpts.outWidth / (sampleSize * 2) >= maxDimensionPx &&
-            boundsOpts.outHeight / (sampleSize * 2) >= maxDimensionPx
-        ) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
         if (decoded == null) {
+            if (validRawMime != null) {
+                return Triple(rawBytes, validRawMime, fileName)
+            }
             if (rawBytes.size > DirectEntryContract.MAX_STAGE_BYTES) {
                 throw BackendApiException(
                     kind = BackendFailureKind.INVALID_REQUEST,
@@ -3805,45 +3971,41 @@ object DocumentImageCompressor {
                     message = "Kích thước tệp ảnh không được vượt quá 10 MB."
                 )
             }
-            return Triple(rawBytes, mimeType, fileName)
+            throw BackendApiException(
+                kind = BackendFailureKind.VALIDATION,
+                statusCode = 422,
+                backendCode = "DOCUMENT_CONTENT_INVALID",
+                message = "Tệp ảnh không đúng định dạng JPEG/PNG hợp lệ hoặc không thể chuyển đổi. Vui lòng chọn ảnh JPEG hoặc PNG khác."
+            )
         }
 
-        val maxSide = maxOf(decoded.width, decoded.height)
-        val scaled = if (maxSide > maxDimensionPx && maxDimensionPx > 0) {
-            val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
-            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
-            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
-            val created = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-            if (created !== decoded) {
-                decoded.recycle()
+        val compressed = transcodeToBackendJpeg(decoded, maxDimensionPx, jpegQuality)
+        if (validRawMime != null) {
+            if (compressed != null && compressed.size < rawBytes.size) {
+                return Triple(compressed, "image/jpeg", "$baseName.jpg")
             }
-            created
-        } else {
-            decoded
+            return Triple(rawBytes, validRawMime, fileName)
         }
 
-        val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 95), baos)
-        scaled.recycle()
-        val compressed = baos.toByteArray()
-
-        if (compressed.isNotEmpty() &&
-            compressed.size <= DirectEntryContract.MAX_STAGE_BYTES &&
-            (compressed.size < rawBytes.size || rawBytes.size > DirectEntryContract.MAX_STAGE_BYTES)
-        ) {
-            val baseName = fileName.substringBeforeLast('.', fileName).ifBlank { "photo" }
+        // Raw bytes are NOT backend-valid JPEG/PNG (e.g. WebP, HEIC, OEM trailer, or > 10 MB) -> MUST use transcoded JPEG
+        if (compressed != null) {
             return Triple(compressed, "image/jpeg", "$baseName.jpg")
         }
 
-        if (rawBytes.size <= DirectEntryContract.MAX_STAGE_BYTES) {
-            return Triple(rawBytes, mimeType, fileName)
+        if (rawBytes.size > DirectEntryContract.MAX_STAGE_BYTES) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 413,
+                backendCode = "DOCUMENT_SIZE_INVALID",
+                message = "Kích thước tệp ảnh sau khi tối ưu vẫn vượt quá 10 MB."
+            )
         }
 
         throw BackendApiException(
-            kind = BackendFailureKind.INVALID_REQUEST,
-            statusCode = 413,
-            backendCode = "DOCUMENT_SIZE_INVALID",
-            message = "Kích thước tệp ảnh sau khi tối ưu vẫn vượt quá 10 MB."
+            kind = BackendFailureKind.VALIDATION,
+            statusCode = 422,
+            backendCode = "DOCUMENT_CONTENT_INVALID",
+            message = "Không thể chuyển đổi tệp ảnh sang định dạng JPEG hợp lệ. Vui lòng chọn ảnh JPEG hoặc PNG khác."
         )
     }
 
@@ -4265,9 +4427,9 @@ class DirectEntryService(
             )
         }
         val allowedMimes = if (documentType == "WORKER_PORTRAIT") {
-            setOf("image/jpeg", "image/png")
+            setOf("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif")
         } else {
-            setOf("image/jpeg", "image/png", "application/pdf")
+            setOf("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf")
         }
         if (mimeType !in allowedMimes) {
             throw BackendApiException(
@@ -4802,9 +4964,9 @@ class DirectEntryService(
         DirectEntryContract.parseOwnSubmissionsPage(json)
     }
 
-    suspend fun preflightDuplicateCccd(
+    suspend fun getSubmissionVersion(
         submissionId: String
-    ): DuplicateCccdPreflightResult = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         val cleanId = submissionId.trim()
         if (!DirectEntryContract.isUuid(cleanId)) {
             throw BackendApiException(
@@ -4815,10 +4977,10 @@ class DirectEntryService(
             )
         }
         val json = httpClient.getJson(
-            pathWithQuery = "/api/direct-entry/submissions/$cleanId/duplicate-cccd-preflight",
+            pathWithQuery = "/api/direct-entry/submissions/$cleanId",
             requireOkTrue = true
         )
-        DirectEntryContract.parseDuplicateCccdPreflightResponse(json, expectedSubmissionId = cleanId)
+        DirectEntryContract.parseSubmissionVersionResponse(json, expectedSubmissionId = cleanId)
     }
 
     suspend fun transitionSubmissionToSubmitted(
@@ -4923,7 +5085,8 @@ class DirectEntryService(
             patch = patch,
             reason = reason,
             baselineEmploymentStatus = baselineFallback?.employmentStatus,
-            baselineEffectiveDate = baselineFallback?.employmentEffectiveDate
+            baselineEffectiveDate = baselineFallback?.employmentEffectiveDate,
+            baselineLeaveReason = baselineFallback?.employmentLeaveReason
         )
         val intentSignature = "privileged_edit:$cleanId:$payload"
         val idempotencyKey = idempotencyStore.resolve(intentSignature)
@@ -4952,7 +5115,10 @@ class DirectEntryService(
                 val fallbackPayload = DirectEntryContract.buildPrivilegedEditPayload(
                     expectedEntryVersion = expectedEntryVersion,
                     patch = fallbackPatch,
-                    reason = reason
+                    reason = reason,
+                    baselineEmploymentStatus = baselineFallback?.employmentStatus,
+                    baselineEffectiveDate = baselineFallback?.employmentEffectiveDate,
+                    baselineLeaveReason = baselineFallback?.employmentLeaveReason
                 )
                 httpClient.postJson(
                     path = "/api/direct-entry/entries/$cleanId/privileged-edit",

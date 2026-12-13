@@ -4856,8 +4856,9 @@ class WorkerUiAuthorizationRobolectricTest {
         // Array with non-string element -> []
         assertEquals(emptyList<String>(), com.example.data.ActorContractParser.parseAllowedWorkerTabs(org.json.JSONArray("""["managed", 123]""")))
 
-        // Array with unknown scope -> []
-        assertEquals(emptyList<String>(), com.example.data.ActorContractParser.parseAllowedWorkerTabs(org.json.JSONArray("""["managed", "super_admin"]""")))
+        // Forward-compatible: unknown additive scope enum is filtered out while retaining known canonical tabs
+        assertEquals(listOf("managed"), com.example.data.ActorContractParser.parseAllowedWorkerTabs(org.json.JSONArray("""["managed", "super_admin"]""")))
+        assertEquals(emptyList<String>(), com.example.data.ActorContractParser.parseAllowedWorkerTabs(org.json.JSONArray("""["super_admin"]""")))
 
         // Array with duplicate scope -> []
         assertEquals(emptyList<String>(), com.example.data.ActorContractParser.parseAllowedWorkerTabs(org.json.JSONArray("""["recruited", "recruited"]""")))

@@ -5514,13 +5514,16 @@ class MiniBiViewModel internal constructor(
                         if (!isMutationSessionStillValid(sessionGuard)) return@launch
 
                         succeededLocalIds.add(draft.localId)
-                        if (attached.employeeCode.isNotBlank()) createdEmployeeCodes.add(attached.employeeCode)
+                        attached.employeeCode?.takeIf { it.isNotBlank() }?.let { createdEmployeeCodes.add(it) }
                         if (attached.workerCode.isNotBlank()) createdWorkerCodes.add(attached.workerCode)
                         if (attached.intakeConfirmationStatus == "PENDING") pendingTransferCount++
 
                         // Upload any newly picked local docs post-attach via existing background queue
-                        val rowDocs = buildPendingAttachmentTasks(listOf(draft), listOf(attached.entryId))
-                        pendingAttachmentTasks.addAll(rowDocs)
+                        val attachedEntryId = attached.entryId?.takeIf { DirectEntryContract.isUuid(it) }
+                        if (attachedEntryId != null) {
+                            val rowDocs = buildPendingAttachmentTasks(listOf(draft), listOf(attachedEntryId))
+                            pendingAttachmentTasks.addAll(rowDocs)
+                        }
                     } catch (rowErr: BackendApiException) {
                         if (!isMutationSessionStillValid(sessionGuard)) return@launch
                         if (rowErr.kind == BackendFailureKind.NETWORK || rowErr.kind == BackendFailureKind.SERVER_UNAVAILABLE) {
@@ -5673,6 +5676,7 @@ class MiniBiViewModel internal constructor(
             }
             transitionDraftSubmissionInternal(
                 submissionId = result.submissionId,
+                expectedVersion = result.version,
                 entryCount = result.entryIds.size,
                 employeeCodes = result.employeeCodes,
                 navigateToWorkersOnConfirm = true,
@@ -5721,6 +5725,7 @@ class MiniBiViewModel internal constructor(
             try {
                 transitionDraftSubmissionInternal(
                     submissionId = item.submissionId,
+                    expectedVersion = item.version,
                     entryCount = item.entryCount,
                     employeeCodes = emptyList(),
                     navigateToWorkersOnConfirm = false,
@@ -5743,6 +5748,7 @@ class MiniBiViewModel internal constructor(
 
     private suspend fun transitionDraftSubmissionInternal(
         submissionId: String,
+        expectedVersion: Int = 0,
         entryCount: Int,
         employeeCodes: List<String>,
         navigateToWorkersOnConfirm: Boolean,
@@ -5757,22 +5763,15 @@ class MiniBiViewModel internal constructor(
             ""
         }
         try {
-            val preflight = repository.directEntryService.preflightDuplicateCccd(submissionId)
-            if (!isMutationSessionStillValid(sessionGuard)) return
-            if (preflight.conflictCount > 0) {
-                refreshOwnSubmissionsForHistory()
-                _pendingDuplicateCccdSubmission.value = PendingDuplicateCccdSubmission(
-                    entryCount = entryCount,
-                    employeeCodes = employeeCodes,
-                    preflight = preflight,
-                    navigateToWorkersOnConfirm = navigateToWorkersOnConfirm,
-                    pendingAttachments = pendingAttachments
-                )
-                return
+            val resolvedVersion = if (expectedVersion > 0) {
+                expectedVersion
+            } else {
+                repository.directEntryService.getSubmissionVersion(submissionId)
             }
+            if (!isMutationSessionStillValid(sessionGuard)) return
             val transitioned = repository.directEntryService.transitionSubmissionToSubmitted(
                 submissionId = submissionId,
-                expectedVersion = preflight.version
+                expectedVersion = resolvedVersion
             )
             if (!isMutationSessionStillValid(sessionGuard)) return
             refreshOwnSubmissionsForHistory()
@@ -5793,39 +5792,14 @@ class MiniBiViewModel internal constructor(
         } catch (e: BackendApiException) {
             if (!isMutationSessionStillValid(sessionGuard)) return
             val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                e.backendCode !in setOf(
-                    "WORKER_IDENTITY_REVIEW_REQUIRED",
-                    "WORKER_DUPLICATE_EPISODE",
-                    "IDEMPOTENCY_CONFLICT",
-                    "WORKER_ACTIVE_EPISODE_EXISTS"
-                )
-            if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || isRealVersionConflict) {
-                val refreshedPreflight = runCatching {
-                    repository.directEntryService.preflightDuplicateCccd(submissionId)
-                }.onFailure { it.rethrowIfCancelled() }.getOrNull()
-                if (!isMutationSessionStillValid(sessionGuard)) return
-                if (refreshedPreflight != null && (refreshedPreflight.conflictCount > 0 || isRealVersionConflict)) {
-                    refreshOwnSubmissionsForHistory()
-                    _pendingDuplicateCccdSubmission.value = PendingDuplicateCccdSubmission(
-                        entryCount = entryCount,
-                        employeeCodes = employeeCodes,
-                        preflight = refreshedPreflight,
-                        navigateToWorkersOnConfirm = navigateToWorkersOnConfirm,
-                        pendingAttachments = pendingAttachments
-                    )
-                    if (isRealVersionConflict) {
-                        val conflictMsg = "Dữ liệu đợt nhập đã thay đổi phiên bản trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận gửi lại."
-                        _workerMutationError.value = conflictMsg
-                        showBanner(conflictMsg, isError = true)
-                    }
-                    return
-                }
-            }
+                (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
             refreshOwnSubmissionsForHistory()
-            val errorDetail = if (e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
-                formatReconciliationGuidance(actor = currentActor.value)
-            } else {
-                e.message
+            val errorDetail = when {
+                e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED" ->
+                    formatReconciliationGuidance(actor = currentActor.value)
+                isRealVersionConflict ->
+                    "Dữ liệu đợt nhập đã thay đổi phiên bản trên máy chủ. Dữ liệu mới nhất đã được tải lại — vui lòng kiểm tra và bấm gửi lại."
+                else -> e.message
             }
             val msg = if (wasJustCreated) {
                 "Đã lưu đợt nháp ($entryCount NLĐ)$codesNote nhưng chưa gửi chính thức: $errorDetail Mở Đợt nhập liệu hoặc mục Tôi đã nhập để bấm Gửi chính thức."
@@ -5899,22 +5873,10 @@ class MiniBiViewModel internal constructor(
             } catch (e: BackendApiException) {
                 if (!isMutationSessionStillValid(sessionGuard)) return@launch
                 val isRealVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                    e.backendCode !in setOf(
-                        "WORKER_IDENTITY_REVIEW_REQUIRED",
-                        "WORKER_DUPLICATE_EPISODE",
-                        "IDEMPOTENCY_CONFLICT",
-                        "WORKER_ACTIVE_EPISODE_EXISTS"
-                    )
-                if (e.backendCode == "DUPLICATE_CCCD_CONFIRMATION_REQUIRED" || isRealVersionConflict) {
-                    val refreshedPreflight = runCatching {
-                        repository.directEntryService.preflightDuplicateCccd(pending.preflight.submissionId)
-                    }.onFailure { it.rethrowIfCancelled() }.getOrNull()
-                    if (!isMutationSessionStillValid(sessionGuard)) return@launch
-                    if (refreshedPreflight != null) {
-                        _pendingDuplicateCccdSubmission.value = pending.copy(preflight = refreshedPreflight)
-                    }
-                } else if (e.backendCode in setOf("WORKER_IDENTITY_REVIEW_REQUIRED", "WORKER_DUPLICATE_EPISODE")) {
+                    (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
+                if (isRealVersionConflict || e.backendCode in setOf("WORKER_IDENTITY_REVIEW_REQUIRED", "WORKER_DUPLICATE_EPISODE")) {
                     _pendingDuplicateCccdSubmission.value = null
+                    refreshOwnSubmissionsForHistory()
                 }
                 val errMsg = when {
                     e.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED" ->
@@ -7352,14 +7314,7 @@ class MiniBiViewModel internal constructor(
             } catch (e: BackendApiException) {
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 val isVersionConflict = e.kind == BackendFailureKind.CONFLICT &&
-                    e.backendCode !in setOf(
-                        "WORKER_CCCD_LOCKED_BY_ACCOUNT",
-                        "WORKER_IDENTITY_DUPLICATE_CCCD",
-                        "WORKER_DUPLICATE_EPISODE",
-                        "WORKER_IDENTITY_REVIEW_REQUIRED",
-                        "PRIVILEGED_EDIT_CONFLICT",
-                        "IDEMPOTENCY_CONFLICT"
-                    )
+                    (e.backendCode.isNullOrBlank() || e.backendCode == "VERSION_CONFLICT")
                 if (isVersionConflict) {
                     // Version conflict: reload baseline from backend while preserving user's draft input
                     val currentWorker = _directEditTarget.value?.first
@@ -10203,8 +10158,20 @@ class MiniBiViewModel internal constructor(
         if (_recruitmentPostMutationBusy.value) return
         val actor = resolveSessionActor(actorOverride) ?: return
         val guard = captureMutationSessionGuard()
+        val liveContext = _recruitmentPostContext.value
+        val effectiveContent = if (liveContext?.hasActorPhoneField == true) {
+            val dbPhone = liveContext.actorPhone?.trim().orEmpty()
+            if (dbPhone.isEmpty()) {
+                _recruitmentPostMutationError.value =
+                    RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
+                return
+            }
+            content.copy(general = content.general.copy(managerPhone = dbPhone))
+        } else {
+            content
+        }
         val fingerprint = try {
-            val body = RecruitmentPostContract.buildCreateBody(projectId, industrialParkId, content)
+            val body = RecruitmentPostContract.buildCreateBody(projectId, industrialParkId, effectiveContent)
             "create|${body.toString()}"
         } catch (e: BackendApiException) {
             _recruitmentPostMutationError.value = e.message
@@ -10220,7 +10187,7 @@ class MiniBiViewModel internal constructor(
                 val res = repository.recruitmentPostService.createRecruitmentPost(
                     projectId = projectId,
                     industrialParkId = industrialParkId,
-                    content = content,
+                    content = effectiveContent,
                     idempotencyKey = idempotencyKey
                 )
                 if (!isMutationSessionStillValid(guard)) return@launch
@@ -11810,25 +11777,15 @@ class MiniBiViewModel internal constructor(
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         val f = _crmLeadsFilter.value
-        val payload = buildMap {
-            put("pool_view", if (access.canManageCrm) f.poolView else "MINE")
-            f.stage?.let { put("stage", it) }
-            f.scheduleFilter?.let { put("schedule_filter", it) }
-            if (f.tagIds.isNotEmpty()) put("tag_ids", f.tagIds.joinToString(","))
-            f.sourceChannel?.let { put("source_channel", it) }
-            f.targetProjectId?.let { put("target_project_id", it) }
-            if (f.onlyOverdue) put("only_overdue", "true")
-            if (f.onlyNewInbound) put("only_new_inbound", "true")
-            if (f.onlyStopCareProposed) put("only_stop_care_proposed", "true")
-        }
+        val payloadJson = CrmContract.buildLeadsFilterPresetPayload(f, access.canManageCrm)
         val slot = "preset_save"
-        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanName|$payload", "crm_preset")
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanName|$payloadJson", "crm_preset")
         viewModelScope.launch {
             _crmMutationBusy.value = true
             try {
                 repository.crmService.saveFilterPreset(
                     name = cleanName,
-                    filterPayload = payload,
+                    filterPayloadJson = payloadJson,
                     scopeKind = "PERSONAL",
                     idempotencyKey = idemKey
                 )
@@ -11849,21 +11806,8 @@ class MiniBiViewModel internal constructor(
     fun applyCrmFilterPreset(preset: CrmFilterPreset) {
         val access = _crmAccess.value ?: return
         if (!access.canOperateLeads || access.isPureBodViewer) return
-        val fp = preset.filterPayload
-        val tagList = fp["tag_ids"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
         updateCrmLeadsFilter {
-            CrmLeadsFilterState(
-                poolView = if (access.canManageCrm) fp["pool_view"] ?: "MINE" else "MINE",
-                stage = fp["stage"]?.takeIf { it.isNotEmpty() },
-                scheduleFilter = fp["schedule_filter"]?.takeIf { it.isNotEmpty() },
-                tagIds = tagList,
-                sourceChannel = fp["source_channel"]?.takeIf { it.isNotEmpty() },
-                targetProjectId = fp["target_project_id"]?.takeIf { it.isNotEmpty() },
-                onlyOverdue = fp["only_overdue"] == "true",
-                onlyNewInbound = fp["only_new_inbound"] == "true",
-                onlyStopCareProposed = fp["only_stop_care_proposed"] == "true",
-                page = 1
-            )
+            CrmContract.applyLeadsFilterPreset(preset, access.canManageCrm)
         }
     }
 

@@ -578,7 +578,10 @@ data class CrmFilterPreset(
     val scopeKind: String, // "PERSONAL" | "SHARED"
     val ownerAppUserId: String?,
     val filterPayload: Map<String, String>,
-    val version: Int
+    val version: Int,
+    val tagIds: List<String> = emptyList(),
+    val booleanFlags: Map<String, Boolean> = emptyMap(),
+    val kind: String? = null
 )
 
 data class PendingCrmDialSession(
@@ -1409,15 +1412,181 @@ object CrmContract {
         return data.optJSONArray("presets").mapObjects(::parseFilterPreset).filter { it.presetId.isNotEmpty() }
     }
 
+    private val PRESET_BOOLEAN_KEYS = setOf(
+        "only_overdue",
+        "only_new_inbound",
+        "only_reapplied_dnc",
+        "only_stop_care_proposed",
+        "only_with_phone"
+    )
+
+    internal fun parsePresetTagIds(fp: JSONObject): List<String> {
+        if (!fp.has("tag_ids") || fp.isNull("tag_ids")) return emptyList()
+        return when (val raw = fp.opt("tag_ids")) {
+            is JSONArray -> buildList {
+                for (i in 0 until raw.length()) {
+                    if (raw.isNull(i)) continue
+                    val value = (raw.opt(i) as? String)?.trim().orEmpty()
+                    if (value.isNotEmpty()) add(value)
+                }
+            }.distinct()
+            is String -> raw.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            else -> emptyList()
+        }
+    }
+
+    internal fun parsePresetBoolean(fp: JSONObject, key: String): Boolean? {
+        if (!fp.has(key) || fp.isNull(key)) return null
+        return when (val raw = fp.opt(key)) {
+            is Boolean -> raw
+            is String -> when (raw.trim().lowercase(Locale.ROOT)) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> null
+            }
+            is Number -> raw.toInt() != 0
+            else -> null
+        }
+    }
+
+    fun buildLeadsFilterPresetPayload(
+        filter: CrmLeadsFilterState,
+        canManageCrm: Boolean
+    ): JSONObject {
+        val cleanTags = filter.tagIds
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(50)
+        val effectivePoolView = if (canManageCrm) {
+            filter.poolView.trim().uppercase(Locale.ROOT).takeIf {
+                it in setOf("MINE", "COMMON_POOL", "ASSIGNED", "STOP_CARE")
+            } ?: "MINE"
+        } else {
+            "MINE"
+        }
+        return JSONObject().apply {
+            put("kind", "LEADS_FILTER")
+            put("pool_view", effectivePoolView)
+            put("stage", filter.stage?.trim().orEmpty())
+            put("schedule_filter", filter.scheduleFilter?.trim().orEmpty())
+            put("tag_ids", JSONArray(cleanTags))
+            put("source_channel", filter.sourceChannel?.trim().orEmpty())
+            put("target_project_id", filter.targetProjectId?.trim().orEmpty())
+            filter.targetIndustrialParkId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("target_industrial_park_id", it)
+            }
+            put("search", filter.search.trim())
+            put("only_overdue", filter.onlyOverdue)
+            put("only_new_inbound", filter.onlyNewInbound)
+            put("only_reapplied_dnc", false)
+            put("only_stop_care_proposed", filter.onlyStopCareProposed)
+            filter.onlyWithPhone?.let { put("only_with_phone", it) }
+        }
+    }
+
+    fun applyLeadsFilterPreset(
+        preset: CrmFilterPreset,
+        canManageCrm: Boolean
+    ): CrmLeadsFilterState {
+        val fp = preset.filterPayload
+        val resolvedTagIds = if (preset.tagIds.isNotEmpty()) {
+            preset.tagIds
+        } else {
+            fp["tag_ids"]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                .orEmpty()
+        }
+        fun flag(key: String): Boolean {
+            return preset.booleanFlags[key]
+                ?: fp[key]?.trim()?.equals("true", ignoreCase = true)
+                ?: false
+        }
+        val nullableOnlyWithPhone = preset.booleanFlags["only_with_phone"]
+            ?: when (fp["only_with_phone"]?.trim()?.lowercase(Locale.ROOT)) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
+        val rawPoolView = fp["pool_view"]?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: when (fp["queue_state"]?.trim()?.uppercase(Locale.ROOT)) {
+                "QUEUED" -> "COMMON_POOL"
+                "ASSIGNED" -> "ASSIGNED"
+                else -> "MINE"
+            }
+        return CrmLeadsFilterState(
+            poolView = if (canManageCrm && rawPoolView in setOf("MINE", "COMMON_POOL", "ASSIGNED", "STOP_CARE")) {
+                rawPoolView
+            } else {
+                "MINE"
+            },
+            stage = fp["stage"]?.trim()?.takeIf { it.isNotEmpty() },
+            scheduleFilter = fp["schedule_filter"]?.trim()?.takeIf { it.isNotEmpty() },
+            tagIds = resolvedTagIds,
+            sourceChannel = fp["source_channel"]?.trim()?.takeIf { it.isNotEmpty() },
+            targetProjectId = fp["target_project_id"]?.trim()?.takeIf { it.isNotEmpty() },
+            targetIndustrialParkId = fp["target_industrial_park_id"]?.trim()?.takeIf { it.isNotEmpty() },
+            search = fp["search"]?.trim().orEmpty(),
+            onlyOverdue = flag("only_overdue"),
+            onlyNewInbound = flag("only_new_inbound"),
+            onlyStopCareProposed = flag("only_stop_care_proposed"),
+            onlyWithPhone = nullableOnlyWithPhone,
+            page = 1
+        )
+    }
+
     internal fun parseFilterPreset(obj: JSONObject): CrmFilterPreset {
         val payloadMap = LinkedHashMap<String, String>()
+        val booleanFlags = LinkedHashMap<String, Boolean>()
+        var parsedTagIds: List<String> = emptyList()
+        var parsedKind: String? = null
         val fp = obj.optJSONObject("filter_payload")
         if (fp != null) {
+            parsedTagIds = parsePresetTagIds(fp)
+            if (parsedTagIds.isNotEmpty()) {
+                payloadMap["tag_ids"] = parsedTagIds.joinToString(",")
+            }
+            parsedKind = fp.optNullString("kind")
             val keys = fp.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                if (!fp.isNull(k)) {
-                    payloadMap[k] = fp.optString(k, "")
+                if (fp.isNull(k) || k == "tag_ids") continue
+                when (val raw = fp.opt(k)) {
+                    is Boolean -> {
+                        booleanFlags[k] = raw
+                        payloadMap[k] = raw.toString()
+                    }
+                    is String -> {
+                        val trimmed = raw.trim()
+                        payloadMap[k] = trimmed
+                        if (k in PRESET_BOOLEAN_KEYS) {
+                            parsePresetBoolean(fp, k)?.let { booleanFlags[k] = it }
+                        }
+                    }
+                    is Number -> {
+                        payloadMap[k] = raw.toString()
+                        if (k in PRESET_BOOLEAN_KEYS) {
+                            booleanFlags[k] = raw.toInt() != 0
+                        }
+                    }
+                    is JSONArray -> {
+                        val items = buildList {
+                            for (i in 0 until raw.length()) {
+                                if (!raw.isNull(i)) {
+                                    (raw.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                                }
+                            }
+                        }
+                        if (items.isNotEmpty()) {
+                            payloadMap[k] = items.joinToString(",")
+                        }
+                    }
                 }
             }
         }
@@ -1427,7 +1596,10 @@ object CrmContract {
             scopeKind = obj.optString("scope_kind", "PERSONAL"),
             ownerAppUserId = obj.optNullString("owner_app_user_id"),
             filterPayload = payloadMap,
-            version = obj.optInt("version", 1).coerceAtLeast(1)
+            version = obj.optInt("version", 1).coerceAtLeast(1),
+            tagIds = parsedTagIds,
+            booleanFlags = booleanFlags,
+            kind = parsedKind
         )
     }
 
@@ -2095,18 +2267,30 @@ class CrmService(
 
     suspend fun saveFilterPreset(
         name: String,
-        filterPayload: Map<String, String>,
+        filterPayloadJson: JSONObject,
         scopeKind: String = "PERSONAL",
         presetId: String? = null,
         expectedVersion: Int? = null,
         idempotencyKey: String
     ): CrmFilterPreset {
-        val fpJson = JSONObject()
-        filterPayload.forEach { (k, v) -> if (v.isNotEmpty()) fpJson.put(k, v) }
+        val normalizedFp = JSONObject(filterPayloadJson.toString())
+        if (!normalizedFp.has("kind") || normalizedFp.isNull("kind") || normalizedFp.optString("kind", "").isBlank()) {
+            normalizedFp.put("kind", "LEADS_FILTER")
+        }
+        if (!normalizedFp.has("tag_ids") || normalizedFp.isNull("tag_ids")) {
+            normalizedFp.put("tag_ids", JSONArray())
+        } else if (normalizedFp.opt("tag_ids") is String) {
+            val tags = normalizedFp.optString("tag_ids", "")
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            normalizedFp.put("tag_ids", JSONArray(tags))
+        }
         val body = JSONObject()
             .put("name", name.trim().take(120))
             .put("scope_kind", scopeKind)
-            .put("filter_payload", fpJson)
+            .put("filter_payload", normalizedFp)
         if (!presetId.isNullOrBlank()) {
             body.put("preset_id", presetId.trim())
             body.put("expected_version", (expectedVersion ?: 1).coerceAtLeast(1))
@@ -2118,6 +2302,48 @@ class CrmService(
         )
         val data = json.optJSONObject("data") ?: JSONObject()
         return CrmContract.parseFilterPreset(data)
+    }
+
+    suspend fun saveFilterPreset(
+        name: String,
+        filterPayload: Map<String, String>,
+        scopeKind: String = "PERSONAL",
+        presetId: String? = null,
+        expectedVersion: Int? = null,
+        idempotencyKey: String
+    ): CrmFilterPreset {
+        val booleanKeys = setOf(
+            "only_overdue",
+            "only_new_inbound",
+            "only_reapplied_dnc",
+            "only_stop_care_proposed",
+            "only_with_phone"
+        )
+        val fpJson = JSONObject().put("kind", "LEADS_FILTER")
+        val tags = filterPayload["tag_ids"]
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            .orEmpty()
+        fpJson.put("tag_ids", JSONArray(tags))
+        filterPayload.forEach { (k, v) ->
+            if (k == "tag_ids") return@forEach
+            val trimmed = v.trim()
+            if (k in booleanKeys) {
+                fpJson.put(k, trimmed.equals("true", ignoreCase = true))
+            } else if (trimmed.isNotEmpty()) {
+                fpJson.put(k, trimmed)
+            }
+        }
+        return saveFilterPreset(
+            name = name,
+            filterPayloadJson = fpJson,
+            scopeKind = scopeKind,
+            presetId = presetId,
+            expectedVersion = expectedVersion,
+            idempotencyKey = idempotencyKey
+        )
     }
 
     suspend fun deleteFilterPreset(

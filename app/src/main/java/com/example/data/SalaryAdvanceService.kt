@@ -9,6 +9,7 @@ import java.text.Normalizer
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
@@ -671,28 +672,20 @@ object SalaryAdvanceContract {
     fun formatDateTimeVi(isoTimestamp: String?): String {
         val trimmed = isoTimestamp?.trim().orEmpty()
         if (trimmed.isEmpty()) return "—"
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
-        )
-        for (pattern in patterns) {
-            val parser = SimpleDateFormat(pattern, Locale.US).apply {
-                isLenient = false
-                if (pattern.endsWith("'Z'")) {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
-            }
-            val parsedDate = runCatching { parser.parse(trimmed) }.getOrNull()
-            if (parsedDate != null) {
-                val outFmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).apply {
-                    timeZone = VIETNAM_TIMEZONE
-                }
-                return outFmt.format(parsedDate)
-            }
+        val normalized = trimmed
+            .replaceFirst(Regex("^(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2}:)"), "$1T$2")
+            .replace(Regex("([+-]\\d{2})$"), "$1:00")
+        val epochMs = runCatching { AttendanceTimeContract.parseIsoInstantToEpochMillis(normalized) }.getOrNull()
+            ?: return trimmed
+        val outFmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).apply {
+            timeZone = VIETNAM_TIMEZONE
         }
-        return trimmed
+        return outFmt.format(Date(epochMs))
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key, "").trim().ifEmpty { null }
     }
 
     private fun sanitizeNonUuidLabel(raw: String?): String? {
@@ -957,8 +950,8 @@ object SalaryAdvanceContract {
                         displayName = displayName,
                         active = obj.optBoolean("active", false),
                         hasActiveAccountant = obj.optBoolean("has_active_accountant", false),
-                        accountantUserId = obj.optString("accountant_user_id").trim().ifEmpty { null },
-                        accountantDisplayName = obj.optString("accountant_display_name").trim().ifEmpty { null }
+                        accountantUserId = obj.optNullableString("accountant_user_id"),
+                        accountantDisplayName = obj.optNullableString("accountant_display_name")
                     )
                 )
             }
@@ -1026,11 +1019,11 @@ object SalaryAdvanceContract {
                 val bankAccount = bankObj?.let {
                     SalaryAdvanceWorkerBankAccountInfo(
                         hasBankAccount = it.optBoolean("has_bank_account", false),
-                        bankId = it.optString("bank_id").trim().ifEmpty { null },
-                        institutionName = it.optString("institution_name").trim().ifEmpty { null },
-                        accountNumber = it.optString("account_number").trim().ifEmpty { null },
-                        accountNumberMasked = it.optString("account_number_masked").trim().ifEmpty { null },
-                        accountHolderName = it.optString("account_holder_name").trim().ifEmpty { null },
+                        bankId = it.optNullableString("bank_id"),
+                        institutionName = it.optNullableString("institution_name"),
+                        accountNumber = it.optNullableString("account_number"),
+                        accountNumberMasked = it.optNullableString("account_number_masked"),
+                        accountHolderName = it.optNullableString("account_holder_name"),
                         isSelfOwned = it.optBoolean("is_self_owned", false)
                     )
                 }
@@ -1046,19 +1039,19 @@ object SalaryAdvanceContract {
                     SalaryAdvanceWorkerOption(
                         workerEntryId = workerEntryId,
                         employeeCode = employeeCode,
-                        displayName = obj.optString("display_name").trim(),
-                        firstWorkDate = obj.optString("first_work_date").trim(),
-                        providerType = obj.optString("provider_type", "hrp").trim().ifEmpty { "hrp" },
-                        recruiterDisplayName = obj.optString("recruiter_display_name").trim().ifEmpty { null },
-                        recruiterCode = obj.optString("recruiter_code").trim().ifEmpty { null },
+                        displayName = obj.optNullableString("display_name").orEmpty(),
+                        firstWorkDate = obj.optNullableString("first_work_date").orEmpty(),
+                        providerType = obj.optNullableString("provider_type") ?: "hrp",
+                        recruiterDisplayName = obj.optNullableString("recruiter_display_name"),
+                        recruiterCode = obj.optNullableString("recruiter_code"),
                         hasPortrait = obj.optBoolean("has_portrait", false),
-                        employmentStatus = obj.optString("employment_status", "ON").trim().ifEmpty { "ON" },
+                        employmentStatus = obj.optNullableString("employment_status") ?: "ON",
                         activeOnProjectCount = obj.optInt("active_on_project_count", 1),
                         hasDuplicateCccd = obj.optBoolean("has_duplicate_cccd", false),
                         isEligible = obj.optBoolean("is_eligible", reasons.isEmpty()),
                         ineligibleReasons = reasons,
                         bankTransferEligible = bankTransferEligible,
-                        bankIneligibleReason = obj.optString("bank_ineligible_reason").trim().ifEmpty { null },
+                        bankIneligibleReason = obj.optNullableString("bank_ineligible_reason"),
                         bankAccount = bankAccount,
                         advance30dSummary = parseWorker30dSummary(obj.optJSONObject("advance_30d_summary"))
                     )
@@ -1067,10 +1060,10 @@ object SalaryAdvanceContract {
         }
 
         return SalaryAdvanceWorkerListResponse(
-            projectId = data.optString("project_id").trim(),
+            projectId = data.optNullableString("project_id").orEmpty(),
             workers = filterSelectableProjectWorkers(workers),
             hasMore = data.optBoolean("has_more", false),
-            nextCursor = data.optString("next_cursor").trim().ifEmpty { null }
+            nextCursor = data.optNullableString("next_cursor")
         )
     }
 
@@ -1090,18 +1083,18 @@ object SalaryAdvanceContract {
                         workerEmployeeCode = obj.optString("worker_employee_code").trim(),
                         workerDisplayName = obj.optString("worker_display_name").trim(),
                         requestedAmountVnd = obj.optString("requested_amount_vnd").trim(),
-                        paymentMethod = obj.optString("payment_method", "CASH").trim().ifEmpty { "CASH" },
-                        initialContent = obj.optString("initial_content").trim().ifEmpty { null },
-                        requestState = obj.optString("request_state").trim(),
-                        evidenceReviewState = obj.optString("evidence_review_state").trim(),
-                        effectiveDate = obj.optString("effective_date").trim(),
-                        effectiveAt = obj.optString("effective_at").trim(),
-                        createdAt = obj.optString("created_at").trim(),
-                        decidedAt = obj.optString("decided_at").trim().ifEmpty { null },
-                        evidenceReviewedAt = obj.optString("evidence_reviewed_at").trim().ifEmpty { null },
-                        createdByDisplayName = obj.optString("created_by_display_name").trim(),
-                        decidedByDisplayName = obj.optString("decided_by_display_name").trim().ifEmpty { null },
-                        evidenceReviewedByDisplayName = obj.optString("evidence_reviewed_by_display_name").trim().ifEmpty { null }
+                        paymentMethod = obj.optNullableString("payment_method") ?: "CASH",
+                        initialContent = obj.optNullableString("initial_content"),
+                        requestState = obj.optNullableString("request_state").orEmpty(),
+                        evidenceReviewState = obj.optNullableString("evidence_review_state").orEmpty(),
+                        effectiveDate = obj.optNullableString("effective_date").orEmpty(),
+                        effectiveAt = obj.optNullableString("effective_at").orEmpty(),
+                        createdAt = obj.optNullableString("created_at").orEmpty(),
+                        decidedAt = obj.optNullableString("decided_at"),
+                        evidenceReviewedAt = obj.optNullableString("evidence_reviewed_at"),
+                        createdByDisplayName = obj.optNullableString("created_by_display_name").orEmpty(),
+                        decidedByDisplayName = obj.optNullableString("decided_by_display_name"),
+                        evidenceReviewedByDisplayName = obj.optNullableString("evidence_reviewed_by_display_name")
                     )
                 )
             }
@@ -1419,22 +1412,22 @@ object SalaryAdvanceContract {
 
         val snapObj = obj.optJSONObject("payment_destination_snapshot")
         val paymentDestinationSnapshot = snapObj?.let { s ->
-            val inst = s.optString("institution_name").trim()
-            val acct = s.optString("account_number").trim()
-            val holder = s.optString("account_holder_name").trim()
+            val inst = s.optNullableString("institution_name").orEmpty()
+            val acct = s.optNullableString("account_number").orEmpty()
+            val holder = s.optNullableString("account_holder_name").orEmpty()
             if (inst.isEmpty() && acct.isEmpty() && holder.isEmpty()) null else SalaryAdvancePaymentDestinationSnapshot(
-                bankId = if (s.isNull("bank_id")) null else s.optString("bank_id").trim().ifEmpty { null },
+                bankId = s.optNullableString("bank_id"),
                 institutionName = inst,
                 accountNumber = acct,
-                accountNumberMasked = s.optString("account_number_masked").trim().ifEmpty { acct },
+                accountNumberMasked = s.optNullableString("account_number_masked") ?: acct,
                 accountHolderName = holder
             )
         }
 
         val acctObj = obj.optJSONObject("current_project_accountant")
         val currentProjectAccountant = acctObj?.let { a ->
-            val userId = a.optString("app_user_id").trim()
-            val name = a.optString("display_name").trim()
+            val userId = a.optNullableString("app_user_id").orEmpty()
+            val name = a.optNullableString("display_name").orEmpty()
             if (userId.isEmpty() && name.isEmpty()) null else SalaryAdvanceProjectAccountantActor(
                 appUserId = userId,
                 displayName = name

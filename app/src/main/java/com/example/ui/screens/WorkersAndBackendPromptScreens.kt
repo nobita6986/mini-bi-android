@@ -6019,7 +6019,12 @@ internal fun WorkerPrivilegedEditDialog(
                             if (baselineDetail.workerId != null || baselineDetail.employmentStatus == "OFF") {
                                 val rootChanged = form.nationalId.trim() != baselineDetail.nationalId.orEmpty().trim() ||
                                     form.displayName.trim() != baselineDetail.displayName.trim()
-                                val reasonRequired = rootChanged || fieldErrors.containsKey("reason")
+                                val offStatusChanged = baselineDetail.employmentStatus.equals("OFF", ignoreCase = true) && (
+                                    form.employmentStatus.trim() != baselineDetail.employmentStatus.trim() ||
+                                        DirectEntryContract.toDirectEditDateInputValue(form.employmentEffectiveDate) != baselineDetail.employmentEffectiveDate.trim() ||
+                                        (form.employmentStatus.trim() == "OFF" && form.employmentLeaveReason.trim() != baselineDetail.employmentLeaveReason.orEmpty().trim())
+                                    )
+                                val reasonRequired = rootChanged || offStatusChanged || fieldErrors.containsKey("reason")
                                 OutlinedTextField(
                                     value = form.reason,
                                     onValueChange = {
@@ -6471,6 +6476,16 @@ internal fun WorkerPrivilegedEditDialog(
                                 val cleanReason = form.reason.trim().ifEmpty { null }
                                 if (rootProfilePatch != null && rootProfilePatch.length() > 0 && cleanReason == null) {
                                     localError = "Bắt buộc nhập Lý do chỉnh sửa khi thay đổi CCCD hoặc thông tin định danh gốc."
+                                    return@Button
+                                }
+                                if (DirectEntryContract.requiresPrivilegedEditReasonForStatusPatch(
+                                        baselineStatus = baselineDetail.employmentStatus,
+                                        baselineEffectiveDate = baselineDetail.employmentEffectiveDate,
+                                        patch = patch,
+                                        baselineLeaveReason = baselineDetail.employmentLeaveReason
+                                    ) && cleanReason == null
+                                ) {
+                                    localError = "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc."
                                     return@Button
                                 }
                                 if (onSubmitWithRootProfile != null) {
