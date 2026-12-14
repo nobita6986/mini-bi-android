@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -58,6 +59,7 @@ import com.example.data.WorkReportObligationEntity
 import com.example.data.WorkReportSectionSpec
 import com.example.data.WorkReportsContract
 import com.example.data.WorkerEntryDetail
+import com.example.data.WorkerLookupState
 import com.example.data.WorkerProfileEntity
 import com.example.ui.MiniBiViewModel
 import com.example.ui.screens.AttendanceHistoryCard
@@ -543,7 +545,7 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
-    @Config(qualifiers = "w480dp-h2600dp")
+    @Config(qualifiers = "w480dp-h4000dp")
     fun `new entry screen defaults gender Nam and labor Thoi vu, removes blank gender, and confirms before reset`() {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -570,6 +572,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
                     else -> MockResponse()
                         .setResponseCode(401)
                         .setHeader("Content-Type", "application/json")
@@ -625,9 +631,13 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        // Step 1 CCCD-first lookup -> NOT_FOUND unlocks Personal Info & Step 2
+        composeTestRule.onNodeWithTag("row_1_scan_qr_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
+
         composeTestRule.onNodeWithText("Thời vụ").assertIsDisplayed()
         composeTestRule.onNodeWithText("Nam").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("row_1_scan_qr_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("row_1_slot_WORKER_PORTRAIT_camera").assertIsDisplayed()
         composeTestRule.onNodeWithTag("row_1_slot_WORKER_PORTRAIT_album").assertIsDisplayed()
         composeTestRule.onNodeWithTag("row_1_slot_CCCD_FRONT_camera").assertIsDisplayed()
@@ -664,13 +674,23 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("confirm_reset_worker_row_dialog").assertDoesNotExist()
         composeTestRule.onNodeWithText("Lê Văn Thử Nghiệm").assertIsDisplayed()
 
-        // Click "Làm mới dòng này" -> confirm "Đồng ý" -> clears row and restores blank gender + "Thời vụ"
+        // Click "Làm mới dòng này" -> confirm "Đồng ý" -> clears row back to IDLE and restores blank gender + "Thời vụ"
         composeTestRule.onNodeWithTag("row_1_reset_or_remove_button").performClick()
         composeTestRule.onNodeWithTag("confirm_reset_worker_row_button").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Lê Văn Thử Nghiệm").assertDoesNotExist()
         composeTestRule.onNodeWithText("Nam").assertDoesNotExist()
         composeTestRule.onNodeWithText("Nữ").assertDoesNotExist()
+        assertEquals(WorkerLookupState.IDLE, vm.newWorkerDraftRows.first().lookupState)
+        assertEquals("", vm.newWorkerDraftRows.first().genderUi)
+        assertEquals("Thời vụ", vm.newWorkerDraftRows.first().laborTypeDisplay)
+
+        // Re-enter CCCD -> restored defaults ("Thời vụ" + blank gender) are visible in Step 2
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
         composeTestRule.onNodeWithText("Thời vụ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Nam").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Nữ").assertDoesNotExist()
     }
 
     @Test
@@ -879,7 +899,7 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
-    @Config(qualifiers = "w480dp-h2600dp")
+    @Config(qualifiers = "w480dp-h4000dp")
     fun `searchable recruiter picker, outside tap focus clearing, larger cancel button in reset dialog, and Vietnamese localization`() {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -922,6 +942,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
                     else -> MockResponse()
                         .setResponseCode(401)
                         .setHeader("Content-Type", "application/json")
@@ -977,6 +1001,10 @@ class WorkerUiAuthorizationRobolectricTest {
             !vm.sessionBootstrapping.value && vm.catalog.value != null
         }
         composeTestRule.waitForIdle()
+
+        // Step 1 CCCD-first lookup -> NOT_FOUND reveals Personal Info & Step 2
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
 
         // 1. Vietnamese localization check: zero English "Stage" / "worker-profile/1.1" / "MiB"
         composeTestRule.onNodeWithText("Stage", substring = true, ignoreCase = true).assertDoesNotExist()
@@ -2407,8 +2435,8 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
-    @Config(qualifiers = "w480dp-h2800dp")
-    fun `t1 new entry form - requires 12-digit CCCD with leading zeros, allows blank full name, and renders separate profile save vs photo upload status cards`() {
+    @Config(qualifiers = "w480dp-h4000dp")
+    fun `t1 new entry form - CCCD-first lookup with leading zeros, requires full name for new profile, and renders separate profile save vs photo upload status cards`() {
         val recruiterUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -2442,10 +2470,10 @@ class WorkerUiAuthorizationRobolectricTest {
                             }
                             """.trimIndent()
                         )
-                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
-                        .setResponseCode(404)
-                        .setHeader("Content-Type", "text/html")
-                        .setBody("<html>404 Not Found</html>")
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
                     else -> MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
@@ -2513,28 +2541,36 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("retry_photo_upload_button").assertIsDisplayed().performClick()
         assertEquals(1, retryClickedCount)
 
-        // 2. Select project and provider (auto-selects recruiter) -> still disabled until 12-digit CCCD is entered
+        // 2. IDLE state before CCCD: Step 2 & Personal Info are hidden and Save stays disabled
+        composeTestRule.onNodeWithText("Số CCCD (12 chữ số) *").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
+
+        // 3. Enter 12-digit CCCD with leading zero -> lookup resolves NOT_FOUND -> reveals Personal Info & Step 2
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
+
+        composeTestRule.onNodeWithText("NLĐ 1: CCCD 079095008811").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Họ và tên *").assertIsDisplayed()
+        val cccdTop = composeTestRule.onNodeWithTag("row_1_cccd").getBoundsInRoot().top
+        val fullNameTop = composeTestRule.onNodeWithTag("row_1_full_name").getBoundsInRoot().top
+        val projectTop = composeTestRule.onNodeWithTag("row_1_project").getBoundsInRoot().top
+        assertTrue("Expected CCCD ($cccdTop) above Full Name ($fullNameTop)", cccdTop < fullNameTop)
+        assertTrue("Expected Full Name ($fullNameTop) above Project ($projectTop)", fullNameTop < projectTop)
+
+        // 4. Complete Step 2 (project + provider auto-selects recruiter) -> still disabled while fullName is blank
         composeTestRule.onNodeWithTag("row_1_project").performClick()
         composeTestRule.onNodeWithText("Dự án 1").performClick()
         composeTestRule.onNodeWithTag("row_1_provider").performClick()
         composeTestRule.onNodeWithText("HRP trực tiếp").performClick()
         composeTestRule.waitForIdle()
-
         composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
 
-        // Verify UI labels & field order: "Số CCCD (12 chữ số) *" is mandatory and sits ABOVE optional "Họ và tên" (no '*')
-        composeTestRule.onNodeWithText("Số CCCD (12 chữ số) *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Họ và tên *").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Họ và tên").assertIsDisplayed()
-        val cccdTop = composeTestRule.onNodeWithTag("row_1_cccd").fetchSemanticsNode().boundsInRoot.top
-        val fullNameTop = composeTestRule.onNodeWithTag("row_1_full_name").fetchSemanticsNode().boundsInRoot.top
-        assertTrue("Expected CCCD field (top=$cccdTop) above Full Name field (top=$fullNameTop)", cccdTop < fullNameTop)
-
-        // 3. Enter 12-digit CCCD with leading zero and leave fullName blank -> row becomes valid and Save button enables
-        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        // 5. Fill mandatory fullName for NOT_FOUND -> Save enables cleanly
+        composeTestRule.onNodeWithTag("row_1_full_name").performTextInput("Nguyễn Văn Mới")
         composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithText("NLĐ 1: CCCD 079095008811").assertIsDisplayed()
+        composeTestRule.onNodeWithText("NLĐ 1: Nguyễn Văn Mới").assertIsDisplayed()
         composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsEnabled()
         composeTestRule.onNodeWithText("worker-profile/1.2").assertDoesNotExist()
     }
@@ -10082,11 +10118,12 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
-    @Config(qualifiers = "w480dp-h2400dp")
+    @Config(qualifiers = "w480dp-h4000dp")
     fun `collaborator new entry source switching preserves HRP recruiter, enforces active CTV, and retains draft attachments on 400 failure`() {
         val hrpRec1 = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
         val hrpRec2 = "aaaaaaaa-bbbb-4ccc-8ddd-333333333333"
         val vendorRec = "aaaaaaaa-bbbb-4ccc-8ddd-222222222222"
+        val createdWorkerId = "11111111-2222-4333-8444-555555555599"
         val submittedBodies = mutableListOf<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -10122,17 +10159,38 @@ class WorkerUiAuthorizationRobolectricTest {
                         .setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
                         .setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
-                    path.startsWith("/api/direct-entry/batches/full-profile") -> {
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
+                    path == "/api/direct-entry/worker-profiles" -> MockResponse()
+                        .setResponseCode(201)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "outcome": "CREATED",
+                              "created": true,
+                              "profile": {
+                                "worker_id": "$createdWorkerId",
+                                "worker_code": "HRP0099",
+                                "identity_status": "ACTIVE",
+                                "display_name": "Nguyễn CTV Mới",
+                                "national_id": "079095008811",
+                                "version": 1,
+                                "cccd_locked": true
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/direct-entry/worker-profiles/$createdWorkerId/projects" -> {
                         submittedBodies.add(request.body.readUtf8())
                         MockResponse()
                             .setResponseCode(400)
                             .setHeader("Content-Type", "application/json")
                             .setBody("""{"ok":false,"code":"BATCH_INVALID","message":"Môi trường chưa bật CTV"}""")
                     }
-                    path.startsWith("/api/direct-entry/worker-profiles/") -> MockResponse()
-                        .setResponseCode(404)
-                        .setHeader("Content-Type", "text/html")
-                        .setBody("<html>404 Not Found</html>")
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
                 }
             }
@@ -10180,20 +10238,22 @@ class WorkerUiAuthorizationRobolectricTest {
             vm.catalog.value != null
         }
 
-        // Select project + CTV source -> collaborator dropdown appears, Save stays disabled until CTV is picked
-        composeTestRule.onNodeWithTag("row_1_project").performScrollTo().performClick()
+        // Step 1 CCCD-first lookup -> NOT_FOUND unlocks Personal Info & Step 2
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
+        composeTestRule.onNodeWithTag("row_1_full_name").performTextInput("Nguyễn CTV Mới")
+
+        // Complete Step 2: select project + CTV source -> collaborator dropdown appears, Save stays disabled until CTV is picked
+        composeTestRule.onNodeWithTag("row_1_project").performClick()
         composeTestRule.onNodeWithText("Dự án CTV").performClick()
-        composeTestRule.onNodeWithTag("row_1_provider").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("row_1_provider").performClick()
         composeTestRule.onNodeWithText("CTV").performClick()
-        composeTestRule.onNodeWithTag("row_1_cccd").performScrollTo().performTextInput("079095008811")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("direct_entry_new_workers_lazy_column")
             .performScrollToNode(hasTestTag("save_valid_workers_button"))
         composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
 
         // Collaborator dropdown shows active only, not inactive
-        composeTestRule.onNodeWithTag("direct_entry_new_workers_lazy_column")
-            .performScrollToNode(hasTestTag("row_1_collaborator"))
         composeTestRule.onNodeWithTag("row_1_collaborator").performClick()
         composeTestRule.onNodeWithTag("row_1_collaborator_option_CTV_INACTIVE").assertDoesNotExist()
         composeTestRule.onNodeWithTag("row_1_collaborator_option_CTV_ACTIVE").assertIsDisplayed().performClick()
@@ -10203,8 +10263,6 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsEnabled()
 
         // Switch CTV -> HRP trực tiếp clears CTV while preserving HRP recruiter; switch back to CTV & re-pick CTV -> Vendor clears both
-        composeTestRule.onNodeWithTag("direct_entry_new_workers_lazy_column")
-            .performScrollToNode(hasTestTag("row_1_provider"))
         composeTestRule.onNodeWithTag("row_1_provider").performClick()
         composeTestRule.onNodeWithText("HRP trực tiếp").performClick()
         composeTestRule.waitForIdle()
@@ -12748,5 +12806,583 @@ class WorkerUiAuthorizationRobolectricTest {
             "Collaborator (CTV) must make 0 calls to /api/partner/finance*, got=$recordedPaths",
             recordedPaths.none { it.startsWith("/api/partner/finance") }
         )
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h4000dp")
+    fun cccdFirstIntake_idleState_hidesPersonalInfoAndStep2AndDisablesSave() {
+        val recruiterUuid = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/direct-entry/catalog") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "catalog": {
+                                "effective_date": "2026-12-14",
+                                "projects": [{"project_id": "PRJ_01", "display_name": "Dự án 1"}],
+                                "recruiters": [
+                                  {"recruiter_id": "$recruiterUuid", "display_name": "Nguyễn HRP", "personnel_code": "HRP01", "provider_type": "hrp", "label": "Nguyễn HRP (HRP01)"}
+                                ],
+                                "banks": [],
+                                "labor_types": [{"labor_type_key": "TEMPORARY", "display_name": "Thời vụ", "sort_order": 1}]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                }
+            }
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "cccd_idle_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "cccd_idle_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+        val actor = AppActor(
+            appUserId = "88888888-1111-4333-8444-555555555555",
+            displayName = "Nguyễn Nhập Liệu",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterUuid
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                DirectEntryNewWorkersScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onNavigateToWorkersList = {},
+                    onBackToDashboard = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.catalog.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        // IDLE state: Step 1 CCCD & QR button visible; Personal Info & Step 2 completely hidden; Save disabled
+        composeTestRule.onNodeWithTag("row_1_cccd").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_scan_qr_button").assertIsDisplayed().assertIsEnabled()
+        composeTestRule.onNodeWithTag("row_1_lookup_idle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsDisplayed().assertIsNotEnabled()
+
+        // Partial CCCD (<12 digits) stays IDLE and keeps Step 2 / Personal Info hidden
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095")
+        composeTestRule.waitForIdle()
+        assertEquals(WorkerLookupState.IDLE, vm.newWorkerDraftRows.first().lookupState)
+        composeTestRule.onNodeWithTag("row_1_project").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h4000dp")
+    fun cccdFirstIntake_notFoundState_ordersCccdFullNameProjectVerticallyAndRequiresFullNameToEnableSave() {
+        val recruiterUuid = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/direct-entry/catalog") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "catalog": {
+                                "effective_date": "2026-12-14",
+                                "projects": [{"project_id": "PRJ_01", "display_name": "Dự án 1"}],
+                                "recruiters": [
+                                  {"recruiter_id": "$recruiterUuid", "display_name": "Nguyễn HRP", "personnel_code": "HRP01", "provider_type": "hrp", "label": "Nguyễn HRP (HRP01)"}
+                                ],
+                                "banks": [],
+                                "labor_types": [{"labor_type_key": "TEMPORARY", "display_name": "Thời vụ", "sort_order": 1}]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
+                    else -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                }
+            }
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "cccd_not_found_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "cccd_not_found_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+        val actor = AppActor(
+            appUserId = "88888888-2222-4333-8444-555555555555",
+            displayName = "Nguyễn Nhập Liệu",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterUuid
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                DirectEntryNewWorkersScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onNavigateToWorkersList = {},
+                    onBackToDashboard = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.catalog.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
+
+        // NOT_FOUND banner + mandatory "Họ và tên *" + Step 2 project with strict vertical ordering
+        composeTestRule.onNodeWithTag("row_1_lookup_not_found").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Họ và tên *").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertIsDisplayed()
+
+        val cccdTop = composeTestRule.onNodeWithTag("row_1_cccd").getBoundsInRoot().top
+        val fullNameTop = composeTestRule.onNodeWithTag("row_1_full_name").getBoundsInRoot().top
+        val projectTop = composeTestRule.onNodeWithTag("row_1_project").getBoundsInRoot().top
+        assertTrue("Expected cccdTop ($cccdTop) < fullNameTop ($fullNameTop)", cccdTop < fullNameTop)
+        assertTrue("Expected fullNameTop ($fullNameTop) < projectTop ($projectTop)", fullNameTop < projectTop)
+
+        // Filling Step 2 without fullName keeps Save disabled
+        composeTestRule.onNodeWithTag("row_1_project").performClick()
+        composeTestRule.onNodeWithText("Dự án 1").performClick()
+        composeTestRule.onNodeWithTag("row_1_provider").performClick()
+        composeTestRule.onNodeWithText("HRP trực tiếp").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
+
+        // Filling required fullName enables Save
+        composeTestRule.onNodeWithTag("row_1_full_name").performTextInput("Trần Thị Mới")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h4000dp")
+    fun cccdFirstIntake_existingProfileState_hidesPersonalInputsUntilToggled_placesAssignmentSelectorAboveProject_andSaveAttachesWithoutCreate() {
+        val recruiterUuid = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+        val workerId = "11111111-2222-4333-8444-555555555501"
+        val homeEntryId = "22222222-3333-4444-8555-666666666601"
+        val newEntryId = "44444444-5555-4666-8777-888888888801"
+        val recordedPostPaths = CopyOnWriteArrayList<String>()
+        val recordedPatchPaths = CopyOnWriteArrayList<String>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (request.method == "POST") recordedPostPaths.add(path)
+                if (request.method == "PATCH") recordedPatchPaths.add(path)
+                return when {
+                    path.startsWith("/api/direct-entry/catalog") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "catalog": {
+                                "effective_date": "2026-12-14",
+                                "projects": [
+                                  {"project_id": "PRJ_HOME", "display_name": "Dự án Gốc"},
+                                  {"project_id": "PRJ_DEST", "display_name": "Dự án Tăng Cường"}
+                                ],
+                                "recruiters": [
+                                  {"recruiter_id": "$recruiterUuid", "display_name": "Nguyễn HRP", "personnel_code": "HRP01", "provider_type": "hrp", "label": "Nguyễn HRP (HRP01)"}
+                                ],
+                                "banks": [],
+                                "labor_types": [{"labor_type_key": "TEMPORARY", "display_name": "Thời vụ", "sort_order": 1}]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/direct-entry/worker-profiles/lookup" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "status": "EXISTING_PROFILE",
+                              "national_id": "079095008811",
+                              "profile": {
+                                "worker_id": "$workerId",
+                                "worker_code": "HRP0088",
+                                "identity_status": "ACTIVE",
+                                "display_name": "Trần Văn Cũ",
+                                "date_of_birth": "1995-05-12",
+                                "gender": "MALE",
+                                "phone": "090***8899",
+                                "phone_masked": true,
+                                "address": "Quận 1, TP.HCM",
+                                "national_id": "079095008811",
+                                "national_id_issued_at": "2021-05-01",
+                                "national_id_issued_place": "Cục CSQLHC về TTXH",
+                                "version": 3,
+                                "cccd_locked": true,
+                                "allowed_actions": {
+                                  "can_intake_edit": true,
+                                  "can_privileged_edit": false,
+                                  "can_privileged_edit_cccd": false,
+                                  "can_attach_project": true
+                                },
+                                "episode_count": 1,
+                                "active_episodes": [
+                                  {
+                                    "entry_id": "$homeEntryId",
+                                    "employee_code": "HRP0088",
+                                    "project_id": "PRJ_HOME",
+                                    "project_name": "Dự án Gốc",
+                                    "first_work_date": "2026-09-01",
+                                    "employment_status": "ON",
+                                    "version": 1,
+                                    "assignment_kind": "STANDARD"
+                                  }
+                                ],
+                                "loan_home_candidates": [
+                                  {
+                                    "entry_id": "$homeEntryId",
+                                    "project_id": "PRJ_HOME",
+                                    "project_name": "Dự án Gốc",
+                                    "first_work_date": "2026-09-01"
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/direct-entry/worker-profiles/$workerId/projects" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "outcome": "CREATED",
+                              "created": true,
+                              "replayed": false,
+                              "worker_id": "$workerId",
+                              "worker_code": "HRP0088",
+                              "entry_id": "$newEntryId",
+                              "employee_code": "HRP0088",
+                              "submission_id": "55555555-6666-4777-8888-999999999901",
+                              "submission_state": "SUBMITTED",
+                              "project_id": "PRJ_DEST",
+                              "first_work_date": "2026-12-14",
+                              "visible": true,
+                              "assignment_kind": "TEMPORARY_LOAN",
+                              "loan_home_entry_id": "$homeEntryId"
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                }
+            }
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "cccd_existing_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "cccd_existing_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+        val actor = AppActor(
+            appUserId = "88888888-3333-4333-8444-555555555555",
+            displayName = "Nguyễn Nhập Liệu",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterUuid
+        )
+
+        var navigatedToWorkers = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                DirectEntryNewWorkersScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onNavigateToWorkersList = { navigatedToWorkers = true },
+                    onBackToDashboard = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.catalog.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.EXISTING_PROFILE)
+
+        // Summary card + unlock button + Step 2 visible; personal input hidden by default
+        composeTestRule.onNodeWithTag("row_1_lookup_existing").assertIsDisplayed()
+        composeTestRule.onNodeWithText("HRP0088").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Trần Văn Cũ").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_unlock_cccd_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_scan_qr_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_project").assertIsDisplayed()
+
+        // Assignment mode selector sits ABOVE row_1_project when loan_home_candidates is non-empty
+        composeTestRule.onNodeWithTag("row_1_assignment_mode_selector").assertIsDisplayed()
+        val selectorTop = composeTestRule.onNodeWithTag("row_1_assignment_mode_selector").getBoundsInRoot().top
+        val projectTop = composeTestRule.onNodeWithTag("row_1_project").getBoundsInRoot().top
+        assertTrue("Expected selectorTop ($selectorTop) < projectTop ($projectTop)", selectorTop < projectTop)
+
+        // Personal inputs appear ONLY after tapping row_1_toggle_edit_personal, and hide again when untoggled
+        composeTestRule.onNodeWithTag("row_1_toggle_edit_personal").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_toggle_edit_personal").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+
+        // Switch to Tăng cường tạm thời -> auto-sets HRP trực tiếp + Đang làm; select project -> Save
+        composeTestRule.onNodeWithTag("row_1_mode_temporary_loan").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("TEMPORARY_LOAN", vm.newWorkerDraftRows.first().assignmentKind)
+        assertEquals("hrp", vm.newWorkerDraftRows.first().providerType)
+        assertEquals("Đang làm", vm.newWorkerDraftRows.first().employmentStatusUi)
+
+        composeTestRule.onNodeWithTag("row_1_project").performClick()
+        composeTestRule.onNodeWithText("Dự án Tăng Cường").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsEnabled().performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            navigatedToWorkers && !vm.workerMutationBusy.value
+        }
+
+        // Verify POST /projects called ONCE and ZERO calls to POST /worker-profiles (create) or PATCH
+        assertEquals(
+            "Expected 1 attach call to /api/direct-entry/worker-profiles/$workerId/projects, posts=$recordedPostPaths",
+            1,
+            recordedPostPaths.count { it == "/api/direct-entry/worker-profiles/$workerId/projects" }
+        )
+        assertEquals(
+            "EXISTING_PROFILE must NEVER call POST /api/direct-entry/worker-profiles, posts=$recordedPostPaths",
+            0,
+            recordedPostPaths.count { it == "/api/direct-entry/worker-profiles" }
+        )
+        assertEquals(
+            "Expected 0 PATCH calls when personal info was not modified, patches=$recordedPatchPaths",
+            0,
+            recordedPatchPaths.size
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w480dp-h4000dp")
+    fun cccdFirstIntake_needsReconciliationAndNetworkError_hideStep2AndPersonalInfo_showRetry_andDisableSave() {
+        val recruiterUuid = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+        val lookupMode = java.util.concurrent.atomic.AtomicReference("RECONCILIATION")
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/direct-entry/catalog") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "catalog": {
+                                "effective_date": "2026-12-14",
+                                "projects": [{"project_id": "PRJ_01", "display_name": "Dự án 1"}],
+                                "recruiters": [
+                                  {"recruiter_id": "$recruiterUuid", "display_name": "Nguyễn HRP", "personnel_code": "HRP01", "provider_type": "hrp", "label": "Nguyễn HRP (HRP01)"}
+                                ],
+                                "banks": [],
+                                "labor_types": [{"labor_type_key": "TEMPORARY", "display_name": "Thời vụ", "sort_order": 1}]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/direct-entry/worker-profiles/lookup" -> when (lookupMode.get()) {
+                        "RECONCILIATION" -> MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """
+                                {
+                                  "ok": true,
+                                  "status": "NEEDS_RECONCILIATION",
+                                  "national_id": "079095008811",
+                                  "reconciliation": {
+                                    "reason": "HOLD_OPEN",
+                                    "hold_id": "33333333-4444-4555-8666-777777777701",
+                                    "hold_reason": "Trùng hồ sơ cần đối soát",
+                                    "unmapped_entry_count": 2
+                                  }
+                                }
+                                """.trimIndent()
+                            )
+                        "NETWORK_ERROR" -> MockResponse()
+                            .setResponseCode(503)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"ok":false,"code":"SERVICE_UNAVAILABLE","message":"Máy chủ tạm thời bận"}""")
+                        else -> MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"ok":true,"status":"NOT_FOUND","national_id":"079095008811"}""")
+                    }
+                    else -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                }
+            }
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "cccd_err_cookie_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "cccd_err_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+        val actor = AppActor(
+            appUserId = "88888888-4444-4333-8444-555555555555",
+            displayName = "Nguyễn Nhập Liệu",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterUuid
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                DirectEntryNewWorkersScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onNavigateToWorkersList = {},
+                    onBackToDashboard = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.catalog.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        // Phase 1: NEEDS_RECONCILIATION hides Step 2 & Personal Info, shows warning + retry, disables Save
+        composeTestRule.onNodeWithTag("row_1_cccd").performTextInput("079095008811")
+        waitForRow1LookupState(vm, WorkerLookupState.NEEDS_RECONCILIATION)
+        composeTestRule.onNodeWithTag("row_1_lookup_reconciliation").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_retry_lookup_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
+
+        // Phase 2: NETWORK_ERROR hides Step 2 & Personal Info, shows error + retry, disables Save
+        lookupMode.set("NETWORK_ERROR")
+        composeTestRule.onNodeWithTag("row_1_retry_lookup_button").performClick()
+        waitForRow1LookupState(vm, WorkerLookupState.NETWORK_ERROR)
+        composeTestRule.onNodeWithTag("row_1_lookup_network_error").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_retry_lookup_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsNotEnabled()
+
+        // Phase 3: Retry succeeds with NOT_FOUND -> reveals Personal Info & Step 2 cleanly
+        lookupMode.set("NOT_FOUND")
+        composeTestRule.onNodeWithTag("row_1_retry_lookup_button").performClick()
+        waitForRow1LookupState(vm, WorkerLookupState.NOT_FOUND)
+        composeTestRule.onNodeWithTag("row_1_lookup_not_found").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_full_name").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("row_1_project").assertIsDisplayed()
+    }
+
+    private fun waitForRow1LookupState(
+        vm: MiniBiViewModel,
+        expected: WorkerLookupState,
+        timeoutMillis: Long = 5_000
+    ) {
+        composeTestRule.waitUntil(timeoutMillis = timeoutMillis) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
+            vm.newWorkerDraftRows.firstOrNull()?.lookupState == expected
+        }
+        composeTestRule.waitForIdle()
     }
 }

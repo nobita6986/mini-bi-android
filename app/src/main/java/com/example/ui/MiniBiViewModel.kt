@@ -27,6 +27,8 @@ import com.example.data.BackendHttpClient
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.BiBucketItem
 import com.example.data.CapturedAttendanceTime
+import com.example.data.CccdDecodedQrPayload
+import com.example.data.CccdQrDecoder
 import com.example.data.CccdReviewQueueItem
 import com.example.data.CccdReviewQueuePage
 import com.example.data.CccdReviewStatusFilter
@@ -726,7 +728,17 @@ class MiniBiViewModel internal constructor(
         workerLookupJobs.remove(localId)?.cancel()
         workerLookupTokens[localId] = (workerLookupTokens[localId] ?: 0L) + 1L
         updateDraftRow(localId) { row ->
+            val clearMatchedPii = row.cccdLocked ||
+                !row.workerId.isNullOrBlank() ||
+                row.lookupState == WorkerLookupState.EXISTING_PROFILE
             row.copy(
+                fullName = if (clearMatchedPii) "" else row.fullName,
+                genderUi = if (clearMatchedPii) "" else row.genderUi,
+                birthDateUi = if (clearMatchedPii) "" else row.birthDateUi,
+                phone = if (clearMatchedPii) "" else row.phone,
+                address = if (clearMatchedPii) "" else row.address,
+                cccdIssueDateUi = if (clearMatchedPii) "" else row.cccdIssueDateUi,
+                cccdIssuePlace = if (clearMatchedPii) "" else row.cccdIssuePlace,
                 cccdLocked = false,
                 workerId = null,
                 workerCode = null,
@@ -760,6 +772,106 @@ class MiniBiViewModel internal constructor(
         }
     }
 
+    fun setDraftAssignmentMode(
+        localId: String,
+        assignmentKind: String,
+        loanHomeEntryId: String? = null
+    ) {
+        val normalized = if (assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)) {
+            "TEMPORARY_LOAN"
+        } else {
+            "STANDARD"
+        }
+        updateDraftRow(localId) { row ->
+            if (normalized == "STANDARD") {
+                row.copy(
+                    assignmentKind = "STANDARD",
+                    loanHomeEntryId = null
+                )
+            } else {
+                val resolvedHomeId = loanHomeEntryId?.trim()?.ifEmpty { null }
+                    ?: if (row.lookupLoanHomeCandidates.size == 1) {
+                        row.lookupLoanHomeCandidates.first().entryId
+                    } else {
+                        row.loanHomeEntryId
+                    }
+                val loadedCatalog = _catalog.value
+                val hrpRecruiters = loadedCatalog?.recruiters?.filter { it.providerType == "hrp" }.orEmpty()
+                val currentRecIsHrp = row.recruiterId.isNotBlank() &&
+                    row.effectiveSourceMode != WorkerSourceMode.VENDOR &&
+                    (loadedCatalog == null || hrpRecruiters.any { it.recruiterId == row.recruiterId })
+                val (nextRecId, nextRecDisplay) = if (currentRecIsHrp) {
+                    row.recruiterId to row.recruiterDisplay
+                } else {
+                    val selfId = currentActor.value?.selfRecruiterSuggestion
+                    val suggested = hrpRecruiters.firstOrNull { it.recruiterId == selfId }
+                        ?: hrpRecruiters.firstOrNull()
+                    suggested?.recruiterId.orEmpty() to suggested?.label.orEmpty()
+                }
+                row.copy(
+                    assignmentKind = "TEMPORARY_LOAN",
+                    loanHomeEntryId = resolvedHomeId,
+                    sourceMode = WorkerSourceMode.HRP_DIRECT,
+                    providerType = "hrp",
+                    recruiterId = nextRecId,
+                    recruiterDisplay = nextRecDisplay,
+                    collaboratorId = "",
+                    collaboratorDisplayName = "",
+                    employmentStatusUi = "Đang làm"
+                )
+            }
+        }
+    }
+
+    fun applyDecodedCccdQrToDraft(
+        localId: String,
+        qr: CccdDecodedQrPayload,
+        overwriteExisting: Boolean,
+        sourceLabel: String? = null,
+        actorOverride: AppActor? = null
+    ): Boolean {
+        val idx = newWorkerDraftRows.indexOfFirst { it.localId == localId }
+        if (idx < 0) return false
+        val before = newWorkerDraftRows[idx]
+        // Locked CCCD (matched EXISTING_PROFILE) must never be overwritten, unlocked, or clobbered by QR decode.
+        if (before.cccdLocked) {
+            if (overwriteExisting) {
+                showBanner(
+                    "Số CCCD đang khóa theo hồ sơ ${before.workerCode ?: before.cccd}. Bấm \"Đổi CCCD\" để quét NLĐ khác.",
+                    isError = false
+                )
+            }
+            return false
+        }
+        val after = CccdQrDecoder.applyQrPayloadToDraft(
+            draft = before,
+            qr = qr,
+            overwriteExisting = overwriteExisting
+        )
+        val changed = after != before
+        if (changed) {
+            newWorkerDraftRows[idx] = after
+            persistNewWorkerDraftRows()
+        }
+        val shouldLookup = DirectEntryContract.isValidCccd12(after.cccd) && (
+            overwriteExisting || after.cccd != before.cccd
+        )
+        if (shouldLookup) {
+            scheduleWorkerProfileLookup(
+                localId = after.localId,
+                rawCccd = after.cccd,
+                immediate = true,
+                actorOverride = actorOverride
+            )
+        }
+        if (overwriteExisting) {
+            showBanner("Đã quét mã QR CCCD (${qr.cccd12}) và đang tra cứu hồ sơ định danh.")
+        } else if (changed && !sourceLabel.isNullOrBlank()) {
+            showBanner("Đã tự động đọc $sourceLabel (${qr.cccd12}) và điền các trường còn trống.")
+        }
+        return changed || shouldLookup
+    }
+
     fun toggleDraftPersonalInfoEdit(localId: String, enabled: Boolean) {
         updateDraftRow(localId) { row ->
             if (row.lookupState != WorkerLookupState.EXISTING_PROFILE) {
@@ -791,6 +903,10 @@ class MiniBiViewModel internal constructor(
         actorOverride: AppActor? = null
     ) {
         val cleanCccd = rawCccd.filter { it.isDigit() }.take(12)
+        val currentRow = newWorkerDraftRows.firstOrNull { it.localId == localId }
+        if (currentRow?.cccdLocked == true && cleanCccd != currentRow.cccd) {
+            return
+        }
         workerLookupJobs.remove(localId)?.cancel()
         val nextToken = (workerLookupTokens[localId] ?: 0L) + 1L
         workerLookupTokens[localId] = nextToken
@@ -831,7 +947,12 @@ class MiniBiViewModel internal constructor(
             if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
                 return@launch
             }
-            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }
+                .onFailure { it.rethrowIfCancelled() }
+                .getOrDefault("")
+            if (workerLookupTokens[localId] != nextToken || !isSessionValid(expectedGen, expectedActorId)) {
+                return@launch
+            }
             if (workerIdentityUnavailableForHost == currentHost) {
                 _workerIdentitySupported.value = false
                 return@launch
@@ -916,7 +1037,19 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = null,
                                 cccdLocked = false,
                                 editingExistingPersonalInfo = false,
-                                lookupActiveEpisodes = emptyList()
+                                lookupBaselineFullName = null,
+                                lookupBaselineGenderUi = null,
+                                lookupBaselineBirthDateUi = null,
+                                lookupBaselinePhone = null,
+                                lookupPhoneMasked = false,
+                                lookupMaskedPhoneDisplay = null,
+                                lookupBaselineAddress = null,
+                                lookupBaselineIssueDateUi = null,
+                                lookupBaselineIssuePlace = null,
+                                lookupActiveEpisodes = emptyList(),
+                                lookupLoanHomeCandidates = emptyList(),
+                                assignmentKind = "STANDARD",
+                                loanHomeEntryId = null
                             )
                         }
                     }
@@ -939,7 +1072,12 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = null,
                                 cccdLocked = false,
                                 editingExistingPersonalInfo = false,
-                                lookupActiveEpisodes = emptyList()
+                                lookupPhoneMasked = false,
+                                lookupMaskedPhoneDisplay = null,
+                                lookupActiveEpisodes = emptyList(),
+                                lookupLoanHomeCandidates = emptyList(),
+                                assignmentKind = "STANDARD",
+                                loanHomeEntryId = null
                             )
                         }
                     }
@@ -5244,7 +5382,9 @@ class MiniBiViewModel internal constructor(
         _workerMutationError.value = null
         viewModelScope.launch {
             try {
-                val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+                val currentHost = runCatching { repository.resolveEffectiveServerUrl() }
+                    .onFailure { it.rethrowIfCancelled() }
+                    .getOrDefault("")
                 if (workerIdentityUnavailableForHost == currentHost) {
                     submitLegacyFullProfileBatchInternal(
                         validDrafts = validDrafts,
@@ -5277,6 +5417,14 @@ class MiniBiViewModel internal constructor(
                             nationalIdMasked = draft.lookupNationalIdMasked,
                             reconciliation = draft.lookupReconciliation
                         )
+                        continue
+                    }
+                    if (draft.lookupState == WorkerLookupState.LOADING) {
+                        firstRowError = "Đang tra cứu hồ sơ CCCD. Vui lòng đợi hoàn tất trước khi lưu."
+                        continue
+                    }
+                    if (draft.lookupState == WorkerLookupState.NETWORK_ERROR) {
+                        firstRowError = draft.lookupMessage ?: "Chưa tra cứu được CCCD. Vui lòng bấm Thử lại."
                         continue
                     }
 
@@ -5330,12 +5478,12 @@ class MiniBiViewModel internal constructor(
                     }
 
                     try {
-                        // Step 1: Create canonical Worker Profile ONLY on confirmed NOT_FOUND
+                        // Step 1: Create canonical Worker Profile ONLY on confirmed NOT_FOUND (NEVER on EXISTING_PROFILE)
                         var workerId = draft.workerId
                         var workerCode = draft.workerCode
                         var profileVersion = draft.workerProfileVersion ?: 1
 
-                        if (workerId.isNullOrBlank()) {
+                        if (draft.lookupState == WorkerLookupState.NOT_FOUND && workerId.isNullOrBlank()) {
                             val createPayload = DirectEntryContract.buildCreateWorkerProfilePayload(draft)
                             val (createKey, createFp) = resolveStickyKeyForStep(
                                 existingKey = draft.createIdempotencyKey,
@@ -5394,6 +5542,9 @@ class MiniBiViewModel internal constructor(
                                 createPayloadFingerprint = null
                             )
                             updateDraftRow(draft.localId) { draft }
+                        } else if (workerId.isNullOrBlank()) {
+                            firstRowError = "Không xác định được hồ sơ định danh theo CCCD. Vui lòng tra cứu lại."
+                            continue
                         } else if (draft.editingExistingPersonalInfo) {
                             // Step 1b: Intentional personal-info edit via PATCH (never sends national_id)
                             val patchPayload = DirectEntryContract.buildIntakePatchWorkerProfilePayload(
@@ -5533,14 +5684,20 @@ class MiniBiViewModel internal constructor(
                                 "Đang chờ đồng bộ hồ sơ lên máy chủ khi có kết nối mạng (đã giữ khóa chống trùng)."
                         }
                         if (firstRowError == null) {
-                            firstRowError = if (rowErr.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED") {
-                                formatReconciliationGuidance(
-                                    actor = actor,
-                                    cccdRef = draft.lookupCccdRef,
-                                    nationalIdMasked = draft.lookupNationalIdMasked
-                                )
-                            } else {
-                                rowErr.message
+                            firstRowError = when {
+                                rowErr.backendCode == "WORKER_IDENTITY_REVIEW_REQUIRED" -> {
+                                    formatReconciliationGuidance(
+                                        actor = actor,
+                                        cccdRef = draft.lookupCccdRef,
+                                        nationalIdMasked = draft.lookupNationalIdMasked
+                                    )
+                                }
+                                draft.effectiveSourceMode == WorkerSourceMode.CTV &&
+                                    rowErr.statusCode == 400 &&
+                                    rowErr.backendCode in setOf("BATCH_INVALID", "COLLABORATOR_INVALID", "CONTRACT_INVALID") -> {
+                                    "Gửi hồ sơ có Cộng tác viên (CTV) chưa thành công (máy chủ có thể chưa bật hỗ trợ CTV hoặc CTV không còn hiệu lực): ${rowErr.message}. Các dòng hồ sơ, tệp đính kèm và CTV đã chọn vẫn được giữ nguyên."
+                                }
+                                else -> rowErr.message
                             }
                         }
                     }
@@ -6428,7 +6585,9 @@ class MiniBiViewModel internal constructor(
         val token = ++workerProfileDetailToken
         workerProfileDetailJob?.cancel()
         workerProfileDetailJob = viewModelScope.launch {
-            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
+            val currentHost = runCatching { repository.resolveEffectiveServerUrl() }
+                .onFailure { it.rethrowIfCancelled() }
+                .getOrDefault("")
             if (workerIdentityUnavailableForHost == currentHost) {
                 _selectedWorkerProfileDetail.value = null
                 return@launch
