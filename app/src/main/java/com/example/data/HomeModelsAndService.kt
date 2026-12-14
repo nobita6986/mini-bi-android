@@ -635,7 +635,7 @@ data class HomeSummaryPayload(
     }
 }
 
-// Card 0 read-only profile sheet detail (`GET /api/hrp-profiles/me` -> `{ ok: true, profile }`)
+// Card 0 personal profile sheet detail (`GET /api/hrp-profiles/me` -> `{ ok: true, profile }`, `PATCH /api/hrp-profiles/{personId}`)
 data class HrpProfilePersonSummary(
     val personId: String,
     val employeeCode: String,
@@ -646,8 +646,34 @@ data class HrpProfilePersonSummary(
     val contactEmail: String?,
     val address: String?,
     val jobTitle: String?,
-    val missingFields: List<String>
+    val missingFields: List<String>,
+    val version: Int = 1
 )
+
+data class HrpProfilePatchResult(
+    val replayed: Boolean,
+    val personId: String,
+    val version: Int,
+    val phone: String?,
+    val contactEmail: String?,
+    val address: String?,
+    val jobTitle: String?,
+    val updatedAt: String,
+    val auditEventId: String
+)
+
+data class HrpProfileSelfEditNormalized(
+    val phone: String?,
+    val contactEmail: String?,
+    val address: String?,
+    val jobTitle: String?,
+    val reason: String
+)
+
+sealed class HrpProfileSelfEditValidation {
+    data class Valid(val normalized: HrpProfileSelfEditNormalized) : HrpProfileSelfEditValidation()
+    data class Invalid(val message: String) : HrpProfileSelfEditValidation()
+}
 
 data class HrpProfilePayload(
     val profileState: String, // "LINKED" | "PERSON_ONLY" | "UNLINKED_ACCOUNT"
@@ -1442,7 +1468,8 @@ object HomeContract {
                 contactEmail = p.optNullString("contact_email"),
                 address = p.optNullString("address"),
                 jobTitle = p.optNullString("job_title"),
-                missingFields = p.optStringList("missing_fields")
+                missingFields = p.optStringList("missing_fields"),
+                version = p.optInt("version", 1).coerceAtLeast(1)
             )
         }
         val empDates = profile.optJSONObject("employment_dates")
@@ -1469,7 +1496,7 @@ object HomeContract {
         return HrpProfilePayload(
             profileState = profile.optString("profile_state", "LINKED"),
             viewerMode = profile.optString("viewer_mode", "SELF"),
-            canEditFields = false, // Always read-only on mobile self profile
+            canEditFields = profile.optBoolean("can_edit_fields", false),
             guidance = profile.optNullString("guidance"),
             person = person,
             joinedOn = empDates?.optNullString("joined_on") ?: person?.joinedOn,
@@ -1485,6 +1512,83 @@ object HomeContract {
             leaveAvailableUnits = leaveAvail,
             periodCheckinDaysCount = checkinDays,
             hiredConfirmedCount = hiredCount
+        )
+    }
+
+    private val PROFILE_PHONE_REGEX = Regex("^[0-9+() .-]+$")
+    private val PROFILE_EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+    private val PROFILE_CTRL_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
+    const val DEFAULT_SELF_PROFILE_PATCH_REASON = "Tự cập nhật thông tin cá nhân"
+
+    fun validateProfileSelfEdit(
+        phoneInput: String,
+        contactEmailInput: String,
+        addressInput: String,
+        jobTitleInput: String,
+        reasonInput: String = ""
+    ): HrpProfileSelfEditValidation {
+        val phone = phoneInput.trim().takeIf { it.isNotEmpty() }
+        val contactEmail = contactEmailInput.trim().takeIf { it.isNotEmpty() }
+        val address = addressInput.trim().takeIf { it.isNotEmpty() }
+        val jobTitle = jobTitleInput.trim().takeIf { it.isNotEmpty() }
+        val reason = reasonInput.trim().ifEmpty { DEFAULT_SELF_PROFILE_PATCH_REASON }
+
+        if (jobTitle != null) {
+            if (jobTitle.length > 120 || PROFILE_CTRL_REGEX.containsMatchIn(jobTitle)) {
+                return HrpProfileSelfEditValidation.Invalid("Bio cá nhân tối đa 120 ký tự và không chứa ký tự điều khiển.")
+            }
+        }
+        if (phone != null) {
+            val digitCount = phone.count { it.isDigit() }
+            if (phone.length < 8 || phone.length > 32 || digitCount < 8 ||
+                !PROFILE_PHONE_REGEX.matches(phone) || PROFILE_CTRL_REGEX.containsMatchIn(phone)
+            ) {
+                return HrpProfileSelfEditValidation.Invalid("Số điện thoại cần tối thiểu 8 chữ số và chỉ gồm số, dấu +, -, (), khoảng trắng.")
+            }
+        }
+        if (contactEmail != null) {
+            if (contactEmail.length < 3 || contactEmail.length > 254 ||
+                !PROFILE_EMAIL_REGEX.matches(contactEmail) || PROFILE_CTRL_REGEX.containsMatchIn(contactEmail)
+            ) {
+                return HrpProfileSelfEditValidation.Invalid("Email liên hệ không đúng định dạng.")
+            }
+        }
+        if (address != null) {
+            if (address.length > 400 || PROFILE_CTRL_REGEX.containsMatchIn(address)) {
+                return HrpProfileSelfEditValidation.Invalid("Địa chỉ tối đa 400 ký tự và không chứa ký tự điều khiển.")
+            }
+        }
+        if (reason.length > 500) {
+            return HrpProfileSelfEditValidation.Invalid("Lý do cập nhật tối đa 500 ký tự.")
+        }
+        return HrpProfileSelfEditValidation.Valid(
+            HrpProfileSelfEditNormalized(
+                phone = phone,
+                contactEmail = contactEmail,
+                address = address,
+                jobTitle = jobTitle,
+                reason = reason
+            )
+        )
+    }
+
+    fun parseHrpProfilePatchResultOrNull(rootJson: JSONObject): HrpProfilePatchResult? {
+        if (!rootJson.optBoolean("ok", false)) return null
+        val personId = rootJson.optString("person_id", "").trim()
+        val version = rootJson.optInt("version", 0)
+        val updatedAt = rootJson.optString("updated_at", "").trim()
+        val auditEventId = rootJson.optString("audit_event_id", "").trim()
+        if (personId.isEmpty() || version < 1) return null
+        return HrpProfilePatchResult(
+            replayed = rootJson.optBoolean("replayed", false),
+            personId = personId,
+            version = version,
+            phone = rootJson.optNullString("phone"),
+            contactEmail = rootJson.optNullString("contact_email"),
+            address = rootJson.optNullString("address"),
+            jobTitle = rootJson.optNullString("job_title"),
+            updatedAt = updatedAt,
+            auditEventId = auditEventId
         )
     }
 
@@ -2015,5 +2119,37 @@ class HomeAndProfileService(
     ): HrpProfilePayload? {
         val json = httpClient.getJson(pathWithQuery = "/api/hrp-profiles/me", clearSessionOn401 = clearSessionOn401)
         return HomeContract.parseHrpProfileOrNull(json)
+    }
+
+    suspend fun patchMyHrpProfileFields(
+        personId: String,
+        expectedVersion: Int,
+        normalized: HrpProfileSelfEditNormalized,
+        idempotencyKey: String,
+        clearSessionOn401: Boolean = true
+    ): HrpProfilePatchResult {
+        val cleanPersonId = personId.trim().lowercase(Locale.ROOT)
+        val body = JSONObject().apply {
+            put("expected_version", expectedVersion)
+            put("phone", normalized.phone ?: JSONObject.NULL)
+            put("contact_email", normalized.contactEmail ?: JSONObject.NULL)
+            put("address", normalized.address ?: JSONObject.NULL)
+            put("job_title", normalized.jobTitle ?: JSONObject.NULL)
+            put("reason", normalized.reason)
+            put("idempotency_key", idempotencyKey)
+        }
+        val json = httpClient.patchJson(
+            path = "/api/hrp-profiles/$cleanPersonId",
+            bodyJson = body,
+            idempotencyKey = idempotencyKey,
+            requireOkTrue = true,
+            clearSessionOn401 = clearSessionOn401
+        )
+        return HomeContract.parseHrpProfilePatchResultOrNull(json)
+            ?: throw BackendApiException(
+                kind = BackendFailureKind.BAD_RESPONSE,
+                message = "Máy chủ phản hồi không đúng định dạng chuẩn sau khi lưu hồ sơ.",
+                statusCode = 200
+            )
     }
 }

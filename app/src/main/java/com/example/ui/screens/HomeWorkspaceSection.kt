@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,11 +29,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
@@ -57,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -470,7 +475,11 @@ fun HomeWorkspaceSection(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable { viewModel.openMyHrpProfileSheet() }
+                                        .clickable {
+                                            viewModel.openMyHrpProfileSheet(
+                                                startInEditMode = summary.profileBanner?.readOnly == false
+                                            )
+                                        }
                                         .testTag("home_hero_bio")
                                 )
                             }
@@ -848,7 +857,11 @@ private fun ProfileBannerCardContent(
                     )
                 }
                 Text(
-                    text = MANDATORY_PROFILE_READ_ONLY_COPY,
+                    text = if (banner.readOnly) {
+                        MANDATORY_PROFILE_READ_ONLY_COPY
+                    } else {
+                        "Chạm để cập nhật SĐT, email, địa chỉ & Bio cá nhân"
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = 12.sp,
                         lineHeight = 16.sp
@@ -875,51 +888,144 @@ fun HrpReadOnlyProfileBottomSheet(
     banner: HomeProfileBanner?,
     detail: HrpProfilePayload?,
     loading: Boolean,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialEditMode: Boolean = false,
+    saving: Boolean = false,
+    saveError: String? = null,
+    saveSuccess: String? = null,
+    onClearFeedback: () -> Unit = {},
+    onSaveFields: ((phone: String, contactEmail: String, address: String, jobTitle: String, onSaved: () -> Unit) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val person = detail?.person
+    val canEdit = detail?.canEditFields == true && person != null && onSaveFields != null
+    var editMode by remember { mutableStateOf(false) }
+    var bioInput by remember(person?.personId, person?.version) { mutableStateOf(person?.jobTitle.orEmpty()) }
+    var phoneInput by remember(person?.personId, person?.version) { mutableStateOf(person?.phone.orEmpty()) }
+    var emailInput by remember(person?.personId, person?.version) { mutableStateOf(person?.contactEmail.orEmpty()) }
+    var addressInput by remember(person?.personId, person?.version) { mutableStateOf(person?.address.orEmpty()) }
+
+    LaunchedEffect(canEdit, initialEditMode) {
+        if (canEdit && initialEditMode) {
+            bioInput = person?.jobTitle.orEmpty()
+            phoneInput = person?.phone.orEmpty()
+            emailInput = person?.contactEmail.orEmpty()
+            addressInput = person?.address.orEmpty()
+            editMode = true
+        }
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .verticalScroll(rememberScrollState())
                 .testTag("hrp_readonly_profile_sheet"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Hồ sơ nhân sự cá nhân",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (canEdit) Icons.Default.Edit else Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Hồ sơ nhân sự cá nhân",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (canEdit && !editMode) {
+                    TextButton(
+                        onClick = {
+                            onClearFeedback()
+                            bioInput = person?.jobTitle.orEmpty()
+                            phoneInput = person?.phone.orEmpty()
+                            emailInput = person?.contactEmail.orEmpty()
+                            addressInput = person?.address.orEmpty()
+                            editMode = true
+                        },
+                        modifier = Modifier.testTag("hrp_profile_edit_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Chỉnh sửa", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = SemanticColors.InfoBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = MANDATORY_PROFILE_READ_ONLY_COPY,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SemanticColors.InfoText,
-                    modifier = Modifier.padding(12.dp)
-                )
+
+            if (!canEdit && !(loading && banner?.readOnly == false)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SemanticColors.InfoBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = MANDATORY_PROFILE_READ_ONLY_COPY,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.InfoText,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
             }
+
+            if (!saveSuccess.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SemanticColors.SuccessBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hrp_profile_save_success")
+                ) {
+                    Text(
+                        text = saveSuccess,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.SuccessText,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (!saveError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SemanticColors.ErrorBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hrp_profile_save_error")
+                ) {
+                    Text(
+                        text = saveError,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.ErrorText,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             if (loading && detail == null) {
                 Box(
                     modifier = Modifier
@@ -930,7 +1036,136 @@ fun HrpReadOnlyProfileBottomSheet(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             }
-            val person = detail?.person
+
+            if (canEdit && editMode) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpMutedTile(cornerRadius = 12.dp)
+                        .padding(12.dp)
+                        .testTag("hrp_profile_edit_form"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Cập nhật thông tin liên hệ & Bio cá nhân",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    OutlinedTextField(
+                        value = bioInput,
+                        onValueChange = {
+                            if (it.length <= 120) {
+                                bioInput = it
+                                onClearFeedback()
+                            }
+                        },
+                        label = { Text("Bio cá nhân / Chức danh") },
+                        placeholder = { Text("VD: Trưởng nhóm tuyển dụng · KCN Bắc Giang") },
+                        singleLine = true,
+                        enabled = !saving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hrp_profile_edit_bio")
+                    )
+                    OutlinedTextField(
+                        value = phoneInput,
+                        onValueChange = {
+                            if (it.length <= 32) {
+                                phoneInput = it
+                                onClearFeedback()
+                            }
+                        },
+                        label = { Text("Số điện thoại") },
+                        placeholder = { Text("VD: 0912345678") },
+                        singleLine = true,
+                        enabled = !saving,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hrp_profile_edit_phone")
+                    )
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = {
+                            if (it.length <= 254) {
+                                emailInput = it
+                                onClearFeedback()
+                            }
+                        },
+                        label = { Text("Email liên hệ") },
+                        placeholder = { Text("VD: ten@hrpartner.vn") },
+                        singleLine = true,
+                        enabled = !saving,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hrp_profile_edit_email")
+                    )
+                    OutlinedTextField(
+                        value = addressInput,
+                        onValueChange = {
+                            if (it.length <= 400) {
+                                addressInput = it
+                                onClearFeedback()
+                            }
+                        },
+                        label = { Text("Địa chỉ") },
+                        minLines = 2,
+                        maxLines = 3,
+                        enabled = !saving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hrp_profile_edit_address")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onClearFeedback()
+                                editMode = false
+                            },
+                            enabled = !saving,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hrp_profile_cancel_edit_button")
+                        ) {
+                            Text("Hủy")
+                        }
+                        Button(
+                            onClick = {
+                                onSaveFields?.invoke(
+                                    phoneInput,
+                                    emailInput,
+                                    addressInput,
+                                    bioInput
+                                ) {
+                                    editMode = false
+                                }
+                            },
+                            enabled = !saving,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("hrp_profile_save_button")
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(if (saving) "Đang lưu…" else "Lưu thay đổi")
+                        }
+                    }
+                }
+            }
+
             val fullName = person?.fullName ?: detail?.accountDisplayName
             val empCode = person?.employeeCode ?: banner?.employeeCode
             val jobTitle = person?.jobTitle ?: banner?.jobTitle
@@ -946,7 +1181,7 @@ fun HrpReadOnlyProfileBottomSheet(
                 ProfileReadOnlyRow("Trạng thái liên kết", if (profileState == "UNLINKED_ACCOUNT") "Chưa liên kết hồ sơ" else "Đã liên kết hồ sơ")
                 if (!fullName.isNullOrBlank()) ProfileReadOnlyRow("Họ và tên", fullName)
                 if (!empCode.isNullOrBlank()) ProfileReadOnlyRow("Mã nhân viên", empCode)
-                if (!jobTitle.isNullOrBlank()) ProfileReadOnlyRow("Chức danh", jobTitle)
+                if (!jobTitle.isNullOrBlank()) ProfileReadOnlyRow("Bio cá nhân", jobTitle)
                 if (!detail?.activeDepartmentName.isNullOrBlank()) ProfileReadOnlyRow("Phòng ban", detail?.activeDepartmentName.orEmpty())
                 if (!person?.phone.isNullOrBlank()) ProfileReadOnlyRow("Số điện thoại", person?.phone.orEmpty())
                 if (!person?.contactEmail.isNullOrBlank()) ProfileReadOnlyRow("Email liên hệ", person?.contactEmail.orEmpty())

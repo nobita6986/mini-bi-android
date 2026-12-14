@@ -54,6 +54,7 @@ import com.example.data.HomeContract
 import com.example.data.HomeRecruitOpsPendingItem
 import com.example.data.HomeSummaryPayload
 import com.example.data.HrpProfilePayload
+import com.example.data.HrpProfileSelfEditValidation
 import com.example.data.PendingCrmDialSession
 import com.example.data.QuickLaunchStoredState
 import com.example.data.isEndpointUnavailable404
@@ -563,6 +564,19 @@ class MiniBiViewModel internal constructor(
     private val _hrpProfileLoading = MutableStateFlow(false)
     val hrpProfileLoading: StateFlow<Boolean> = _hrpProfileLoading.asStateFlow()
 
+    private val _hrpProfileStartInEditMode = MutableStateFlow(false)
+    val hrpProfileStartInEditMode: StateFlow<Boolean> = _hrpProfileStartInEditMode.asStateFlow()
+
+    private val _hrpProfileSaving = MutableStateFlow(false)
+    val hrpProfileSaving: StateFlow<Boolean> = _hrpProfileSaving.asStateFlow()
+
+    private val _hrpProfileSaveError = MutableStateFlow<String?>(null)
+    val hrpProfileSaveError: StateFlow<String?> = _hrpProfileSaveError.asStateFlow()
+
+    private val _hrpProfileSaveSuccess = MutableStateFlow<String?>(null)
+    val hrpProfileSaveSuccess: StateFlow<String?> = _hrpProfileSaveSuccess.asStateFlow()
+
+    private var pendingHrpProfilePatchIdemKey: String? = null
     private var homeSummaryJob: Job? = null
     private var homeSummaryToken: Long = 0L
     private var hrpProfileJob: Job? = null
@@ -11326,6 +11340,11 @@ class MiniBiViewModel internal constructor(
         _hrpProfileSheetOpen.value = false
         _hrpProfileDetail.value = null
         _hrpProfileLoading.value = false
+        _hrpProfileStartInEditMode.value = false
+        _hrpProfileSaving.value = false
+        _hrpProfileSaveError.value = null
+        _hrpProfileSaveSuccess.value = null
+        pendingHrpProfilePatchIdemKey = null
         _crmAccess.value = null
         _crmNotifications.value = emptyList()
         _crmNotificationUnreadCount.value = 0
@@ -11516,11 +11535,15 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    fun openMyHrpProfileSheet() {
+    fun openMyHrpProfileSheet(startInEditMode: Boolean = false) {
         val actor = currentActor.value ?: return
         if (actor.isPartner) return
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
+        _hrpProfileStartInEditMode.value = startInEditMode
+        _hrpProfileSaveError.value = null
+        _hrpProfileSaveSuccess.value = null
+        pendingHrpProfilePatchIdemKey = null
         _hrpProfileSheetOpen.value = true
         _hrpProfileLoading.value = true
         hrpProfileJob?.cancel()
@@ -11532,7 +11555,7 @@ class MiniBiViewModel internal constructor(
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
-                // Graceful fallback to summary.profile_banner inside the read-only sheet
+                // Graceful fallback to summary.profile_banner inside the profile sheet
             } finally {
                 if (isSessionValid(expectedGen, expectedActorId)) {
                     _hrpProfileLoading.value = false
@@ -11545,7 +11568,146 @@ class MiniBiViewModel internal constructor(
         hrpProfileJob?.cancel()
         hrpProfileJob = null
         _hrpProfileLoading.value = false
+        _hrpProfileSaving.value = false
+        _hrpProfileSaveError.value = null
+        _hrpProfileSaveSuccess.value = null
+        _hrpProfileStartInEditMode.value = false
+        pendingHrpProfilePatchIdemKey = null
         _hrpProfileSheetOpen.value = false
+    }
+
+    fun clearMyHrpProfileFeedback() {
+        _hrpProfileSaveError.value = null
+        _hrpProfileSaveSuccess.value = null
+        pendingHrpProfilePatchIdemKey = null
+    }
+
+    fun saveMyHrpProfileFields(
+        phoneInput: String,
+        contactEmailInput: String,
+        addressInput: String,
+        jobTitleInput: String,
+        onSaved: (() -> Unit)? = null
+    ) {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner || _hrpProfileSaving.value) return
+        val detail = _hrpProfileDetail.value
+        val person = detail?.person
+        if (detail == null || !detail.canEditFields || person == null || person.personId.isBlank()) {
+            _hrpProfileSaveError.value = "Tài khoản hiện đang ở chế độ chỉ đọc — liên hệ Quản trị viên để cập nhật."
+            return
+        }
+        val validated = HomeContract.validateProfileSelfEdit(
+            phoneInput = phoneInput,
+            contactEmailInput = contactEmailInput,
+            addressInput = addressInput,
+            jobTitleInput = jobTitleInput
+        )
+        if (validated is HrpProfileSelfEditValidation.Invalid) {
+            _hrpProfileSaveError.value = validated.message
+            return
+        }
+        val normalized = (validated as HrpProfileSelfEditValidation.Valid).normalized
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val idemKey = pendingHrpProfilePatchIdemKey ?: java.util.UUID.randomUUID().toString()
+        pendingHrpProfilePatchIdemKey = idemKey
+
+        _hrpProfileSaving.value = true
+        _hrpProfileSaveError.value = null
+        _hrpProfileSaveSuccess.value = null
+
+        viewModelScope.launch {
+            try {
+                val result = repository.homeAndProfileService.patchMyHrpProfileFields(
+                    personId = person.personId,
+                    expectedVersion = person.version,
+                    normalized = normalized,
+                    idempotencyKey = idemKey,
+                    clearSessionOn401 = false
+                )
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                pendingHrpProfilePatchIdemKey = null
+                _hrpProfileStartInEditMode.value = false
+                val updatedMissing = person.missingFields.filterNot { field ->
+                    (field == "phone" && !result.phone.isNullOrBlank()) ||
+                        (field == "contact_email" && !result.contactEmail.isNullOrBlank()) ||
+                        (field == "address" && !result.address.isNullOrBlank()) ||
+                        (field == "job_title" && !result.jobTitle.isNullOrBlank())
+                }
+                val updatedPerson = person.copy(
+                    phone = result.phone,
+                    contactEmail = result.contactEmail,
+                    address = result.address,
+                    jobTitle = result.jobTitle,
+                    version = result.version,
+                    missingFields = updatedMissing
+                )
+                _hrpProfileDetail.value = detail.copy(person = updatedPerson)
+                _homeSummary.value?.let { currentHome ->
+                    val currentBanner = currentHome.profileBanner
+                    if (currentBanner != null) {
+                        val nextBannerMissing = currentBanner.missingFields.filterNot { field ->
+                            (field == "phone" && !result.phone.isNullOrBlank()) ||
+                                (field == "contact_email" && !result.contactEmail.isNullOrBlank()) ||
+                                (field == "address" && !result.address.isNullOrBlank()) ||
+                                (field == "job_title" && !result.jobTitle.isNullOrBlank())
+                        }
+                        _homeSummary.value = currentHome.copy(
+                            profileBanner = currentBanner.copy(
+                                jobTitle = result.jobTitle,
+                                missingFields = nextBannerMissing,
+                                missingCount = nextBannerMissing.size,
+                                isComplete = nextBannerMissing.isEmpty()
+                            )
+                        )
+                    }
+                }
+                _hrpProfileSaveSuccess.value = "Đã cập nhật thông tin liên hệ và Bio."
+                onSaved?.invoke()
+                // Background refresh to sync server-computed missing_fields & summary
+                loadHomeSummary(fresh = true, actorOverride = actor)
+                runCatching {
+                    repository.homeAndProfileService.fetchMyHrpProfile(clearSessionOn401 = false)
+                }.getOrNull()?.let { refreshed ->
+                    if (isSessionValid(expectedGen, expectedActorId)) {
+                        _hrpProfileDetail.value = refreshed
+                    }
+                }
+            } catch (e: BackendApiException) {
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                if (e.statusCode == 409 && e.backendCode == "VERSION_CONFLICT") {
+                    pendingHrpProfilePatchIdemKey = null
+                    _hrpProfileSaveError.value =
+                        "Hồ sơ vừa được cập nhật ở nơi khác. Đã tải lại phiên bản mới nhất, vui lòng kiểm tra và lưu lại."
+                    runCatching {
+                        repository.homeAndProfileService.fetchMyHrpProfile(clearSessionOn401 = false)
+                    }.getOrNull()?.let { refreshed ->
+                        if (isSessionValid(expectedGen, expectedActorId)) {
+                            _hrpProfileDetail.value = refreshed
+                        }
+                    }
+                } else {
+                    if ((e.statusCode ?: 500) < 500) {
+                        pendingHrpProfilePatchIdemKey = null
+                    }
+                    _hrpProfileSaveError.value = when (e.backendCode) {
+                        "HRP_PROFILE_VALIDATION_ERROR" -> "Thông tin nhập chưa hợp lệ. Vui lòng kiểm tra lại SĐT, Email, Địa chỉ hoặc Bio."
+                        "FORBIDDEN", "ACTOR_NOT_AVAILABLE" -> "Bạn không có quyền chỉnh sửa hồ sơ này."
+                        "UNAUTHENTICATED" -> "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+                        else -> e.message ?: "Không thể lưu hồ sơ lúc này. Vui lòng thử lại."
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                _hrpProfileSaveError.value = "Mất kết nối máy chủ khi lưu thay đổi. Bạn có thể bấm Lưu lại để thử tiếp."
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _hrpProfileSaving.value = false
+                }
+            }
+        }
     }
 
     fun markHomeBulletinReadAndRefresh(bulletinId: String) {

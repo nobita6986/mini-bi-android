@@ -17,6 +17,7 @@ import com.example.data.HOME_QUICK_LAUNCH_MAX_SLOTS
 import com.example.data.HomeCardStatus
 import com.example.data.HomeCardTier
 import com.example.data.HomeContract
+import com.example.data.HrpProfileSelfEditValidation
 import com.example.data.MANDATORY_PROFILE_READ_ONLY_COPY
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
@@ -954,5 +955,118 @@ class HomeAndCrmBatch1ContractTest {
         assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(fullActor))
         assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(noWorkersActor))
         assertEquals(MainDestination.ATTENDANCE, resolveDefaultLandingDestination(noDashboardNoWorkersActor))
+    }
+
+    @Test
+    fun `hrp profile self-edit - parses can_edit_fields and person version, validates fields, and sends exact PATCH payload`() = runBlocking {
+        val personId = "55555555-1111-4222-8333-444444444444"
+        var capturedMethod: String? = null
+        var capturedPath: String? = null
+        var capturedIdemHeader: String? = null
+        var capturedBody: org.json.JSONObject? = null
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.method == "GET" && request.path == "/api/hrp-profiles/me" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "ok": true,
+                              "profile": {
+                                "profile_state": "LINKED",
+                                "viewer_mode": "SELF",
+                                "can_edit_fields": true,
+                                "guidance": null,
+                                "person": {
+                                  "person_id": "$personId",
+                                  "employee_code": "HRP0065",
+                                  "full_name": "Nguyễn Thị Mây",
+                                  "status": "ACTIVE",
+                                  "phone": null,
+                                  "contact_email": null,
+                                  "address": null,
+                                  "job_title": null,
+                                  "version": 4,
+                                  "missing_fields": ["phone", "contact_email", "address", "job_title"]
+                                },
+                                "employment_dates": { "joined_on": "2026-01-10", "leave_employment_status": "OFFICIAL" },
+                                "account": { "app_user_id": "u1", "login_id": "maynt.td@hrpartner.vn", "display_name": "Nguyễn Thị Mây" },
+                                "organization_and_projects": { "active_department": { "name": "Phòng Tuyển dụng" } }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    request.method == "PATCH" && request.path == "/api/hrp-profiles/$personId" -> {
+                        capturedMethod = request.method
+                        capturedPath = request.path
+                        capturedIdemHeader = request.getHeader("Idempotency-Key")
+                        capturedBody = org.json.JSONObject(request.body.readUtf8())
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """
+                                {
+                                  "ok": true,
+                                  "replayed": false,
+                                  "person_id": "$personId",
+                                  "version": 5,
+                                  "phone": "0912345678",
+                                  "contact_email": "maynt@hrpartner.vn",
+                                  "address": "Bắc Giang",
+                                  "job_title": "Trưởng nhóm Tuyển dụng",
+                                  "updated_at": "2026-12-14T04:15:00Z",
+                                  "audit_event_id": "77777777-1111-4222-8333-444444444444"
+                                }
+                                """.trimIndent()
+                            )
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("""{"ok":false,"code":"NOT_FOUND"}""")
+                }
+            }
+        }
+
+        // Validation guards
+        assertTrue(HomeContract.validateProfileSelfEdit("123", "", "", "") is HrpProfileSelfEditValidation.Invalid)
+        assertTrue(HomeContract.validateProfileSelfEdit("", "bad-email", "", "") is HrpProfileSelfEditValidation.Invalid)
+        assertTrue(HomeContract.validateProfileSelfEdit("", "", "", "a".repeat(121)) is HrpProfileSelfEditValidation.Invalid)
+        val valid = HomeContract.validateProfileSelfEdit(
+            phoneInput = " 0912345678 ",
+            contactEmailInput = " maynt@hrpartner.vn ",
+            addressInput = " Bắc Giang ",
+            jobTitleInput = " Trưởng nhóm Tuyển dụng "
+        ) as HrpProfileSelfEditValidation.Valid
+
+        val repo = createRepository()
+        try {
+            val detail = repo.homeAndProfileService.fetchMyHrpProfile()
+            assertNotNull(detail)
+            assertEquals(true, detail!!.canEditFields)
+            assertEquals(4, detail.person?.version)
+
+            val patched = repo.homeAndProfileService.patchMyHrpProfileFields(
+                personId = personId,
+                expectedVersion = detail.person!!.version,
+                normalized = valid.normalized,
+                idempotencyKey = "idem-self-edit-1"
+            )
+            assertEquals("PATCH", capturedMethod)
+            assertEquals("/api/hrp-profiles/$personId", capturedPath)
+            assertEquals("idem-self-edit-1", capturedIdemHeader)
+            assertEquals(4, capturedBody?.getInt("expected_version"))
+            assertEquals("0912345678", capturedBody?.getString("phone"))
+            assertEquals("maynt@hrpartner.vn", capturedBody?.getString("contact_email"))
+            assertEquals("Bắc Giang", capturedBody?.getString("address"))
+            assertEquals("Trưởng nhóm Tuyển dụng", capturedBody?.getString("job_title"))
+            assertEquals(HomeContract.DEFAULT_SELF_PROFILE_PATCH_REASON, capturedBody?.getString("reason"))
+            assertEquals("idem-self-edit-1", capturedBody?.getString("idempotency_key"))
+            assertEquals(5, patched.version)
+            assertEquals("Trưởng nhóm Tuyển dụng", patched.jobTitle)
+        } finally {
+            repo.close()
+        }
     }
 }
