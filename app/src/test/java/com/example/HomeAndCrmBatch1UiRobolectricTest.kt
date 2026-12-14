@@ -944,7 +944,7 @@ class HomeAndCrmBatch1UiRobolectricTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
-                    path.startsWith("/api/auth/session") -> okJson(
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") -> okJson(
                         """
                         {
                           "ok": true,
@@ -953,22 +953,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
                             "app_user_id": "11111111-2222-4333-8444-555555555555",
                             "display_name": "Nguyễn Thị Mây",
                             "enabled": true,
-                            "capabilities": ["entry_view"],
-                            "scopes": [{"kind": "own"}]
-                          }
-                        }
-                        """.trimIndent()
-                    )
-                    path.startsWith("/api/direct-entry/session") -> okJson(
-                        """
-                        {
-                          "ok": true,
-                          "actor": {
-                            "app_user_id": "11111111-2222-4333-8444-555555555555",
-                            "display_name": "Nguyễn Thị Mây",
-                            "enabled": true,
-                            "capabilities": ["entry_view"],
-                            "scopes": [{"kind": "own"}],
+                            "capabilities": ["entry_read"],
+                            "scopes": [{"kind": "own", "reference": "own", "valid_from": "2026-01-01", "valid_to": null}],
                             "allowed_worker_tabs": ["managed"]
                           }
                         }
