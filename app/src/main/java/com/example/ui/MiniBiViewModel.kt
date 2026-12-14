@@ -42,6 +42,12 @@ import com.example.data.CrmCreateLeadInput
 import com.example.data.CrmDisputeLookupItem
 import com.example.data.CrmDisputesPage
 import com.example.data.CrmFilterPreset
+import com.example.data.CrmInboxContract
+import com.example.data.CrmInboxConversationsFilter
+import com.example.data.CrmInboxConversationsPage
+import com.example.data.CrmInboxQuickReplySnippet
+import com.example.data.CrmInboxThreadDetail
+import com.example.data.CrmInboxZnsInviteInput
 import com.example.data.CrmLeadsFilterState
 import com.example.data.CrmLeadsPage
 import com.example.data.CrmNotificationItem
@@ -674,6 +680,71 @@ class MiniBiViewModel internal constructor(
     private var crmLeadDetailJob: Job? = null
     private var crmPhoneCheckJob: Job? = null
     private val stickyCrmIdempotencyKeys = HashMap<String, Pair<String, String>>()
+
+    // CRM Batch 2 — Native Omnichannel Inbox (`Hộp thư` Zalo OA & Fanpage) + 360° Embedded Thread
+    private var crmInboxBucketInitializedForRole: Boolean? = null
+    private val _crmInboxFilter = MutableStateFlow(CrmInboxConversationsFilter())
+    val crmInboxFilter: StateFlow<CrmInboxConversationsFilter> = _crmInboxFilter.asStateFlow()
+
+    private val _crmInboxPage = MutableStateFlow<CrmInboxConversationsPage?>(null)
+    val crmInboxPage: StateFlow<CrmInboxConversationsPage?> = _crmInboxPage.asStateFlow()
+
+    private val _crmInboxLoading = MutableStateFlow(false)
+    val crmInboxLoading: StateFlow<Boolean> = _crmInboxLoading.asStateFlow()
+
+    private val _crmInboxError = MutableStateFlow<String?>(null)
+    val crmInboxError: StateFlow<String?> = _crmInboxError.asStateFlow()
+
+    private val _crmInboxActiveConversationId = MutableStateFlow<String?>(null)
+    val crmInboxActiveConversationId: StateFlow<String?> = _crmInboxActiveConversationId.asStateFlow()
+
+    private val _crmInboxActiveThread = MutableStateFlow<CrmInboxThreadDetail?>(null)
+    val crmInboxActiveThread: StateFlow<CrmInboxThreadDetail?> = _crmInboxActiveThread.asStateFlow()
+
+    private val _crmInboxThreadLoading = MutableStateFlow(false)
+    val crmInboxThreadLoading: StateFlow<Boolean> = _crmInboxThreadLoading.asStateFlow()
+
+    private val _crmInboxThreadError = MutableStateFlow<String?>(null)
+    val crmInboxThreadError: StateFlow<String?> = _crmInboxThreadError.asStateFlow()
+
+    private val _crmInboxSendingMessage = MutableStateFlow(false)
+    val crmInboxSendingMessage: StateFlow<Boolean> = _crmInboxSendingMessage.asStateFlow()
+
+    private val _crmInboxWindowExpiredAlert = MutableStateFlow<String?>(null)
+    val crmInboxWindowExpiredAlert: StateFlow<String?> = _crmInboxWindowExpiredAlert.asStateFlow()
+
+    private val _crmInboxProtectedReassignBanner = MutableStateFlow<String?>(null)
+    val crmInboxProtectedReassignBanner: StateFlow<String?> = _crmInboxProtectedReassignBanner.asStateFlow()
+
+    private val _crmInboxQuickReplies = MutableStateFlow<List<CrmInboxQuickReplySnippet>>(emptyList())
+    val crmInboxQuickReplies: StateFlow<List<CrmInboxQuickReplySnippet>> = _crmInboxQuickReplies.asStateFlow()
+
+    private val _crmInboxQuickRepliesLoading = MutableStateFlow(false)
+    val crmInboxQuickRepliesLoading: StateFlow<Boolean> = _crmInboxQuickRepliesLoading.asStateFlow()
+
+    private val _crmLeadEmbeddedThread = MutableStateFlow<CrmInboxThreadDetail?>(null)
+    val crmLeadEmbeddedThread: StateFlow<CrmInboxThreadDetail?> = _crmLeadEmbeddedThread.asStateFlow()
+
+    private val _crmLeadEmbeddedThreadLoading = MutableStateFlow(false)
+    val crmLeadEmbeddedThreadLoading: StateFlow<Boolean> = _crmLeadEmbeddedThreadLoading.asStateFlow()
+
+    private var crmInboxListJob: Job? = null
+    private var crmInboxListToken: Long = 0L
+    private var crmInboxThreadJob: Job? = null
+    private var crmInboxThreadToken: Long = 0L
+    private var crmInboxEmbeddedThreadJob: Job? = null
+    private var crmInboxEmbeddedThreadToken: Long = 0L
+    private var crmInboxListPollJob: Job? = null
+    private var crmInboxThreadPollJob: Job? = null
+
+    internal var crmInboxThreadPollIntervalMs: Long = 4_500L
+    internal var crmInboxListPollIntervalMs: Long = 6_000L
+
+    val isCrmInboxListPollingActive: Boolean
+        get() = crmInboxListPollJob?.isActive == true
+
+    val isCrmInboxThreadPollingActive: Boolean
+        get() = crmInboxThreadPollJob?.isActive == true
 
     val newWorkerDraftRows = mutableStateListOf<NewWorkerEntryDraft>()
 
@@ -11373,6 +11444,27 @@ class MiniBiViewModel internal constructor(
         pendingCrmDialSession = null
         _activeCrmQuickLogTarget.value = null
         stickyCrmIdempotencyKeys.clear()
+        stopCrmInboxListForegroundPolling()
+        stopCrmInboxThreadForegroundPolling()
+        crmInboxListJob?.cancel()
+        crmInboxThreadJob?.cancel()
+        crmInboxEmbeddedThreadJob?.cancel()
+        crmInboxBucketInitializedForRole = null
+        _crmInboxFilter.value = CrmInboxConversationsFilter()
+        _crmInboxPage.value = null
+        _crmInboxLoading.value = false
+        _crmInboxError.value = null
+        _crmInboxActiveConversationId.value = null
+        _crmInboxActiveThread.value = null
+        _crmInboxThreadLoading.value = false
+        _crmInboxThreadError.value = null
+        _crmInboxSendingMessage.value = false
+        _crmInboxWindowExpiredAlert.value = null
+        _crmInboxProtectedReassignBanner.value = null
+        _crmInboxQuickReplies.value = emptyList()
+        _crmInboxQuickRepliesLoading.value = false
+        _crmLeadEmbeddedThread.value = null
+        _crmLeadEmbeddedThreadLoading.value = false
     }
 
     internal fun resolveStickyCrmIdempotencyKey(
@@ -11923,6 +12015,16 @@ class MiniBiViewModel internal constructor(
             }
             return
         }
+        val (isInboxRoute, routeConvId, routeBucket) = CrmInboxContract.parseInboxDeepLinkRoute(path)
+        if (isInboxRoute && access?.canOperateLeads == true) {
+            openCrmHub(
+                tab = "inbox",
+                careCycleId = null,
+                conversationId = routeConvId,
+                inboxBucket = routeBucket
+            )
+            return
+        }
         val queryCycleId = Regex("[?&]open_cycle_id=([^&]+)").find(path)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
             ?: item.careCycleId
         val opensDispute = path.contains("open_dispute=1", ignoreCase = true) ||
@@ -11949,7 +12051,13 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    fun openCrmHub(tab: String = "leads", careCycleId: String? = null) {
+    fun openCrmHub(
+        tab: String = "leads",
+        careCycleId: String? = null,
+        conversationId: String? = null,
+        inboxBucket: String? = null,
+        onlySlaBreached: Boolean? = null
+    ) {
         val actor = currentActor.value ?: return
         if (actor.isPartner) return
         val access = _crmAccess.value
@@ -11958,11 +12066,27 @@ class MiniBiViewModel internal constructor(
             access.isPureBodViewer -> "management"
             access.isResolverOnly -> "management"
             tab == "management" && (access.canManageCrm || access.canResolveDisputes || access.canViewBodAnalytics) -> "management"
-            tab == "inbox" && (access.canOperateLeads || access.canManageCrm) -> "inbox"
+            tab == "inbox" && access.canOperateLeads -> "inbox"
             access.canOperateLeads -> "leads"
             else -> "management"
         }
         _crmActiveHubTab.value = resolvedTab
+        if (resolvedTab == "inbox") {
+            ensureDefaultInboxBucketForRole(access.canManageCrm)
+            if (access.canManageCrm && !inboxBucket.isNullOrBlank()) {
+                _crmInboxFilter.value = _crmInboxFilter.value.copy(bucket = inboxBucket.trim().uppercase(Locale.ROOT), page = 1)
+            }
+            if (onlySlaBreached != null) {
+                _crmInboxFilter.value = _crmInboxFilter.value.copy(onlySlaBreached = onlySlaBreached, page = 1)
+            }
+            val cleanConvId = conversationId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanConvId != null) {
+                openCrmInboxThread(cleanConvId)
+            } else if (inboxBucket != null || onlySlaBreached != null) {
+                closeCrmInboxThread()
+            }
+            loadCrmInboxConversations(actorOverride = actor)
+        }
         navigateTo(MainDestination.CRM)
         if (!access.isPureBodViewer && resolvedTab == "leads" && !careCycleId.isNullOrBlank()) {
             openCrmLeadDetail(careCycleId)
@@ -11978,9 +12102,16 @@ class MiniBiViewModel internal constructor(
             return
         }
         if (tab == "management" && !access.canManageCrm && !access.canResolveDisputes && !access.canViewBodAnalytics) return
+        if (tab == "inbox" && !access.canOperateLeads) return
         _crmActiveHubTab.value = tab
         if (tab == "leads" && access.canOperateLeads && _crmLeadsPage.value == null && !_crmLeadsLoading.value) {
             loadCrmLeads()
+        } else if (tab == "inbox" && access.canOperateLeads) {
+            ensureDefaultInboxBucketForRole(access.canManageCrm)
+            loadCrmCatalogsIfNeeded(actor)
+            if (_crmInboxPage.value == null && !_crmInboxLoading.value) {
+                loadCrmInboxConversations(actorOverride = actor)
+            }
         }
     }
 
@@ -11991,13 +12122,20 @@ class MiniBiViewModel internal constructor(
         loadCrmCatalogsIfNeeded(actor)
         if (access.isPureBodViewer) {
             _crmActiveHubTab.value = "management"
-            return // ZERO calls to /leads*, /today, /policy, /disputes* for pure BoD!
+            return // ZERO calls to /leads*, /inbox*, /today, /policy, /disputes* for pure BoD!
         }
         if (access.canOperateLeads) {
-            if (_crmLeadsPage.value == null && !_crmLeadsLoading.value) {
-                loadCrmLeads(actorOverride = actor)
+            if (_crmActiveHubTab.value == "inbox") {
+                ensureDefaultInboxBucketForRole(access.canManageCrm)
+                if (_crmInboxPage.value == null && !_crmInboxLoading.value) {
+                    loadCrmInboxConversations(actorOverride = actor)
+                }
+            } else {
+                if (_crmLeadsPage.value == null && !_crmLeadsLoading.value) {
+                    loadCrmLeads(actorOverride = actor)
+                }
+                loadCrmSavedPresets(actorOverride = actor)
             }
-            loadCrmSavedPresets(actorOverride = actor)
         }
     }
 
@@ -12247,6 +12385,7 @@ class MiniBiViewModel internal constructor(
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         crmLeadDetailJob?.cancel()
+        loadCrmLeadEmbeddedThread(cleanId)
         crmLeadDetailJob = viewModelScope.launch {
             _crmLeadDetailLoading.value = true
             try {
@@ -12270,8 +12409,11 @@ class MiniBiViewModel internal constructor(
 
     fun closeCrmLeadDetail() {
         crmLeadDetailJob?.cancel()
+        crmInboxEmbeddedThreadJob?.cancel()
         _crmLeadDetailLoading.value = false
         _crmSelectedLeadDetail.value = null
+        _crmLeadEmbeddedThreadLoading.value = false
+        _crmLeadEmbeddedThread.value = null
     }
 
     // Dialer `tel:` Launch & Lifecycle Return Auto-Pop Quick-Log
@@ -12989,6 +13131,506 @@ class MiniBiViewModel internal constructor(
                 _crmMutationBusy.value = false
             }
         }
+    }
+
+    // =========================================================================
+    // CRM Batch 2 — Native Omnichannel Inbox (`Hộp thư` Zalo OA & Fanpage)
+    // =========================================================================
+
+    private fun requireCrmInboxOperatorAccess(actorOverride: AppActor? = null): Pair<AppActor, CrmAccess>? {
+        val actor = resolveSessionActor(actorOverride) ?: return null
+        if (actor.isPartner) return null
+        val access = _crmAccess.value ?: return null
+        if (!access.canAccess || !access.canOperateLeads || access.isPureBodViewer) return null
+        return actor to access
+    }
+
+    private fun ensureDefaultInboxBucketForRole(canManageCrm: Boolean) {
+        if (crmInboxBucketInitializedForRole != canManageCrm) {
+            crmInboxBucketInitializedForRole = canManageCrm
+            val defaultBucket = CrmInboxContract.defaultBucketForRole(canManageCrm)
+            _crmInboxFilter.value = _crmInboxFilter.value.copy(
+                bucket = defaultBucket,
+                assignedAppUserId = if (canManageCrm) _crmInboxFilter.value.assignedAppUserId else null,
+                page = 1
+            )
+        } else if (!canManageCrm && _crmInboxFilter.value.bucket != "MY_ASSIGNED") {
+            _crmInboxFilter.value = _crmInboxFilter.value.copy(bucket = "MY_ASSIGNED", assignedAppUserId = null)
+        }
+    }
+
+    fun dismissCrmInboxProtectedReassignBanner() {
+        _crmInboxProtectedReassignBanner.value = null
+    }
+
+    fun updateCrmInboxFilter(transform: (CrmInboxConversationsFilter) -> CrmInboxConversationsFilter) {
+        val (actor, access) = requireCrmInboxOperatorAccess() ?: return
+        ensureDefaultInboxBucketForRole(access.canManageCrm)
+        val next = transform(_crmInboxFilter.value)
+        _crmInboxFilter.value = if (access.canManageCrm) {
+            next.copy(search = CrmInboxContract.sanitizeSingleLineSearch(next.search))
+        } else {
+            next.copy(
+                bucket = "MY_ASSIGNED",
+                assignedAppUserId = null,
+                search = CrmInboxContract.sanitizeSingleLineSearch(next.search)
+            )
+        }
+        loadCrmInboxConversations(actorOverride = actor, silent = false)
+    }
+
+    fun loadCrmInboxConversations(
+        actorOverride: AppActor? = null,
+        silent: Boolean = false
+    ) {
+        val (actor, access) = requireCrmInboxOperatorAccess(actorOverride) ?: return
+        ensureDefaultInboxBucketForRole(access.canManageCrm)
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val filterSnapshot = _crmInboxFilter.value
+        val token = ++crmInboxListToken
+        crmInboxListJob?.cancel()
+        crmInboxListJob = viewModelScope.launch {
+            if (!silent) {
+                _crmInboxLoading.value = true
+                _crmInboxError.value = null
+            }
+            try {
+                val page = repository.crmInboxService.fetchConversations(
+                    filter = filterSnapshot,
+                    canManageCrm = access.canManageCrm,
+                    clearSessionOn401 = !silent
+                )
+                if (crmInboxListToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmInboxPage.value = page
+                    _crmInboxError.value = null
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (crmInboxListToken == token && isSessionValid(expectedGen, expectedActorId) && !silent) {
+                    _crmInboxError.value = (e as? BackendApiException)?.message
+                        ?: "Không thể tải danh sách hội thoại."
+                }
+            } finally {
+                if (crmInboxListToken == token && isSessionValid(expectedGen, expectedActorId) && !silent) {
+                    _crmInboxLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun openCrmInboxThread(conversationId: String) {
+        val cleanId = conversationId.trim()
+        if (cleanId.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val previousId = _crmInboxActiveConversationId.value
+        _crmInboxActiveConversationId.value = cleanId
+        _crmInboxWindowExpiredAlert.value = null
+        if (previousId != cleanId) {
+            _crmInboxActiveThread.value = null
+            _crmInboxThreadError.value = null
+            stopCrmInboxThreadForegroundPolling()
+        }
+        loadCrmInboxThread(conversationId = cleanId, actorOverride = actor, silent = false)
+        loadCrmInboxQuickRepliesIfNeeded(actorOverride = actor)
+    }
+
+    fun closeCrmInboxThread() {
+        stopCrmInboxThreadForegroundPolling()
+        crmInboxThreadJob?.cancel()
+        crmInboxThreadToken++
+        _crmInboxActiveConversationId.value = null
+        _crmInboxActiveThread.value = null
+        _crmInboxThreadLoading.value = false
+        _crmInboxThreadError.value = null
+        _crmInboxWindowExpiredAlert.value = null
+    }
+
+    fun loadCrmInboxThread(
+        conversationId: String? = _crmInboxActiveConversationId.value,
+        actorOverride: AppActor? = null,
+        silent: Boolean = false
+    ) {
+        val cleanId = conversationId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val (actor, _) = requireCrmInboxOperatorAccess(actorOverride) ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++crmInboxThreadToken
+        crmInboxThreadJob?.cancel()
+        crmInboxThreadJob = viewModelScope.launch {
+            if (!silent) {
+                _crmInboxThreadLoading.value = true
+                _crmInboxThreadError.value = null
+            }
+            try {
+                val detail = repository.crmInboxService.fetchConversationThread(
+                    conversationId = cleanId,
+                    limit = 60,
+                    clearSessionOn401 = !silent
+                )
+                if (crmInboxThreadToken == token &&
+                    _crmInboxActiveConversationId.value == cleanId &&
+                    isSessionValid(expectedGen, expectedActorId)
+                ) {
+                    _crmInboxActiveThread.value = detail
+                    _crmInboxThreadError.value = null
+                    if (detail.freeWindowOpen || detail.apiWindowOpen) {
+                        _crmInboxWindowExpiredAlert.value = null
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                // Domain 404 (CONVERSATION_NOT_FOUND / CONTACT_NOT_FOUND) MUST NEVER disable host CRM!
+                if (crmInboxThreadToken == token &&
+                    _crmInboxActiveConversationId.value == cleanId &&
+                    isSessionValid(expectedGen, expectedActorId)
+                ) {
+                    val msg = (e as? BackendApiException)?.message ?: "Không thể tải nội dung hội thoại."
+                    if (!silent || _crmInboxActiveThread.value == null) {
+                        _crmInboxThreadError.value = msg
+                    }
+                }
+            } finally {
+                if (crmInboxThreadToken == token && isSessionValid(expectedGen, expectedActorId) && !silent) {
+                    _crmInboxThreadLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadCrmLeadEmbeddedThread(careCycleId: String) {
+        val cleanCycleId = careCycleId.trim()
+        if (cleanCycleId.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++crmInboxEmbeddedThreadToken
+        crmInboxEmbeddedThreadJob?.cancel()
+        crmInboxEmbeddedThreadJob = viewModelScope.launch {
+            _crmLeadEmbeddedThreadLoading.value = true
+            try {
+                val detail = repository.crmInboxService.fetchEmbeddedThreadByCareCycle(
+                    careCycleId = cleanCycleId,
+                    limit = 15,
+                    clearSessionOn401 = false
+                )
+                if (crmInboxEmbeddedThreadToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadEmbeddedThread.value = detail
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                if (crmInboxEmbeddedThreadToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _crmLeadEmbeddedThreadLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun loadCrmInboxQuickRepliesIfNeeded(
+        actorOverride: AppActor? = null,
+        force: Boolean = false
+    ) {
+        val (actor, _) = requireCrmInboxOperatorAccess(actorOverride) ?: return
+        if (!force && (_crmInboxQuickReplies.value.isNotEmpty() || _crmInboxQuickRepliesLoading.value)) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            _crmInboxQuickRepliesLoading.value = true
+            try {
+                val items = repository.crmInboxService.fetchQuickReplies(clearSessionOn401 = false)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmInboxQuickReplies.value = items
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            } finally {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmInboxQuickRepliesLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun sendCrmInboxMessage(
+        conversationId: String,
+        bodyText: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val cleanConvId = conversationId.trim()
+        val sanitized = CrmInboxContract.sanitizeMessageBody(bodyText)
+        if (cleanConvId.isEmpty() || sanitized.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        if (sanitized.length > CrmInboxContract.MAX_MESSAGE_BODY_CHARS) {
+            showBanner("Nội dung tin nhắn tối đa 4.000 ký tự.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "inbox_msg:$cleanConvId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanConvId|$sanitized", "crm_msg")
+        viewModelScope.launch {
+            _crmInboxSendingMessage.value = true
+            try {
+                repository.crmInboxService.sendMessage(
+                    conversationId = cleanConvId,
+                    rawBodyText = sanitized,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmInboxWindowExpiredAlert.value = null
+                    onSuccess()
+                    loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = true)
+                    loadCrmInboxConversations(actorOverride = actor, silent = true)
+                }
+            } catch (e: BackendApiException) {
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    if (e.backendCode == "CRM_WINDOW_EXPIRED") {
+                        _crmInboxWindowExpiredAlert.value = e.message
+                        loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = true)
+                    }
+                    showBanner(e.message, isError = true)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    showBanner("Gửi tin nhắn thất bại. Vui lòng thử lại.", isError = true)
+                }
+            } finally {
+                _crmInboxSendingMessage.value = false
+            }
+        }
+    }
+
+    fun assignCrmInboxConversation(
+        conversationId: String,
+        action: String, // "CLAIM" | "ASSIGN" | "REASSIGN"
+        targetAppUserId: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val cleanConvId = conversationId.trim()
+        if (cleanConvId.isEmpty()) return
+        val (actor, access) = requireCrmInboxOperatorAccess() ?: return
+        if (!access.canManageCrm) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "inbox_assign:$cleanConvId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanConvId|$action|${targetAppUserId.orEmpty()}", "crm_asg")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmInboxService.assignConversation(
+                    conversationId = cleanConvId,
+                    action = action,
+                    targetAppUserId = targetAppUserId,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    val bannerText = when (action.uppercase(Locale.ROOT)) {
+                        "CLAIM" -> "Đã nhận phụ trách hội thoại."
+                        "REASSIGN" -> "Đã chuyển người phụ trách${res.assignedDisplayName?.let { ": $it" }.orEmpty()}."
+                        else -> "Đã giao hội thoại${res.assignedDisplayName?.let { " cho $it" }.orEmpty()}."
+                    }
+                    showBanner(bannerText)
+                    onSuccess()
+                    loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = false)
+                    loadCrmInboxConversations(actorOverride = actor, silent = true)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể phân công hội thoại.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun claimNextCrmInboxConversation() {
+        val (actor, access) = requireCrmInboxOperatorAccess() ?: return
+        if (!access.canManageCrm) return // Strictly Manager/Admin only — hidden & blocked for CRM_AGENT
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val idemKey = CrmContract.newIdempotencyKey("crm_next")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmInboxService.claimNextConversation(idempotencyKey = idemKey)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    val nextConvId = res.conversationId?.trim()?.takeIf { it.isNotEmpty() }
+                    loadCrmInboxConversations(actorOverride = actor, silent = true)
+                    if (nextConvId != null) {
+                        showBanner("Đã nhận hội thoại tiếp theo.")
+                        openCrmInboxThread(nextConvId)
+                    } else {
+                        showBanner("Hiện không có hội thoại nào đang chờ nhận.")
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể nhận hội thoại tiếp theo.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun attachPhoneToCrmInboxConversation(
+        conversationId: String,
+        rawPhone: String,
+        isSharedPhone: Boolean = false,
+        onSuccess: () -> Unit = {}
+    ) {
+        val cleanConvId = conversationId.trim()
+        if (cleanConvId.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val normalized = CrmContract.normalizeVietnamPhoneOrNull(rawPhone)
+        if (normalized == null) {
+            showBanner("Số điện thoại Việt Nam không hợp lệ.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val slot = "inbox_phone:$cleanConvId"
+        val idemKey = resolveStickyCrmIdempotencyKey(slot, "$cleanConvId|$normalized|$isSharedPhone", "crm_ph")
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmInboxService.attachPhone(
+                    conversationId = cleanConvId,
+                    rawPhone = normalized,
+                    isSharedPhone = isSharedPhone,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    onSuccess()
+                    if (res.reassignedToProtectedOwner) {
+                        _crmInboxProtectedReassignBanner.value = CrmInboxContract.PROTECTED_OWNER_REASSIGNED_BANNER_VI
+                        showBanner(CrmInboxContract.PROTECTED_OWNER_REASSIGNED_BANNER_VI, isError = false)
+                        loadCrmInboxConversations(actorOverride = actor, silent = false)
+                        if (_crmAccess.value?.canManageCrm != true) {
+                            closeCrmInboxThread()
+                        } else {
+                            loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = true)
+                        }
+                    } else {
+                        showBanner("Đã gắn số điện thoại ${res.phoneNormalized} vào hồ sơ.")
+                        loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = false)
+                        loadCrmInboxConversations(actorOverride = actor, silent = true)
+                        loadCrmLeads(actorOverride = actor)
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner((e as? BackendApiException)?.message ?: "Không thể gắn số điện thoại.", isError = true)
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    fun sendCrmInboxZnsInvite(
+        input: CrmInboxZnsInviteInput,
+        onSuccess: (String?) -> Unit = {}
+    ) {
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val normalizedPhone = CrmContract.normalizeVietnamPhoneOrNull(input.phone)
+        if (normalizedPhone == null) {
+            showBanner("Hồ sơ chưa có số điện thoại hợp lệ để gửi lời mời ZNS.", isError = true)
+            return
+        }
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val cleanInput = input.copy(phone = normalizedPhone)
+        val slot = "inbox_zns:${cleanInput.careCycleId ?: cleanInput.contactId ?: normalizedPhone}"
+        val idemKey = resolveStickyCrmIdempotencyKey(
+            slot,
+            "${cleanInput.careCycleId}|${cleanInput.contactId}|${cleanInput.channelAccountId}|$normalizedPhone",
+            "crm_zns"
+        )
+        viewModelScope.launch {
+            _crmMutationBusy.value = true
+            try {
+                val res = repository.crmInboxService.sendZnsInvite(
+                    input = cleanInput,
+                    idempotencyKey = idemKey
+                )
+                clearStickyCrmIdempotencyKey(slot)
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmInboxWindowExpiredAlert.value = null
+                    showBanner("Đã gửi lời mời ZNS qua Zalo OA.")
+                    onSuccess(res.conversationId)
+                    val activeConvId = _crmInboxActiveConversationId.value ?: res.conversationId
+                    if (!activeConvId.isNullOrBlank() && _crmActiveHubTab.value == "inbox") {
+                        openCrmInboxThread(activeConvId)
+                    }
+                    cleanInput.careCycleId?.takeIf { it.isNotBlank() }?.let { cid ->
+                        if (_crmSelectedLeadDetail.value?.cycle?.careCycleId == cid) {
+                            loadCrmLeadEmbeddedThread(cid)
+                        }
+                    }
+                    loadCrmInboxConversations(actorOverride = actor, silent = true)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner(
+                    (e as? BackendApiException)?.message
+                        ?: "Gửi thẻ ZNS qua Zalo OA thất bại. Vui lòng kiểm tra mẫu ZNS hoặc SĐT.",
+                    isError = true
+                )
+            } finally {
+                _crmMutationBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * Lifecycle-safe foreground polling (`6s` list / `4.5s` active thread).
+     * Bound via `DisposableEffect(lifecycleOwner)` to run ONLY while screen is composed AND `Lifecycle.State.RESUMED`,
+     * stopping immediately on `ON_PAUSE` / `ON_STOP` / unmount (`0` background battery drain).
+     */
+    fun startCrmInboxListForegroundPolling() {
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        if (crmInboxListPollJob?.isActive == true) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        crmInboxListPollJob = viewModelScope.launch {
+            while (true) {
+                delay(crmInboxListPollIntervalMs.coerceAtLeast(500L))
+                if (!isSessionValid(expectedGen, expectedActorId)) break
+                if (_crmActiveHubTab.value != "inbox" || _crmInboxActiveConversationId.value != null) continue
+                loadCrmInboxConversations(actorOverride = actor, silent = true)
+            }
+        }
+    }
+
+    fun stopCrmInboxListForegroundPolling() {
+        crmInboxListPollJob?.cancel()
+        crmInboxListPollJob = null
+    }
+
+    fun startCrmInboxThreadForegroundPolling(conversationId: String) {
+        val cleanId = conversationId.trim()
+        if (cleanId.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        crmInboxThreadPollJob?.cancel()
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        crmInboxThreadPollJob = viewModelScope.launch {
+            while (true) {
+                delay(crmInboxThreadPollIntervalMs.coerceAtLeast(500L))
+                if (!isSessionValid(expectedGen, expectedActorId)) break
+                if (_crmInboxActiveConversationId.value != cleanId) break
+                loadCrmInboxThread(conversationId = cleanId, actorOverride = actor, silent = true)
+            }
+        }
+    }
+
+    fun stopCrmInboxThreadForegroundPolling() {
+        crmInboxThreadPollJob?.cancel()
+        crmInboxThreadPollJob = null
     }
 
     companion object {

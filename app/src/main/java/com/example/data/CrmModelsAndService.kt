@@ -1603,7 +1603,7 @@ object CrmContract {
         )
     }
 
-    private fun parseTagRef(obj: JSONObject): CrmTagRef = CrmTagRef(
+    internal fun parseTagRef(obj: JSONObject): CrmTagRef = CrmTagRef(
         tagId = obj.optString("tag_id", "").trim(),
         code = obj.optString("code", "").trim(),
         label = obj.optString("label", "").trim(),

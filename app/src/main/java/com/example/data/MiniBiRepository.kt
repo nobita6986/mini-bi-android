@@ -920,6 +920,10 @@ class MiniBiRepository(
         httpClient = httpClient
     )
 
+    val crmInboxService = CrmInboxService(
+        httpClient = httpClient
+    )
+
     val attendanceTimeAnchorManager = AttendanceTimeAnchorManager(
         context = context,
         httpClient = httpClient,

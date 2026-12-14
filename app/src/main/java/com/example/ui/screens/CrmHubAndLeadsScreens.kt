@@ -215,6 +215,7 @@ fun CrmHubScreen(
     val disputesPage by viewModel.crmDisputesPage.collectAsStateWithLifecycle()
     val disputesLoading by viewModel.crmDisputesLoading.collectAsStateWithLifecycle()
     val externalDisputesSheetOpen by viewModel.crmDisputesSheetOpen.collectAsStateWithLifecycle()
+    val activeInboxConversationId by viewModel.crmInboxActiveConversationId.collectAsStateWithLifecycle()
     val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
 
     var newLeadSheetOpen by remember { mutableStateOf(false) }
@@ -255,12 +256,10 @@ fun CrmHubScreen(
     }
 
     val showManagementTab = resolvedAccess.canManageCrm || resolvedAccess.canResolveDisputes || resolvedAccess.canViewBodAnalytics
-    val visibleTabs = remember(resolvedAccess.canOperateLeads, resolvedAccess.canManageCrm, showManagementTab) {
+    val visibleTabs = remember(resolvedAccess.canOperateLeads, showManagementTab, resolvedAccess.isResolverOnly) {
         buildList {
             if (resolvedAccess.canOperateLeads) {
                 add("leads" to "Hồ sơ")
-            }
-            if (resolvedAccess.canOperateLeads || resolvedAccess.canManageCrm) {
                 add("inbox" to "Hộp thư")
             }
             if (showManagementTab) {
@@ -275,36 +274,38 @@ fun CrmHubScreen(
             .testTag("crm_hub_screen")
     ) {
         // Row 1: Unified sleek HrpUnderlineTabs (`Hồ sơ` | `Hộp thư` | `Quản lý`, minHeight >= 44.dp)
-        val crmUnderlineTabs = remember(visibleTabs) {
-            visibleTabs.map { (key, label) ->
-                HrpSegmentedTabItem(
-                    key = key,
-                    label = label,
-                    testTag = "crm_hub_tab_$key"
-                )
+        // Hidden while an active native chat thread is expanded full-pane on Tab `Hộp thư` to maximize vertical chat area.
+        val isFullPaneInboxThread = activeTab == "inbox" && !activeInboxConversationId.isNullOrBlank()
+        if (!isFullPaneInboxThread) {
+            val crmUnderlineTabs = remember(visibleTabs) {
+                visibleTabs.map { (key, label) ->
+                    HrpSegmentedTabItem(
+                        key = key,
+                        label = label,
+                        testTag = "crm_hub_tab_$key"
+                    )
+                }
             }
+            HrpUnderlineTabs(
+                items = crmUnderlineTabs,
+                selectedKey = activeTab,
+                onSelect = { key -> viewModel.selectCrmHubTab(key) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("crm_hub_segmented_bar")
+            )
         }
-        HrpUnderlineTabs(
-            items = crmUnderlineTabs,
-            selectedKey = activeTab,
-            onSelect = { key -> viewModel.selectCrmHubTab(key) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("crm_hub_segmented_bar")
-        )
 
         when (activeTab) {
             "inbox" -> {
-                CrmBatch2WebHandoffCard(
-                    title = "Hộp thư Zalo OA & Fanpage",
-                    description = "Không gian hội thoại đa kênh trực tiếp trên ứng dụng sẽ mở trong Đợt 2. Bạn có thể mở ngay trên giao diện Web để phản hồi khách hàng.",
-                    webPath = "/crm/inbox",
-                    serverUrl = serverUrl,
-                    onOpenWeb = { path ->
-                        openBiWebCustomTab(context, serverUrl, path) {
-                            viewModel.showBanner(it, isError = true)
-                        }
-                    }
+                CrmInboxWorkspaceContent(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    actor = actor,
+                    access = resolvedAccess,
+                    catalogs = catalogs,
+                    viewModel = viewModel
                 )
             }
             "management" -> {
@@ -2136,6 +2137,8 @@ fun CrmLead360BottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cycle = detail.cycle
     val canDial = CrmContract.isDialablePhone(cycle.primaryPhone, cycle.phoneMasked, false)
+    val embeddedThread by viewModel.crmLeadEmbeddedThread.collectAsStateWithLifecycle()
+    val embeddedThreadLoading by viewModel.crmLeadEmbeddedThreadLoading.collectAsStateWithLifecycle()
 
     // Tags local selection
     var selectedTagIds by remember(cycle.careCycleId, cycle.tags) {
@@ -2282,6 +2285,19 @@ fun CrmLead360BottomSheet(
                     testTag = "crm_360_dispute_button"
                 )
             }
+
+            // Embedded Omnichannel Chat Section (`GET /api/crm/inbox/thread?care_cycle_id={careCycleId}&limit=15`)
+            CrmLead360EmbeddedChatSection(
+                detail = detail,
+                embeddedThread = embeddedThread,
+                loading = embeddedThreadLoading,
+                busy = busy,
+                viewModel = viewModel,
+                onNavigateToConversation = { convId ->
+                    viewModel.closeCrmLeadDetail()
+                    viewModel.openCrmHub(tab = "inbox", conversationId = convId)
+                }
+            )
 
             // PR #99 Intake Mismatch / Dispute 3-Button Card
             val intakeStatus = detail.intakeStatus ?: cycle.intakeStatus
