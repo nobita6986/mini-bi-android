@@ -2147,9 +2147,10 @@ class HomeAndProfileService(
         )
         return HomeContract.parseHrpProfilePatchResultOrNull(json)
             ?: throw BackendApiException(
-                kind = BackendFailureKind.BAD_RESPONSE,
-                message = "Máy chủ phản hồi không đúng định dạng chuẩn sau khi lưu hồ sơ.",
-                statusCode = 200
+                kind = BackendFailureKind.CONTRACT_INVALID,
+                statusCode = 200,
+                backendCode = "HRP_PROFILE_CONTRACT_INVALID",
+                message = "Máy chủ phản hồi không đúng định dạng chuẩn sau khi lưu hồ sơ."
             )
     }
 }
