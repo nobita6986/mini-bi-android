@@ -1066,7 +1066,7 @@ class HomeAndCrmBatch1ContractTest {
             assertEquals(5, patched.version)
             assertEquals("Trưởng nhóm Tuyển dụng", patched.jobTitle)
         } finally {
-            repo.close()
+            repo.closeForTest()
         }
     }
 }
