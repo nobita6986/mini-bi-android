@@ -162,9 +162,10 @@ class CrmInboxUiRobolectricTest {
                                   "has_phone": false,
                                   "phone_masked": false,
                                   "queue_state": "ASSIGNED",
-                                  "human_active": true,
-                                  "bot_paused": true,
+                                  "handover_mode": "HUMAN_TALKING",
+                                  "effective_handover_mode": "HUMAN_TALKING",
                                   "free_window_open": true,
+                                  "window_free_until": "2099-01-01T00:00:00Z",
                                   "sla_breached": true,
                                   "unread_count": 2,
                                   "last_message_preview": "Số của em là 0987654321 ạ",
@@ -188,7 +189,11 @@ class CrmInboxUiRobolectricTest {
                                   "contact_full_name": "Nguyễn Thị Hoa",
                                   "care_cycle_id": "$cycleId",
                                   "has_phone": false,
-                                  "phone_masked": false
+                                  "phone_masked": false,
+                                  "handover_mode": "HUMAN_TALKING",
+                                  "effective_handover_mode": "HUMAN_TALKING",
+                                  "window_free_until": "2099-01-01T00:00:00Z",
+                                  "window_api_until": "2099-01-07T00:00:00Z"
                                 },
                                 "cycle": {
                                   "care_cycle_id": "$cycleId",
@@ -212,10 +217,18 @@ class CrmInboxUiRobolectricTest {
                                     "body_text": "Số của em là 0987654321 ạ",
                                     "extracted_phone_normalized": "0987654321",
                                     "created_at": "2026-12-14T09:50:00Z"
+                                  },
+                                  {
+                                    "message_id": "m_fail_1",
+                                    "direction": "OUTBOUND_AGENT",
+                                    "content_type": "TEXT",
+                                    "body_text": "Tin gửi lỗi mẫu",
+                                    "delivery_status": "FAILED",
+                                    "error_code": "ZALO_CS_SEND_FAILED",
+                                    "created_at": "2026-12-14T09:51:00Z"
                                   }
                                 ],
                                 "free_window_open": true,
-                                "free_window_expires_at": "2099-01-01T00:00:00Z",
                                 "api_window_open": true,
                                 "human_active": true,
                                 "sla_breached": true,
@@ -231,8 +244,28 @@ class CrmInboxUiRobolectricTest {
                               "ok": true,
                               "data": {
                                 "items": [
-                                  { "quick_reply_id": "qr_gen", "shortcut": "luong", "title": "Lương chung", "body": "Lương cơ bản 8 triệu", "project_id": null, "active": true },
-                                  { "quick_reply_id": "qr_sam", "shortcut": "luong", "title": "Lương Samsung", "body": "Samsung thu nhập 11-14 triệu/tháng", "project_id": "PRJ_SAMSUNG", "project_name": "Samsung Bắc Ninh", "active": true }
+                                  {
+                                    "project_id": "PRJ_CANON",
+                                    "project_name": "Canon Quế Võ",
+                                    "brief_id": "br_canon",
+                                    "customer_name": "Canon Việt Nam",
+                                    "industrial_park_name": "KCN Quế Võ",
+                                    "province_name": "Bắc Ninh",
+                                    "snippets": [
+                                      { "command": "/luong", "title": "Lương Canon", "body": "Canon thu nhập 10-12 triệu/tháng" }
+                                    ]
+                                  },
+                                  {
+                                    "project_id": "PRJ_SAMSUNG",
+                                    "project_name": "Samsung Bắc Ninh",
+                                    "brief_id": "br_samsung",
+                                    "customer_name": "Samsung Electronics",
+                                    "industrial_park_name": "KCN Yên Phong",
+                                    "province_name": "Bắc Ninh",
+                                    "snippets": [
+                                      { "command": "/luong", "title": "Lương Samsung", "body": "Samsung thu nhập 11-14 triệu/tháng" }
+                                    ]
+                                  }
                                 ]
                               }
                             }
@@ -276,6 +309,8 @@ class CrmInboxUiRobolectricTest {
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_CLAIMABLE_QUEUE").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_inbox_claim_next_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_inbox_sla_badge_$convId", useUnmergedTree = true).assertIsDisplayed()
+        // `effective_handover_mode: "HUMAN_TALKING"` MUST render "Bot tạm dừng" (not "Bot trực")
+        composeTestRule.onNodeWithText("Bot tạm dừng", useUnmergedTree = true).assertIsDisplayed()
 
         val listStrings = collectAllRenderedStrings(composeTestRule.onRoot())
         listOf(
@@ -301,12 +336,20 @@ class CrmInboxUiRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // No phone yet -> tel: button must NOT exist
+        // No phone yet -> tel: button AND ZNS button must NOT exist; FAILED message error_code renders Vietnamese text
         composeTestRule.onNodeWithTag("crm_inbox_thread_call_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_inbox_header_zns_button").assertDoesNotExist()
+        composeTestRule.onNodeWithText(
+            "Zalo OA từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc token.",
+            useUnmergedTree = true
+        ).assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("crm_inbox_composer_input").performTextReplacement("Dạ /luong")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("crm_inbox_quick_replies_tray").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("crm_inbox_qr_item_qr_sam").performClick()
+        // Both target project (PRJ_SAMSUNG) and cross-project (PRJ_CANON) snippets are present, with PRJ_SAMSUNG sorted to top!
+        composeTestRule.onNodeWithTag("crm_inbox_qr_item_PRJ_CANON_luong").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_inbox_qr_item_PRJ_SAMSUNG_luong").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("crm_inbox_send_button").assertIsEnabled().performClick()
@@ -592,6 +635,17 @@ class CrmInboxUiRobolectricTest {
         composeTestRule.runOnIdle { vm.closeCrmLeadDetail() }
         composeTestRule.waitForIdle()
 
+        // 5b. Open ZNS dialog from thread menu -> strictly picks from attached phones ONLY (zero free-text phone input!)
+        composeTestRule.onNodeWithTag("crm_inbox_thread_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_inbox_header_zns_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_inbox_zns_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_inbox_zns_phone_option_0912345678").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_inbox_zns_phone_input").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Hủy").performClick()
+        composeTestRule.waitForIdle()
+
         // 6. Back out to Manager Inbox List -> verify all 4 tonal tabs + Tab `Quản lý` stays on Web handoff
         composeTestRule.onNodeWithTag("crm_inbox_thread_back_button").performClick()
         composeTestRule.waitForIdle()
@@ -606,6 +660,30 @@ class CrmInboxUiRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("crm_batch2_handoff_card").assertIsDisplayed()
         assertFalse("List polling must stop when leaving Tab Hộp thư", vm.isCrmInboxListPollingActive)
+
+        // 7. Deep-link `/crm/inbox?care_cycle_id=<uuid>` resolves `conversationId` via `/api/crm/inbox/thread?care_cycle_id=...`
+        composeTestRule.runOnIdle {
+            vm.openCrmNotificationDeepLink(
+                com.example.data.CrmNotificationItem(
+                    notificationId = "n_inbox_1",
+                    kind = "INBOX_SLA",
+                    careCycleId = cycleId,
+                    appointmentId = null,
+                    disputeId = null,
+                    projectId = null,
+                    title = "Tin nhắn chờ",
+                    body = "Khách đang chờ",
+                    deepLinkPath = "/crm/inbox?care_cycle_id=$cycleId",
+                    isRead = true,
+                    readAt = null,
+                    createdAt = "2026-12-14T10:00:00Z"
+                )
+            )
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.crmActiveHubTab.value == "inbox" && vm.crmInboxActiveConversationId.value == convId
+        }
     }
 
     @Test

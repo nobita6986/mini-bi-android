@@ -12015,13 +12015,14 @@ class MiniBiViewModel internal constructor(
             }
             return
         }
-        val (isInboxRoute, routeConvId, routeBucket) = CrmInboxContract.parseInboxDeepLinkRoute(path)
-        if (isInboxRoute && access?.canOperateLeads == true) {
+        val inboxRoute = CrmInboxContract.parseInboxDeepLinkRoute(path)
+        if (inboxRoute.isInboxRoute && access?.canOperateLeads == true) {
             openCrmHub(
                 tab = "inbox",
                 careCycleId = null,
-                conversationId = routeConvId,
-                inboxBucket = routeBucket
+                conversationId = inboxRoute.conversationId,
+                inboxBucket = inboxRoute.bucket,
+                inboxCareCycleId = inboxRoute.careCycleId ?: item.careCycleId
             )
             return
         }
@@ -12056,7 +12057,8 @@ class MiniBiViewModel internal constructor(
         careCycleId: String? = null,
         conversationId: String? = null,
         inboxBucket: String? = null,
-        onlySlaBreached: Boolean? = null
+        onlySlaBreached: Boolean? = null,
+        inboxCareCycleId: String? = null
     ) {
         val actor = currentActor.value ?: return
         if (actor.isPartner) return
@@ -12080,8 +12082,11 @@ class MiniBiViewModel internal constructor(
                 _crmInboxFilter.value = _crmInboxFilter.value.copy(onlySlaBreached = onlySlaBreached, page = 1)
             }
             val cleanConvId = conversationId?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanInboxCycleId = (inboxCareCycleId ?: careCycleId)?.trim()?.takeIf { it.isNotEmpty() }
             if (cleanConvId != null) {
                 openCrmInboxThread(cleanConvId)
+            } else if (cleanInboxCycleId != null) {
+                resolveAndOpenCrmInboxByCareCycle(cleanInboxCycleId, actorOverride = actor)
             } else if (inboxBucket != null || onlySlaBreached != null) {
                 closeCrmInboxThread()
             }
@@ -13447,21 +13452,59 @@ class MiniBiViewModel internal constructor(
         }
     }
 
+    fun resolveAndOpenCrmInboxByCareCycle(
+        careCycleId: String,
+        actorOverride: AppActor? = null
+    ) {
+        val cleanCycleId = careCycleId.trim()
+        if (cleanCycleId.isEmpty()) return
+        val (actor, _) = requireCrmInboxOperatorAccess(actorOverride) ?: return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                val detail = repository.crmInboxService.fetchEmbeddedThreadByCareCycle(
+                    careCycleId = cleanCycleId,
+                    limit = 15,
+                    clearSessionOn401 = false
+                )
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                val resolvedConvId = detail.conversation?.conversationId?.trim()?.takeIf { it.isNotEmpty() }
+                if (resolvedConvId != null) {
+                    openCrmInboxThread(resolvedConvId)
+                } else {
+                    openCrmLeadDetail(cleanCycleId)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    openCrmLeadDetail(cleanCycleId)
+                }
+            }
+        }
+    }
+
     fun claimNextCrmInboxConversation() {
         val (actor, access) = requireCrmInboxOperatorAccess() ?: return
         if (!access.canManageCrm) return // Strictly Manager/Admin only — hidden & blocked for CRM_AGENT
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
-        val idemKey = CrmContract.newIdempotencyKey("crm_next")
+        val slot = "inbox_claim_next"
+        val idemKey = resolveStickyCrmIdempotencyKey(
+            slot,
+            "CLAIM_NEXT:${_crmInboxFilter.value.channelKind.orEmpty()}",
+            "crm_next"
+        )
         viewModelScope.launch {
             _crmMutationBusy.value = true
             try {
                 val res = repository.crmInboxService.claimNextConversation(idempotencyKey = idemKey)
+                clearStickyCrmIdempotencyKey(slot)
                 if (isSessionValid(expectedGen, expectedActorId)) {
                     val nextConvId = res.conversationId?.trim()?.takeIf { it.isNotEmpty() }
                     loadCrmInboxConversations(actorOverride = actor, silent = true)
                     if (nextConvId != null) {
-                        showBanner("Đã nhận hội thoại tiếp theo.")
+                        showBanner("Đã nhận tư vấn hội thoại.")
                         openCrmInboxThread(nextConvId)
                     } else {
                         showBanner("Hiện không có hội thoại nào đang chờ nhận.")
@@ -13469,7 +13512,7 @@ class MiniBiViewModel internal constructor(
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
-                showBanner((e as? BackendApiException)?.message ?: "Không thể nhận hội thoại tiếp theo.", isError = true)
+                showBanner((e as? BackendApiException)?.message ?: "Không thể nhận tư vấn hội thoại.", isError = true)
             } finally {
                 _crmMutationBusy.value = false
             }

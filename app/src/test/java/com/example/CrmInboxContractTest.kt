@@ -8,7 +8,7 @@ import com.example.data.BackendApiException
 import com.example.data.BackendHttpClient
 import com.example.data.CrmInboxContract
 import com.example.data.CrmInboxConversationsFilter
-import com.example.data.CrmInboxQuickReplySnippet
+import com.example.data.CrmInboxDeepLinkTarget
 import com.example.data.CrmInboxWindowKind
 import com.example.data.CrmInboxZnsInviteInput
 import com.example.data.MiniBiDatabase
@@ -219,16 +219,22 @@ class CrmInboxContractTest {
         assertFalse(st2.canSendMessage)
         assertTrue(st2.offerZnsInvite)
 
-        // 3a. human_active with active countdown (25m left) + secondary free window
+        // 3a. human_active with active countdown (25m left) + real `window_free_until` on conversation
         val humanWithUntil = CrmInboxContract.parseThreadDetail(
             JSONObject(
                 """
                 {
                   "ok": true,
                   "data": {
-                    "conversation": { "conversation_id": "conv_3", "channel_kind": "ZALO_OA" },
+                    "conversation": {
+                      "conversation_id": "conv_3",
+                      "channel_kind": "ZALO_OA",
+                      "handover_mode": "HUMAN_TALKING",
+                      "effective_handover_mode": "HUMAN_TALKING",
+                      "window_free_until": "2026-12-15T04:00:00Z",
+                      "window_api_until": "2026-12-21T10:00:00Z"
+                    },
                     "free_window_open": true,
-                    "free_window_expires_at": "2026-12-15T04:00:00Z",
                     "api_window_open": true,
                     "human_active": true,
                     "human_active_until": "2026-12-14T10:25:00Z"
@@ -237,6 +243,8 @@ class CrmInboxContractTest {
                 """.trimIndent()
             )
         )
+        assertTrue(humanWithUntil.conversation!!.humanActive)
+        assertTrue(humanWithUntil.conversation!!.botPaused)
         val st3a = CrmInboxContract.resolveInboxWindowStatus(humanWithUntil, nowMs)
         assertEquals(CrmInboxWindowKind.HUMAN_HANDOFF_ACTIVE, st3a.kind)
         assertEquals("Đang nhường nhân viên tư vấn (Bot tạm dừng · còn 25p)", st3a.primaryText)
@@ -249,7 +257,7 @@ class CrmInboxContractTest {
         assertEquals("Đang nhường nhân viên tư vấn (Bot tạm dừng)", st3b.primaryText)
         assertTrue(st3b.canSendMessage)
 
-        // 4. free_window_open (hours and minutes)
+        // 4. free_window_open (hours, minutes, and null timestamp without fabricated "còn 1 phút")
         val freeHours = humanWithUntil.copy(humanActive = false, freeWindowExpiresAt = "2026-12-14T15:30:00Z")
         val st4h = CrmInboxContract.resolveInboxWindowStatus(freeHours, nowMs)
         assertEquals(CrmInboxWindowKind.FREE_WINDOW_OPEN, st4h.kind)
@@ -260,32 +268,45 @@ class CrmInboxContractTest {
         val st4m = CrmInboxContract.resolveInboxWindowStatus(freeMins, nowMs)
         assertEquals("Phiên chat miễn phí · còn 42 phút", st4m.primaryText)
 
-        // 5. api_window_open (7-day CSKH mode)
+        val freeNullTimestamp = humanWithUntil.copy(humanActive = false, freeWindowExpiresAt = null)
+        val st4Null = CrmInboxContract.resolveInboxWindowStatus(freeNullTimestamp, nowMs)
+        assertEquals("Phiên chat miễn phí", st4Null.primaryText)
+
+        // 5. api_window_open via `window_api_until` (7-day CSKH mode + null timestamp without fabricated "còn 1 ngày")
         val apiOnly = CrmInboxContract.parseThreadDetail(
             JSONObject(
                 """
                 {
                   "ok": true,
                   "data": {
-                    "conversation": { "conversation_id": "conv_5", "channel_kind": "ZALO_OA" },
+                    "conversation": {
+                      "conversation_id": "conv_5",
+                      "channel_kind": "ZALO_OA",
+                      "effective_handover_mode": "BOT_ACTIVE",
+                      "window_api_until": "2026-12-19T10:00:00Z"
+                    },
                     "free_window_open": false,
                     "api_window_open": true,
-                    "api_window_expires_at": "2026-12-19T10:00:00Z",
                     "human_active": false
                   }
                 }
                 """.trimIndent()
             )
         )
+        assertFalse(apiOnly.conversation!!.humanActive)
+        assertFalse(apiOnly.conversation!!.botPaused)
         val st5 = CrmInboxContract.resolveInboxWindowStatus(apiOnly, nowMs)
         assertEquals(CrmInboxWindowKind.API_CS_WINDOW_OPEN, st5.kind)
         assertEquals("Cửa sổ CSKH 7 ngày · còn 5 ngày", st5.primaryText)
         assertEquals("Phiên chat miễn phí 24h/48h đã hết · gửi theo chế độ CSKH", st5.secondaryText)
         assertTrue(st5.canSendMessage)
+
+        val apiNullTimestamp = apiOnly.copy(apiWindowExpiresAt = null)
+        assertEquals("Cửa sổ CSKH 7 ngày", CrmInboxContract.resolveInboxWindowStatus(apiNullTimestamp, nowMs).primaryText)
     }
 
     @Test
-    fun `slashQuickReplyReplacement projectPrioritization sec03Guard and maskedPhoneGuard`() {
+    fun `slashQuickReplyReplacement projectGroupFlattening sec03ZnsAuthorizedPhones deepLinkSeparation and failedMessageErrorCode`() {
         // 1. Slash command detection & replacement (never triggers inside URLs)
         assertEquals("luong", CrmInboxContract.extractTrailingSlashCommand("/luong"))
         assertEquals("cong", CrmInboxContract.extractTrailingSlashCommand("Chào bạn /cong"))
@@ -302,20 +323,59 @@ class CrmInboxContractTest {
             CrmInboxContract.replaceTrailingSlashCommand("Dạ anh ơi, /luong", "Mức lương cơ bản 9.500.000đ/tháng")
         )
 
-        // 2. Prioritizes target_project_id snippets ahead of global snippets and excludes unrelated projects
-        val snippets = listOf(
-            CrmInboxQuickReplySnippet("qr_global", "luong", "Lương chung", "Thu nhập 8-12 triệu", projectId = null),
-            CrmInboxQuickReplySnippet("qr_samsung", "luong", "Lương Samsung", "Samsung thu nhập 11-14 triệu", projectId = "PRJ_SAMSUNG"),
-            CrmInboxQuickReplySnippet("qr_canon", "luong", "Lương Canon", "Canon thu nhập 10-12 triệu", projectId = "PRJ_CANON")
+        // 2. Real Backend `CrmQuickReplyProjectGroup[]` (`snippets: [...]`): flattens groups, sorts target project to TOP, keeps other projects, matches projectName
+        val realGroupsJson = JSONObject(
+            """
+            {
+              "ok": true,
+              "data": {
+                "items": [
+                  {
+                    "project_id": "PRJ_CANON",
+                    "project_name": "Canon Quế Võ",
+                    "brief_id": "br_canon",
+                    "customer_name": "Canon Việt Nam",
+                    "industrial_park_name": "KCN Quế Võ",
+                    "province_name": "Bắc Ninh",
+                    "snippets": [
+                      { "command": "/luong", "title": "Thu nhập Canon", "body": "Canon thu nhập 10-12 triệu" }
+                    ]
+                  },
+                  {
+                    "project_id": "PRJ_SAMSUNG",
+                    "project_name": "Samsung Yên Phong",
+                    "brief_id": "br_samsung",
+                    "customer_name": "Samsung Electronics",
+                    "industrial_park_name": "KCN Yên Phong",
+                    "province_name": "Bắc Ninh",
+                    "snippets": [
+                      { "command": "/luong", "title": "Thu nhập Samsung", "body": "Samsung thu nhập 11-14 triệu" },
+                      { "command": "/ktx", "title": "Ký túc xá", "body": "Có KTX miễn phí và xe đưa đón" }
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
         )
-        val prioritized = CrmInboxContract.filterAndPrioritizeQuickReplies(
-            allSnippets = snippets,
+        val flattened = CrmInboxContract.parseQuickReplies(realGroupsJson)
+        assertEquals(3, flattened.size)
+        val prioritizedLuong = CrmInboxContract.filterAndPrioritizeQuickReplies(
+            allSnippets = flattened,
             preferredProjectId = "PRJ_SAMSUNG",
             slashQuery = "luong"
         )
-        assertEquals(listOf("qr_samsung", "qr_global"), prioritized.map { it.quickReplyId })
+        // Sorts PRJ_SAMSUNG first while keeping PRJ_CANON available for cross-project consulting!
+        assertEquals(listOf("PRJ_SAMSUNG_luong", "PRJ_CANON_luong"), prioritizedLuong.map { it.quickReplyId })
 
-        // 3. SEC-03 Manager unassigned guard & masked phone guard
+        val byProjectNameQuery = CrmInboxContract.filterAndPrioritizeQuickReplies(
+            allSnippets = flattened,
+            preferredProjectId = "PRJ_SAMSUNG",
+            slashQuery = "canon"
+        )
+        assertEquals(listOf("PRJ_CANON_luong"), byProjectNameQuery.map { it.quickReplyId })
+
+        // 3. SEC-03 Manager unassigned guard, masked phone guard, and ZNS `authorizedPhones` attached-contact-only guard
         val unassignedThread = CrmInboxContract.parseThreadDetail(
             JSONObject(
                 """
@@ -337,6 +397,27 @@ class CrmInboxContractTest {
         assertFalse(CrmInboxContract.canDialThreadPhone(unassignedThread))
         assertFalse(CrmInboxContract.canSendZnsInvite(unassignedThread))
 
+        // Assigned thread where conversation has a phone preview, NOT attached to contact yet -> ZNS MUST be blocked until + Gắn SĐT!
+        val unattachedPhoneThread = CrmInboxContract.parseThreadDetail(
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "data": {
+                    "conversation": { "conversation_id": "conv_no_ct_phone", "channel_kind": "ZALO_OA", "primary_phone": "0912345678", "has_phone": false },
+                    "cycle": { "care_cycle_id": "cy_1", "queue_state": "ASSIGNED", "stage": "CONTACTING", "version": 2 },
+                    "contact": { "contact_id": "ct_1", "primary_phone": null, "phones": [], "do_not_contact": false },
+                    "free_window_open": false,
+                    "api_window_open": false,
+                    "phone_masked": false
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertTrue(CrmInboxContract.resolveAuthorizedZnsPhones(unattachedPhoneThread).isEmpty())
+        assertFalse("ZNS must be disabled when contact has 0 attached phones", CrmInboxContract.canSendZnsInvite(unattachedPhoneThread))
+
         val assignedThread = CrmInboxContract.parseThreadDetail(
             JSONObject(
                 """
@@ -345,7 +426,26 @@ class CrmInboxContractTest {
                   "data": {
                     "conversation": { "conversation_id": "conv_a", "channel_kind": "ZALO_OA", "channel_account_id": "oa_1", "has_phone": true },
                     "cycle": { "care_cycle_id": "cy_1", "queue_state": "ASSIGNED", "stage": "CONTACTING", "version": 2 },
-                    "contact": { "contact_id": "ct_1", "primary_phone": "0912345678", "do_not_contact": false },
+                    "contact": {
+                      "contact_id": "ct_1",
+                      "primary_phone": "0912345678",
+                      "phones": [
+                        { "contact_phone_id": "p1", "phone_normalized": "0912345678", "is_primary": true, "active": true },
+                        { "contact_phone_id": "p2", "phone_normalized": "0988776655", "is_primary": false, "active": true }
+                      ],
+                      "do_not_contact": false
+                    },
+                    "messages": [
+                      {
+                        "message_id": "m_failed",
+                        "direction": "OUTBOUND_AGENT",
+                        "content_type": "TEXT",
+                        "body_text": "Alo anh",
+                        "delivery_status": "FAILED",
+                        "error_code": "ZALO_CS_SEND_FAILED",
+                        "created_at": "2026-12-14T10:00:00Z"
+                      }
+                    ],
                     "free_window_open": true,
                     "phone_masked": false
                   }
@@ -356,18 +456,30 @@ class CrmInboxContractTest {
         assertTrue(CrmInboxContract.isThreadAssignedAndUnmasked(assignedThread))
         assertFalse(CrmInboxContract.requiresManagerAssignmentBeforeSend(assignedThread, canManageCrm = true))
         assertTrue(CrmInboxContract.canDialThreadPhone(assignedThread))
+        assertEquals(listOf("0912345678", "0988776655"), CrmInboxContract.resolveAuthorizedZnsPhones(assignedThread))
         assertTrue(CrmInboxContract.canSendZnsInvite(assignedThread))
-        assertFalse("do_not_contact must block ZNS invite", CrmInboxContract.canSendZnsInvite(
-            assignedThread.copy(contact = assignedThread.contact!!.copy(doNotContact = true))
-        ))
-
-        // 4. Deep-link route parser
         assertEquals(
-            Triple(true, "conv-99", "NEEDS_ASSIGNMENT"),
+            "Zalo OA từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc token.",
+            assignedThread.messages.single().deliveryError
+        )
+        assertFalse(
+            "do_not_contact must block ZNS invite",
+            CrmInboxContract.canSendZnsInvite(
+                assignedThread.copy(contact = assignedThread.contact!!.copy(doNotContact = true))
+            )
+        )
+
+        // 4. Deep-link route parser strictly separates conversationId and careCycleId
+        assertEquals(
+            CrmInboxDeepLinkTarget(isInboxRoute = true, conversationId = "conv-99", careCycleId = null, bucket = "NEEDS_ASSIGNMENT"),
             CrmInboxContract.parseInboxDeepLinkRoute("/crm/inbox?bucket=NEEDS_ASSIGNMENT&conversation_id=conv-99")
         )
         assertEquals(
-            Triple(true, "conv-path-1", null),
+            CrmInboxDeepLinkTarget(isInboxRoute = true, conversationId = null, careCycleId = "cycle-77", bucket = null),
+            CrmInboxContract.parseInboxDeepLinkRoute("/crm/inbox?care_cycle_id=cycle-77")
+        )
+        assertEquals(
+            CrmInboxDeepLinkTarget(isInboxRoute = true, conversationId = "conv-path-1", careCycleId = null, bucket = null),
             CrmInboxContract.parseInboxDeepLinkRoute("/crm/inbox/conv-path-1")
         )
     }
@@ -387,12 +499,13 @@ class CrmInboxContractTest {
                     path == "/api/crm/inbox/conversations/$convId/messages" && request.method == "POST" -> {
                         sendCallCount += 1
                         if (sendCallCount == 1) {
+                            // Real Backend `CrmRecordOutboundMessageResult` flat in `data` WITHOUT `body_text`
                             MockResponse().setResponseCode(201).setBody(
-                                """{"ok":true,"data":{"conversation_id":"$convId","replayed":false,"message":{"message_id":"m1","direction":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Xin chào anh","delivery_status":"SENT","created_at":"2026-12-14T10:05:00Z"}}}"""
+                                """{"ok":true,"data":{"message_id":"m1","conversation_id":"$convId","sender_kind":"AGENT","content_type":"TEXT","delivery_status":"SENT","created_at":"2026-12-14T10:05:00Z","replayed":false}}"""
                             )
                         } else {
                             MockResponse().setResponseCode(200).setBody(
-                                """{"ok":true,"data":{"conversation_id":"$convId","replayed":true,"message":{"message_id":"m1","direction":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Xin chào anh","delivery_status":"SENT","created_at":"2026-12-14T10:05:00Z"}}}"""
+                                """{"ok":true,"data":{"message_id":"m1","conversation_id":"$convId","sender_kind":"AGENT","content_type":"TEXT","delivery_status":"SENT","created_at":"2026-12-14T10:05:00Z","replayed":true}}"""
                             )
                         }
                     }
@@ -436,6 +549,8 @@ class CrmInboxContractTest {
             val firstSend = repo.crmInboxService.sendMessage(convId, "  Xin chào anh\u0007  ", idem1)
             assertFalse(firstSend.replayed)
             assertEquals("m1", firstSend.message?.messageId)
+            assertEquals("OUTBOUND_AGENT", firstSend.message?.directionKind)
+            assertEquals("Xin chào anh", firstSend.message?.bodyText)
 
             val replaySend = repo.crmInboxService.sendMessage(convId, "Xin chào anh", idem1)
             assertTrue(replaySend.replayed)
@@ -487,7 +602,7 @@ class CrmInboxContractTest {
     }
 
     @Test
-    fun `forbiddenCopyHygieneScan across CrmInboxScreens CrmHubAndLeadsScreens and HomeWorkspaceSection`() {
+    fun `forbiddenCopyHygieneScan across CrmInboxScreens CrmHubAndLeadsScreens HomeWorkspaceSection and MiniBiViewModel`() {
         val forbiddenUiLiterals = listOf(
             "Đang phụ trách",
             "Tầng 1",
@@ -507,14 +622,15 @@ class CrmInboxContractTest {
             "Kho chờ tự nhận",
             "Nhận hội thoại tiếp theo"
         )
-        val uiFiles = listOf(
+        val scannedFiles = listOf(
             File("src/main/java/com/example/ui/screens/CrmInboxScreens.kt"),
             File("src/main/java/com/example/ui/screens/CrmHubAndLeadsScreens.kt"),
-            File("src/main/java/com/example/ui/screens/HomeWorkspaceSection.kt")
+            File("src/main/java/com/example/ui/screens/HomeWorkspaceSection.kt"),
+            File("src/main/java/com/example/ui/MiniBiViewModel.kt")
         ).map { f -> if (f.exists()) f else File("app", f.path) }
 
-        assertTrue(uiFiles.all { it.isFile })
-        uiFiles.forEach { file ->
+        assertTrue(scannedFiles.all { it.isFile })
+        scannedFiles.forEach { file ->
             val codeWithoutComments = file.readLines()
                 .map { it.trim() }
                 .filterNot { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }
@@ -522,6 +638,10 @@ class CrmInboxContractTest {
             forbiddenUiLiterals.forEach { forbidden ->
                 assertFalse("Forbidden UI copy '$forbidden' found in ${file.name}", codeWithoutComments.contains(forbidden))
             }
+            assertFalse(
+                "Forbidden 'nhận hội thoại tiếp theo' copy found in ${file.name}",
+                codeWithoutComments.contains("nhận hội thoại tiếp theo", ignoreCase = true)
+            )
         }
     }
 }

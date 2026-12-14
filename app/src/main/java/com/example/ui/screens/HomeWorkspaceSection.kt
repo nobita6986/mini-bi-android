@@ -210,8 +210,13 @@ internal fun executeHomeRouteAction(
         }
         pathOnly == "/crm/leads" -> viewModel.openCrmHub(tab = "leads")
         pathOnly == "/crm/inbox" || pathOnly.startsWith("/crm/inbox/") -> {
-            val (_, convId, bucket) = CrmInboxContract.parseInboxDeepLinkRoute(clean)
-            viewModel.openCrmHub(tab = "inbox", conversationId = convId, inboxBucket = bucket)
+            val route = CrmInboxContract.parseInboxDeepLinkRoute(clean)
+            viewModel.openCrmHub(
+                tab = "inbox",
+                conversationId = route.conversationId,
+                inboxBucket = route.bucket,
+                inboxCareCycleId = route.careCycleId
+            )
         }
         pathOnly == "/crm/management" -> viewModel.openCrmHub(tab = "management")
         pathOnly == "/direct-entry" -> {

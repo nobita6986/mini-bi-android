@@ -98,6 +98,7 @@ data class CrmInboxMessageItem(
     val senderDisplayName: String?,
     val deliveryStatus: String?, // "SENT" | "DELIVERED" | "READ" | "FAILED" | "PENDING"
     val deliveryError: String?,
+    val errorCode: String? = null,
     val extractedPhoneNormalized: String?,
     val attachmentMeta: CrmInboxAttachmentMeta?,
     val createdAt: String
@@ -166,7 +167,18 @@ data class CrmInboxQuickReplySnippet(
     val body: String,
     val projectId: String? = null,
     val projectName: String? = null,
+    val briefId: String? = null,
+    val customerName: String? = null,
+    val industrialParkName: String? = null,
+    val provinceName: String? = null,
     val active: Boolean = true
+)
+
+data class CrmInboxDeepLinkTarget(
+    val isInboxRoute: Boolean,
+    val conversationId: String? = null,
+    val careCycleId: String? = null,
+    val bucket: String? = null
 )
 
 data class CrmInboxSendMessageResult(
@@ -420,7 +432,7 @@ object CrmInboxContract {
         val expMs = expiresAtIso?.let(HomeContract::parseIsoInstantMillisOrNull)
         val diffMs = expMs?.minus(nowMs)
         if (diffMs == null || diffMs <= 0L) {
-            return "Phiên chat miễn phí · còn 1 phút"
+            return "Phiên chat miễn phí"
         }
         return if (diffMs >= 3_600_000L) {
             val hours = (diffMs / 3_600_000L).coerceAtLeast(1L)
@@ -434,11 +446,10 @@ object CrmInboxContract {
     private fun formatApiWindowTextVi(expiresAtIso: String?, nowMs: Long): String {
         val expMs = expiresAtIso?.let(HomeContract::parseIsoInstantMillisOrNull)
         val diffMs = expMs?.minus(nowMs)
-        val days = if (diffMs != null && diffMs > 0L) {
-            ((diffMs + 86_399_999L) / 86_400_000L).coerceAtLeast(1L)
-        } else {
-            1L
+        if (diffMs == null || diffMs <= 0L) {
+            return "Cửa sổ CSKH 7 ngày"
         }
+        val days = ((diffMs + 86_399_999L) / 86_400_000L).coerceAtLeast(1L)
         return "Cửa sổ CSKH 7 ngày · còn $days ngày"
     }
 
@@ -461,6 +472,25 @@ object CrmInboxContract {
             ?: thread.conversation?.primaryPhone?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * `SEC-03` ZNS Invite `authorizedPhones` guard (`crm-inbox-api.ts:929-945`):
+     * Backend rejects `POST /api/crm/inbox/zns-invite` with `403 CRM_FORBIDDEN` unless `phone`
+     * is already attached to `thread.contact.primary_phone` or an active `thread.contact.phones` entry.
+     */
+    fun resolveAuthorizedZnsPhones(thread: CrmInboxThreadDetail): List<String> {
+        if (thread.phoneMasked) return emptyList()
+        val contact = thread.contact ?: return emptyList()
+        val rawCandidates = buildList {
+            contact.primaryPhone?.trim()?.takeIf { it.isNotEmpty() && !it.contains('*') }?.let(::add)
+            contact.phones.filter { it.active }.forEach { item ->
+                item.phoneNormalized.trim().takeIf { it.isNotEmpty() && !it.contains('*') }?.let(::add)
+            }
+        }
+        return rawCandidates
+            .mapNotNull { CrmContract.normalizeVietnamPhoneOrNull(it) }
+            .distinct()
+    }
+
     fun canDialThreadPhone(thread: CrmInboxThreadDetail, isPureBodViewer: Boolean = false): Boolean {
         val phone = resolveThreadPrimaryPhone(thread)
         return CrmContract.isDialablePhone(
@@ -473,8 +503,7 @@ object CrmInboxContract {
     fun canSendZnsInvite(thread: CrmInboxThreadDetail): Boolean {
         if (!isThreadAssignedAndUnmasked(thread)) return false
         if (thread.contact?.doNotContact == true) return false
-        val phone = resolveThreadPrimaryPhone(thread) ?: return false
-        return phone.isNotBlank() && !phone.contains('*')
+        return resolveAuthorizedZnsPhones(thread).isNotEmpty()
     }
 
     fun canOfferExtractedPhoneAttach(
@@ -514,6 +543,11 @@ object CrmInboxContract {
         }
     }
 
+    /**
+     * Sorts target project (`preferredProjectId`) snippets to the TOP while keeping ALL other project snippets
+     * available below (matching Web `crm-inbox-workspace.tsx:784-822` for cross-project consulting and leads
+     * whose target project lacks a published brief), matching query against command, title, body, and projectName.
+     */
     fun filterAndPrioritizeQuickReplies(
         allSnippets: List<CrmInboxQuickReplySnippet>,
         preferredProjectId: String?,
@@ -524,31 +558,31 @@ object CrmInboxContract {
         return allSnippets
             .filter { it.active && it.body.isNotBlank() }
             .filter { item ->
-                // Show snippets scoped to the target project OR global snippets (or all if no preferredProjectId)
-                item.projectId.isNullOrBlank() || normPref == null || item.projectId == normPref
-            }
-            .filter { item ->
                 if (q.isEmpty()) {
                     true
                 } else {
                     item.shortcut.lowercase(Locale.ROOT).contains(q) ||
                         item.title.lowercase(Locale.ROOT).contains(q) ||
-                        item.body.lowercase(Locale.ROOT).contains(q)
+                        item.body.lowercase(Locale.ROOT).contains(q) ||
+                        item.projectName.orEmpty().lowercase(Locale.ROOT).contains(q) ||
+                        item.industrialParkName.orEmpty().lowercase(Locale.ROOT).contains(q) ||
+                        item.customerName.orEmpty().lowercase(Locale.ROOT).contains(q)
                 }
             }
             .sortedWith(
                 compareByDescending<CrmInboxQuickReplySnippet> { !normPref.isNullOrEmpty() && it.projectId == normPref }
+                    .thenByDescending { item -> item.projectId.isNullOrBlank() }
                     .thenByDescending { q.isNotEmpty() && it.shortcut.lowercase(Locale.ROOT).startsWith(q) }
+                    .thenBy { it.projectName.orEmpty().lowercase(Locale.ROOT) }
                     .thenBy { it.shortcut.lowercase(Locale.ROOT) }
             )
     }
 
-    fun parseInboxDeepLinkRoute(routeOrPath: String): Triple<Boolean, String?, String?> {
+    fun parseInboxDeepLinkRoute(routeOrPath: String): CrmInboxDeepLinkTarget {
         val clean = routeOrPath.trim()
         val pathOnly = clean.substringBefore('?').trimEnd('/')
-        val query = clean.substringAfter('?', "")
         val isInbox = pathOnly == "/crm/inbox" || pathOnly.startsWith("/crm/inbox/")
-        if (!isInbox) return Triple(false, null, null)
+        if (!isInbox) return CrmInboxDeepLinkTarget(isInboxRoute = false)
 
         val pathConvId = if (pathOnly.startsWith("/crm/inbox/")) {
             pathOnly.removePrefix("/crm/inbox/").substringBefore('/').trim().takeIf { it.isNotEmpty() }
@@ -561,8 +595,18 @@ object CrmInboxContract {
                 ?: url.queryParameter("conversationId")
                 ?: url.queryParameter("open_conversation_id")
         }?.trim()?.takeIf { it.isNotEmpty() }
+        val queryCareCycleId = parsedUrl?.let { url ->
+            url.queryParameter("care_cycle_id")
+                ?: url.queryParameter("careCycleId")
+                ?: url.queryParameter("open_cycle_id")
+        }?.trim()?.takeIf { it.isNotEmpty() }
         val bucket = parsedUrl?.queryParameter("bucket")?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-        return Triple(true, pathConvId ?: queryConvId, bucket)
+        return CrmInboxDeepLinkTarget(
+            isInboxRoute = true,
+            conversationId = pathConvId ?: queryConvId,
+            careCycleId = queryCareCycleId,
+            bucket = bucket
+        )
     }
 
     fun formatTimestampHcmVi(iso: String?, nowMs: Long = System.currentTimeMillis()): String {
@@ -631,7 +675,20 @@ object CrmInboxContract {
         } else {
             !rawPhone.isNullOrBlank()
         }
-        val humanActive = obj.optBoolean("human_active", false)
+        val handoverMode = obj.optNullString("handover_mode")?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        val effectiveMode = obj.optNullString("effective_handover_mode")?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            .ifEmpty { handoverMode }
+        val isHumanTalkingMode = effectiveMode == "HUMAN_TALKING"
+        val humanActive = if (obj.has("human_active") && !obj.isNull("human_active")) {
+            obj.optBoolean("human_active", isHumanTalkingMode)
+        } else {
+            isHumanTalkingMode
+        }
+        val botPaused = if (obj.has("bot_paused") && !obj.isNull("bot_paused")) {
+            obj.optBoolean("bot_paused", humanActive)
+        } else {
+            humanActive
+        }
         return CrmInboxConversationSummary(
             conversationId = obj.optString("conversation_id", "").trim(),
             channelAccountId = obj.optNullString("channel_account_id"),
@@ -650,13 +707,17 @@ object CrmInboxContract {
             stage = obj.optNullString("stage"),
             assignedAppUserId = obj.optNullString("assigned_app_user_id"),
             assignedDisplayName = obj.optNullString("assigned_display_name"),
-            botPaused = obj.optBoolean("bot_paused", humanActive) || humanActive,
+            botPaused = botPaused || humanActive,
             humanActive = humanActive,
             humanActiveUntil = obj.optNullString("human_active_until"),
             freeWindowOpen = obj.optBoolean("free_window_open", false),
-            freeWindowExpiresAt = obj.optNullString("free_window_expires_at") ?: obj.optNullString("window_expires_at"),
+            freeWindowExpiresAt = obj.optNullString("window_free_until")
+                ?: obj.optNullString("free_window_expires_at")
+                ?: obj.optNullString("window_expires_at"),
             apiWindowOpen = obj.optBoolean("api_window_open", false),
-            apiWindowExpiresAt = obj.optNullString("api_window_expires_at") ?: obj.optNullString("cs_window_expires_at"),
+            apiWindowExpiresAt = obj.optNullString("window_api_until")
+                ?: obj.optNullString("api_window_expires_at")
+                ?: obj.optNullString("cs_window_expires_at"),
             slaBreached = obj.optBoolean("sla_breached", false),
             waitingAgentReplySince = obj.optNullString("waiting_agent_reply_since"),
             unreadCount = obj.optInt("unread_count", 0).coerceAtLeast(0),
@@ -714,6 +775,13 @@ object CrmInboxContract {
         }
         val msgId = obj.optString("message_id", "").trim()
             .ifEmpty { obj.optString("id", "").trim() }
+        val errorCode = obj.optNullString("error_code")?.trim()?.uppercase(Locale.ROOT)
+        val rawDeliveryError = obj.optNullString("delivery_error") ?: obj.optNullString("error_message")
+        val resolvedDeliveryError = errorCode?.let { code ->
+            BackendHttpClient.HOME_PROFILE_CRM_CODE_MESSAGES[code]
+                ?: rawDeliveryError
+                ?: BackendHttpClient.mapHttpError(502, code, null).message
+        } ?: rawDeliveryError
         return CrmInboxMessageItem(
             messageId = msgId,
             conversationId = obj.optNullString("conversation_id"),
@@ -723,7 +791,8 @@ object CrmInboxContract {
             senderAppUserId = obj.optNullString("sender_app_user_id") ?: obj.optNullString("actor_app_user_id"),
             senderDisplayName = obj.optNullString("sender_display_name") ?: obj.optNullString("actor_display_name"),
             deliveryStatus = (obj.optNullString("delivery_status") ?: obj.optNullString("status"))?.uppercase(Locale.ROOT),
-            deliveryError = obj.optNullString("delivery_error") ?: obj.optNullString("error_message"),
+            deliveryError = resolvedDeliveryError,
+            errorCode = errorCode,
             extractedPhoneNormalized = obj.optNullString("extracted_phone_normalized") ?: obj.optNullString("extracted_phone"),
             attachmentMeta = attachmentMeta,
             createdAt = obj.optString("created_at", "").trim().ifEmpty { obj.optString("sent_at", "").trim() }
@@ -867,11 +936,13 @@ object CrmInboxContract {
             linkedWorkerProfile = linkedWorker,
             cycle = cycle,
             freeWindowOpen = freeWindowOpen,
-            freeWindowExpiresAt = data.optNullString("free_window_expires_at")
+            freeWindowExpiresAt = data.optNullString("window_free_until")
+                ?: data.optNullString("free_window_expires_at")
                 ?: data.optNullString("window_expires_at")
                 ?: conversation?.freeWindowExpiresAt,
             apiWindowOpen = apiWindowOpen,
-            apiWindowExpiresAt = data.optNullString("api_window_expires_at")
+            apiWindowExpiresAt = data.optNullString("window_api_until")
+                ?: data.optNullString("api_window_expires_at")
                 ?: data.optNullString("cs_window_expires_at")
                 ?: conversation?.apiWindowExpiresAt,
             humanActive = humanActive,
@@ -881,38 +952,99 @@ object CrmInboxContract {
         )
     }
 
+    /**
+     * Parses `GET /api/crm/inbox/quick-replies` (`crm-inbox-contract.ts:441-459`):
+     * `data.items` is `CrmQuickReplyProjectGroup[]` (`{ project_id, project_name, brief_id, customer_name, industrial_park_name, province_name, snippets: [{ command, title, body }] }`),
+     * flattening nested `snippets` while also tolerating flat snippet payloads.
+     */
     fun parseQuickReplies(rootJson: JSONObject): List<CrmInboxQuickReplySnippet> {
         val dataObj = rootJson.optJSONObject("data")
         val arr = rootJson.optJSONArray("data")
             ?: dataObj?.optJSONArray("items")
             ?: dataObj?.optJSONArray("quick_replies")
             ?: dataObj?.optJSONArray("snippets")
-        return arr.mapObjects { item ->
-            val rawShortcut = (
-                item.optNullString("shortcut")
-                    ?: item.optNullString("command")
-                    ?: item.optNullString("slash_command")
-                    ?: item.optNullString("code")
-                ).orEmpty().trim().removePrefix("/")
-            val body = (
-                item.optNullString("body")
-                    ?: item.optNullString("body_text")
-                    ?: item.optNullString("content")
-                ).orEmpty().trim()
-            val id = item.optString("quick_reply_id", "").trim()
-                .ifEmpty { item.optString("snippet_id", "").trim() }
-                .ifEmpty { item.optString("id", "").trim() }
-                .ifEmpty { rawShortcut }
-            CrmInboxQuickReplySnippet(
-                quickReplyId = id,
-                shortcut = rawShortcut,
-                title = item.optNullString("title") ?: item.optNullString("label") ?: rawShortcut,
-                body = body,
-                projectId = item.optNullString("project_id"),
-                projectName = item.optNullString("project_name"),
-                active = item.optBoolean("active", true)
-            )
-        }.filter { it.quickReplyId.isNotEmpty() && it.body.isNotEmpty() }
+            ?: return emptyList()
+
+        val flattened = ArrayList<CrmInboxQuickReplySnippet>()
+        for (i in 0 until arr.length()) {
+            val groupOrItem = arr.optJSONObject(i) ?: continue
+            val projectId = groupOrItem.optNullString("project_id")
+            val projectName = groupOrItem.optNullString("project_name")
+            val briefId = groupOrItem.optNullString("brief_id")
+            val customerName = groupOrItem.optNullString("customer_name")
+            val industrialParkName = groupOrItem.optNullString("industrial_park_name")
+            val provinceName = groupOrItem.optNullString("province_name")
+            val nestedSnippets = groupOrItem.optJSONArray("snippets")
+
+            if (nestedSnippets != null) {
+                for (j in 0 until nestedSnippets.length()) {
+                    val sn = nestedSnippets.optJSONObject(j) ?: continue
+                    val rawCommand = (
+                        sn.optNullString("command")
+                            ?: sn.optNullString("shortcut")
+                            ?: sn.optNullString("slash_command")
+                            ?: sn.optNullString("code")
+                        ).orEmpty().trim().removePrefix("/")
+                    val body = (
+                        sn.optNullString("body")
+                            ?: sn.optNullString("body_text")
+                            ?: sn.optNullString("content")
+                        ).orEmpty().trim()
+                    if (body.isEmpty()) continue
+                    val id = sn.optNullString("quick_reply_id")
+                        ?: sn.optNullString("snippet_id")
+                        ?: "${projectId ?: "global"}_${rawCommand.ifEmpty { j.toString() }}"
+                    flattened.add(
+                        CrmInboxQuickReplySnippet(
+                            quickReplyId = id,
+                            shortcut = rawCommand,
+                            title = sn.optNullString("title") ?: sn.optNullString("label") ?: rawCommand,
+                            body = body,
+                            projectId = projectId,
+                            projectName = projectName,
+                            briefId = briefId,
+                            customerName = customerName,
+                            industrialParkName = industrialParkName,
+                            provinceName = provinceName,
+                            active = sn.optBoolean("active", groupOrItem.optBoolean("active", true))
+                        )
+                    )
+                }
+            } else {
+                val rawShortcut = (
+                    groupOrItem.optNullString("command")
+                        ?: groupOrItem.optNullString("shortcut")
+                        ?: groupOrItem.optNullString("slash_command")
+                        ?: groupOrItem.optNullString("code")
+                    ).orEmpty().trim().removePrefix("/")
+                val body = (
+                    groupOrItem.optNullString("body")
+                        ?: groupOrItem.optNullString("body_text")
+                        ?: groupOrItem.optNullString("content")
+                    ).orEmpty().trim()
+                if (body.isEmpty()) continue
+                val id = groupOrItem.optNullString("quick_reply_id")
+                    ?: groupOrItem.optNullString("snippet_id")
+                    ?: groupOrItem.optNullString("id")
+                    ?: "${projectId ?: "global"}_${rawShortcut.ifEmpty { i.toString() }}"
+                flattened.add(
+                    CrmInboxQuickReplySnippet(
+                        quickReplyId = id,
+                        shortcut = rawShortcut,
+                        title = groupOrItem.optNullString("title") ?: groupOrItem.optNullString("label") ?: rawShortcut,
+                        body = body,
+                        projectId = projectId,
+                        projectName = projectName,
+                        briefId = briefId,
+                        customerName = customerName,
+                        industrialParkName = industrialParkName,
+                        provinceName = provinceName,
+                        active = groupOrItem.optBoolean("active", true)
+                    )
+                )
+            }
+        }
+        return flattened.filter { it.quickReplyId.isNotEmpty() && it.body.isNotEmpty() }
     }
 }
 
@@ -1018,8 +1150,11 @@ class CrmInboxService(
         )
         val data = json.optJSONObject("data") ?: JSONObject()
         val msgObj = data.optJSONObject("message") ?: data.takeIf { it.has("message_id") }
+        val parsedMsg = msgObj?.let(CrmInboxContract::parseMessageItem)?.let { item ->
+            if (item.bodyText.isNullOrBlank()) item.copy(bodyText = cleanBody) else item
+        }
         return CrmInboxSendMessageResult(
-            message = msgObj?.let(CrmInboxContract::parseMessageItem),
+            message = parsedMsg,
             conversationId = data.optString("conversation_id", conversationId.trim()),
             replayed = data.optBoolean("replayed", json.optBoolean("replayed", false))
         )

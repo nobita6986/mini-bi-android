@@ -1433,12 +1433,18 @@ private fun CrmInboxThreadPane(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                if (!snippet.projectId.isNullOrBlank()) {
+                                val metaHeader = listOfNotNull(
+                                    snippet.projectName?.takeIf { it.isNotBlank() },
+                                    snippet.title.takeIf { it.isNotBlank() && !it.equals(snippet.shortcut, ignoreCase = true) }
+                                ).joinToString(" · ")
+                                if (metaHeader.isNotBlank()) {
                                     Text(
-                                        text = snippet.projectName ?: "Theo dự án",
+                                        text = metaHeader,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
@@ -1614,13 +1620,13 @@ private fun CrmInboxThreadPane(
     }
 
     if (znsDialogOpen && thread != null) {
-        val defaultPhone = CrmInboxContract.resolveThreadPrimaryPhone(thread).orEmpty()
+        val authorizedPhones = remember(thread) { CrmInboxContract.resolveAuthorizedZnsPhones(thread) }
         val zaloChannelAccountId = thread.conversation
             ?.takeIf { it.channelKind == "ZALO_OA" }
             ?.channelAccountId
         CrmInboxZnsInviteDialog(
             customerName = customerName,
-            initialPhone = defaultPhone,
+            authorizedPhones = authorizedPhones,
             busy = mutationBusy,
             onConfirm = { phone ->
                 viewModel.sendCrmInboxZnsInvite(
@@ -2156,13 +2162,12 @@ private fun CrmInboxAttachPhoneDialog(
 @Composable
 internal fun CrmInboxZnsInviteDialog(
     customerName: String,
-    initialPhone: String,
+    authorizedPhones: List<String>,
     busy: Boolean,
     onConfirm: (phone: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var phoneInput by remember(initialPhone) { mutableStateOf(initialPhone) }
-    val normalized = remember(phoneInput) { CrmContract.normalizeVietnamPhoneOrNull(phoneInput) }
+    var selectedPhone by remember(authorizedPhones) { mutableStateOf(authorizedPhones.firstOrNull()) }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -2175,22 +2180,59 @@ internal fun CrmInboxZnsInviteDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = SemanticColors.TextSecondary
                 )
-                OutlinedTextField(
-                    value = phoneInput,
-                    onValueChange = { phoneInput = it.take(20) },
-                    label = { Text("Số điện thoại nhận ZNS *") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("crm_inbox_zns_phone_input")
-                )
+                if (authorizedPhones.isEmpty()) {
+                    Text(
+                        text = "Hồ sơ chưa gắn số điện thoại hợp lệ. Vui lòng gắn SĐT vào liên hệ trước khi gửi lời mời ZNS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.WarningText
+                    )
+                } else {
+                    Text(
+                        text = "Số điện thoại đã gắn với hồ sơ",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextSecondary
+                    )
+                    authorizedPhones.forEach { phone ->
+                        val isSelected = selectedPhone == phone
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(
+                                    cornerRadius = 10.dp,
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        SemanticColors.SurfaceSubtle
+                                    }
+                                )
+                                .clickable(enabled = !busy) { selectedPhone = phone }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("crm_inbox_zns_phone_option_$phone"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhoneAndroid,
+                                contentDescription = null,
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else SemanticColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = phone,
+                                style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = SemanticColors.TextPrimary
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = !busy && normalized != null,
-                onClick = { normalized?.let(onConfirm) },
+                enabled = !busy && !selectedPhone.isNullOrBlank() && selectedPhone in authorizedPhones,
+                onClick = { selectedPhone?.let(onConfirm) },
                 modifier = Modifier.testTag("crm_inbox_zns_confirm_button")
             ) {
                 Text("Gửi lời mời ZNS")
@@ -2394,11 +2436,11 @@ fun CrmLead360EmbeddedChatSection(
     }
 
     if (znsDialogOpen) {
-        val phone = CrmInboxContract.resolveThreadPrimaryPhone(effectiveThread).orEmpty()
+        val authorizedPhones = remember(effectiveThread) { CrmInboxContract.resolveAuthorizedZnsPhones(effectiveThread) }
         val zaloAccountId = conv?.takeIf { it.channelKind == "ZALO_OA" }?.channelAccountId
         CrmInboxZnsInviteDialog(
             customerName = detail.contact.fullName,
-            initialPhone = phone,
+            authorizedPhones = authorizedPhones,
             busy = busy,
             onConfirm = { confirmedPhone ->
                 viewModel.sendCrmInboxZnsInvite(
