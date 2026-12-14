@@ -1396,7 +1396,7 @@ object HomeContract {
         val profileBanner = data.optJSONObject("profile_banner")?.let { b ->
             HomeProfileBanner(
                 profileState = b.optString("profile_state", "LINKED"),
-                readOnly = true,
+                readOnly = b.optBoolean("read_only", true),
                 href = b.optString("href", "/profile").ifBlank { "/profile" },
                 missingFields = b.optStringList("missing_fields"),
                 missingCount = b.optInt("missing_count", 0).coerceAtLeast(0),

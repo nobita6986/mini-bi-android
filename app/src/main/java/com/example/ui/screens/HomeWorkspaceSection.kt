@@ -429,10 +429,10 @@ fun HomeWorkspaceSection(
                 return@LazyColumn
             }
 
-            val urgentCount = rankedCards.count { it.tier == HomeCardTier.P0 }
-            val degradedCount = rankedCards.count { it.status == HomeCardStatus.DEGRADED }
+            val profileBio = summary.profileBanner?.jobTitle?.trim().orEmpty()
+            val canAddProfileBio = profileBio.isEmpty() && summary.profileBanner?.readOnly == false
 
-            // 1. Breathable Canvas Hero Header (NO outer card box, FULL user name, borderless refresh icon) + Soft Switcher
+            // 1. Breathable Canvas Hero Header (NO outer card box, FULL user name, Bio matching Web BI, borderless refresh icon) + Soft Switcher
             item(key = "home_hero_card") {
                 Column(
                     modifier = Modifier
@@ -461,25 +461,19 @@ fun HomeWorkspaceSection(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val subtitleText = buildString {
-                                append(HomeContract.formatShortDateVi(summary.todayVn))
-                                if (!summary.actor.employeeCode.isNullOrBlank()) {
-                                    append(" · ${summary.actor.employeeCode}")
-                                }
-                                if (urgentCount > 0) {
-                                    append(" · $urgentCount nhóm việc ưu tiên cao")
-                                } else {
-                                    append(" · Mọi nhóm việc đang ổn định")
-                                }
-                                if (degradedCount > 0) {
-                                    append(" · $degradedCount mục tạm gián đoạn")
-                                }
+                            if (profileBio.isNotEmpty() || canAddProfileBio) {
+                                Text(
+                                    text = if (profileBio.isNotEmpty()) profileBio else "+ Thêm Bio cá nhân…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (profileBio.isNotEmpty()) SemanticColors.TextSecondary else SemanticColors.TextMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewModel.openMyHrpProfileSheet() }
+                                        .testTag("home_hero_bio")
+                                )
                             }
-                            Text(
-                                text = subtitleText,
-                                style = MaterialTheme.typography.bodySmall.tabularNums(),
-                                color = SemanticColors.TextMuted
-                            )
                         }
 
                         IconButton(

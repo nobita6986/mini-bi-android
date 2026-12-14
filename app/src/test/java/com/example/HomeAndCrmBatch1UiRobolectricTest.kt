@@ -285,6 +285,11 @@ class HomeAndCrmBatch1UiRobolectricTest {
         assertTrue("50% / 50% equal width", abs(tab1Bounds.width - tab2Bounds.width) <= 2.5f)
         assertTrue("0px horizontal overflow at 360dp", tab2Bounds.right <= rootBounds.right + 0.5f)
 
+        // 2b. Verify hero subtitle shows Bio (`profile_banner.job_title`) matching Web BI instead of legacy priority count
+        composeTestRule.onNodeWithTag("home_hero_bio").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Trưởng nhóm", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("nhóm việc ưu tiên cao", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
         // 3. Card 0 mandatory copy & read-only profile sheet (`GET /api/hrp-profiles/me`)
         composeTestRule.onNodeWithTag("home_card_profile_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_profile_banner_open_button").performClick()

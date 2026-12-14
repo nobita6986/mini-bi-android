@@ -474,26 +474,30 @@ fun MiniBiAppRoot(
         )
     }
 
-    val (bottomSlots, overflowDestinations) = resolveBottomBarSlots(allowedDestinations)
-    val bottomBarItems: List<HrpShellNavItem<BottomBarSlot>> = bottomSlots.map { slot ->
-        when (slot) {
-            is BottomBarSlot.Destination -> {
-                val (selectedIcon, unselectedIcon) = iconsForDestination(slot.destination)
-                HrpShellNavItem<BottomBarSlot>(
-                    id = slot,
-                    route = slot.route,
-                    label = slot.label,
-                    selectedIcon = selectedIcon,
-                    unselectedIcon = unselectedIcon
+    val (bottomSlots, overflowDestinations) = remember(allowedDestinations) {
+        resolveBottomBarSlots(allowedDestinations)
+    }
+    val bottomBarItems: List<HrpShellNavItem<BottomBarSlot>> = remember(bottomSlots) {
+        bottomSlots.map { slot ->
+            when (slot) {
+                is BottomBarSlot.Destination -> {
+                    val (selectedIcon, unselectedIcon) = iconsForDestination(slot.destination)
+                    HrpShellNavItem<BottomBarSlot>(
+                        id = slot,
+                        route = slot.route,
+                        label = slot.label,
+                        selectedIcon = selectedIcon,
+                        unselectedIcon = unselectedIcon
+                    )
+                }
+                BottomBarSlot.More -> HrpShellNavItem<BottomBarSlot>(
+                    id = BottomBarSlot.More,
+                    route = BottomBarSlot.More.route,
+                    label = BottomBarSlot.More.label,
+                    selectedIcon = Icons.Default.MoreHoriz,
+                    unselectedIcon = Icons.Default.MoreHoriz
                 )
             }
-            BottomBarSlot.More -> HrpShellNavItem<BottomBarSlot>(
-                id = BottomBarSlot.More,
-                route = BottomBarSlot.More.route,
-                label = BottomBarSlot.More.label,
-                selectedIcon = Icons.Default.MoreHoriz,
-                unselectedIcon = Icons.Default.MoreHoriz
-            )
         }
     }
     val selectedBottomSlot: BottomBarSlot = if (currentDestination in overflowDestinations) {
