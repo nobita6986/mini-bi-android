@@ -229,67 +229,68 @@ class WorkerUiAuthorizationRobolectricTest {
         val idDirectOnly = "33333333-3333-4333-8333-333333333333"
         val idBoth = "44444444-4444-4444-8444-444444444444"
 
+        var proposeClicks = 0
+        var directEditClicks = 0
         composeTestRule.setContent {
             MaterialTheme {
                 androidx.compose.foundation.layout.Column {
                     WorkerOperationsRowCard(
                         worker = sampleWorker(idNone, canView = true, canProposeChange = false, canDirectEdit = false),
                         onViewDetail = {},
-                        onProposeChange = {},
-                        onDirectEdit = {}
+                        onProposeChange = { proposeClicks++ },
+                        onDirectEdit = { directEditClicks++ }
                     )
                     WorkerOperationsRowCard(
                         worker = sampleWorker(idProposeOnly, canView = true, canProposeChange = true, canDirectEdit = false),
                         onViewDetail = {},
-                        onProposeChange = {},
-                        onDirectEdit = {}
+                        onProposeChange = { proposeClicks++ },
+                        onDirectEdit = { directEditClicks++ }
                     )
                     WorkerOperationsRowCard(
                         worker = sampleWorker(idDirectOnly, canView = false, canProposeChange = false, canDirectEdit = true),
                         onViewDetail = {},
-                        onProposeChange = {},
-                        onDirectEdit = {}
+                        onProposeChange = { proposeClicks++ },
+                        onDirectEdit = { directEditClicks++ }
                     )
                     WorkerOperationsRowCard(
                         worker = sampleWorker(idBoth, canView = true, canProposeChange = true, canDirectEdit = true),
                         onViewDetail = {},
-                        onProposeChange = {},
-                        onDirectEdit = {}
+                        onProposeChange = { proposeClicks++ },
+                        onDirectEdit = { directEditClicks++ }
                     )
                 }
             }
         }
 
-        // Row 1: view=true, propose_change=false, direct_edit=false -> whole card is clickable for detail, no overflow menu
+        // Row 1: view=true, propose_change=false, direct_edit=false -> whole card clickable for detail, no edit icon
         composeTestRule.onNodeWithTag("worker_detail_$idNone").assertIsDisplayed()
         composeTestRule.onNodeWithTag("worker_more_actions_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_propose_$idNone").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idNone").assertDoesNotExist()
 
-        // Row 2: propose_change=true, direct_edit=false -> overflow menu reveals "Đề xuất thay đổi" only
+        // Row 2: propose_change=true, direct_edit=false -> direct 1-tap edit icon triggers propose change without overflow menu
         composeTestRule.onNodeWithTag("worker_detail_$idProposeOnly").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("worker_more_actions_$idProposeOnly").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idProposeOnly").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idProposeOnly").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").performClick()
+        composeTestRule.onNodeWithTag("worker_propose_$idProposeOnly").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
+        assertEquals(1, proposeClicks)
 
-        // Row 3: view=false, propose_change=false, direct_edit=true -> detail tag absent, overflow reveals "Sửa trực tiếp"
+        // Row 3: view=false, propose_change=false, direct_edit=true -> detail tag absent, direct 1-tap edit icon triggers direct edit
         composeTestRule.onNodeWithTag("worker_detail_$idDirectOnly").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("worker_more_actions_$idDirectOnly").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idDirectOnly").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_propose_$idDirectOnly").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idDirectOnly").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
+        assertEquals(1, directEditClicks)
 
-        // Row 4: view=true, propose_change=true, direct_edit=true -> detail card + Sửa trực tiếp only (no duplicate propose item)
+        // Row 4: view=true, propose_change=true, direct_edit=true -> detail card + direct edit icon only (no overflow menu / no duplicate propose icon)
         composeTestRule.onNodeWithTag("worker_detail_$idBoth").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("worker_more_actions_$idBoth").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_more_actions_$idBoth").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_propose_$idBoth").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$idBoth").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
+        assertEquals(2, directEditClicks)
 
         // Brand badge helper distinguishes BI vs BI2 cleanly
         assertEquals("BI", resolveBrandBadgeLabel("https://bi.hrpartner.vn"))
@@ -7914,12 +7915,27 @@ class WorkerUiAuthorizationRobolectricTest {
             version = 3,
             revisions = listOf(
                 com.example.data.WorkerProfileRevisionItem(
-                    revisionId = "rev-1",
+                    revisionId = "rev-2",
                     version = 3,
                     source = "PRIVILEGED_EDIT",
                     changedFields = listOf("national_id"),
                     reasonNote = "Sửa nhầm số CCCD",
                     createdAt = "2026-12-08T03:00:00Z"
+                ),
+                com.example.data.WorkerProfileRevisionItem(
+                    revisionId = "rev-1",
+                    version = 1,
+                    source = "",
+                    changedFields = listOf(
+                        "worker_code",
+                        "identity_status",
+                        "national_id_normalized",
+                        "national_id_kind",
+                        "display_name",
+                        "profile_candidate_id"
+                    ),
+                    reasonNote = "Phase 6 backfill apply (phase6-rehearsal-run3-reapply, run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)",
+                    createdAt = "2026-12-08T09:28:00Z"
                 )
             )
         )
@@ -7958,6 +7974,18 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("Đang làm (08/12/2026)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Kế thừa từ đợt trước").assertIsDisplayed()
         composeTestRule.onNodeWithText("Lịch sử chỉnh sửa hồ sơ").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("worker_detail_revisions_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 lần cập nhật").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lần 3 · Sửa trực tiếp · 10:00 · 08/12/2026").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đã cập nhật: Số CCCD").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lý do: Sửa nhầm số CCCD").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lần 1 · Đồng bộ từ hệ thống · 16:28 · 08/12/2026").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Đã cập nhật: Mã NLĐ, Số CCCD, Họ và tên").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ghi chú: Đồng bộ hồ sơ từ dữ liệu hệ thống cũ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("identity_status", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("profile_candidate_id", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("run_id=", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -8810,9 +8838,8 @@ class WorkerUiAuthorizationRobolectricTest {
             }
         }
 
-        // Open overflow menu on worker row card and click direct edit
-        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
+        // Tap direct edit pencil icon on worker row card (1-tap direct edit, no 3-dot overflow menu)
+        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").assertDoesNotExist()
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").assertIsDisplayed().performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -10554,9 +10581,7 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("Đóng").performClick()
         composeTestRule.waitForIdle()
 
-        // Open direct edit on inactive historical CTV via overflow menu -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
-        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
-        composeTestRule.waitForIdle()
+        // Open direct edit on inactive historical CTV via 1-tap edit icon -> shows (Ngừng HĐ), editing unrelated phone omits collaborator_id
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -10572,9 +10597,7 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         assertFalse(editPatchBodies[0].contains("collaborator_id"))
 
-        // Re-open direct edit & switch source CTV -> HRP trực tiếp -> emits explicit "collaborator_id":null
-        composeTestRule.onNodeWithTag("worker_more_actions_$entryId").performClick()
-        composeTestRule.waitForIdle()
+        // Re-open direct edit via 1-tap edit icon & switch source CTV -> HRP trực tiếp -> emits explicit "collaborator_id":null
         composeTestRule.onNodeWithTag("worker_direct_edit_$entryId").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()

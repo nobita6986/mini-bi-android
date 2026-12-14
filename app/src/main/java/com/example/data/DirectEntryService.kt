@@ -2719,6 +2719,112 @@ object DirectEntryContract {
         return if (ISO_DATE_REGEX.matches(dateOnly)) isoDateToUiDate(dateOnly) else raw
     }
 
+    private val SYSTEM_REVISION_REASON_REGEX = Regex(
+        pattern = "(?i)(phase\\s*\\d+\\s+backfill|\\bbackfill\\b|\\brehearsal\\b|\\bmigration\\b|\\bsystem[_\\s-]?sync\\b)"
+    )
+    private val TECHNICAL_PAREN_RUN_ID_REGEX = Regex(
+        pattern = "\\s*\\([^)]*(?:run_id\\s*=|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})[^)]*\\)"
+    )
+    private val PURE_TECHNICAL_KEY_REGEX = Regex("^[a-z][a-z0-9_]*$")
+    private val INTERNAL_REVISION_FIELDS = setOf(
+        "identity_status",
+        "national_id_kind",
+        "profile_candidate_id",
+        "cccd_hash",
+        "cccd_ref",
+        "cccd_last4",
+        "cccd_locked",
+        "worker_id",
+        "merged_from_worker_id",
+        "merged_into_worker_id",
+        "canonical_worker_id",
+        "source_entry_id",
+        "reconciliation_hold_id",
+        "version",
+        "profile_version",
+        "created_at",
+        "updated_at",
+        "created_by",
+        "updated_by",
+        "run_id",
+        "candidate_id"
+    )
+
+    fun isSystemRevision(source: String?, reasonNote: String?): Boolean {
+        val src = source?.trim()?.uppercase(Locale.US).orEmpty()
+        if (src.contains("BACKFILL") || src.contains("MIGRATION") || src.contains("SYSTEM")) return true
+        val reason = reasonNote?.trim().orEmpty()
+        return reason.isNotEmpty() && SYSTEM_REVISION_REASON_REGEX.containsMatchIn(reason)
+    }
+
+    fun formatRevisionSourceLabel(source: String?, reasonNote: String? = null, version: Int = 1): String {
+        if (isSystemRevision(source, reasonNote)) return "Đồng bộ từ hệ thống"
+        val raw = source?.trim().orEmpty()
+        if (raw.isEmpty()) return if (version <= 1) "Khởi tạo hồ sơ" else "Cập nhật thông tin"
+        return when (raw.uppercase(Locale.US)) {
+            "CREATE", "CREATED", "INTAKE_CREATE", "INITIAL", "INITIAL_CREATE" -> "Tạo hồ sơ mới"
+            "INTAKE_EDIT", "INTAKE_UPDATE", "PATCH", "PROFILE_PATCH", "UPDATE", "UPDATED" -> "Cập nhật thông tin"
+            "PRIVILEGED_EDIT", "ADMIN_EDIT", "DIRECT_EDIT" -> "Sửa trực tiếp"
+            "RECONCILE_MERGE", "MERGE", "HOLD_RESOLVE", "RECONCILIATION" -> "Hợp nhất hồ sơ"
+            "CHANGE_REQUEST", "APPROVED_CHANGE_REQUEST" -> "Duyệt đề xuất sửa"
+            else -> {
+                val isAsciiEnum = raw.all { it.code < 128 && (it.isLetterOrDigit() || it == '_' || it == '-') }
+                if (isAsciiEnum) "Cập nhật thông tin" else raw
+            }
+        }
+    }
+
+    fun formatRevisionChangedFieldsUi(fields: List<String>): List<String> {
+        val result = LinkedHashSet<String>()
+        for (raw in fields) {
+            val key = raw.trim()
+            if (key.isEmpty()) continue
+            val lower = key.lowercase(Locale.US)
+            if (lower in INTERNAL_REVISION_FIELDS) continue
+            val label = when (lower) {
+                "display_name", "full_name" -> "Họ và tên"
+                "national_id", "national_id_normalized", "cccd" -> "Số CCCD"
+                "date_of_birth", "dob" -> "Ngày sinh"
+                "gender" -> "Giới tính"
+                "phone", "phone_number" -> "Số điện thoại"
+                "address", "permanent_address" -> "Địa chỉ"
+                "national_id_issued_at", "cccd_issue_date" -> "Ngày cấp CCCD"
+                "national_id_issued_place", "cccd_issue_place" -> "Nơi cấp CCCD"
+                "worker_code" -> "Mã NLĐ"
+                "employee_code" -> "Mã đợt"
+                "bank_name" -> "Ngân hàng"
+                "bank_account_no", "bank_account_number" -> "Số tài khoản"
+                "bank_account_holder" -> "Chủ tài khoản"
+                "general_note", "note" -> "Ghi chú"
+                "employment_status" -> "Trạng thái làm việc"
+                "project_id" -> "Dự án"
+                "recruiter_id" -> "Người tuyển"
+                "collaborator_id" -> "CTV"
+                "provider_type" -> "Nguồn tuyển"
+                "labor_type" -> "Loại hình LĐ"
+                "first_work_date" -> "Ngày bắt đầu"
+                "leave_date" -> "Ngày nghỉ"
+                "leave_reason_text" -> "Lý do nghỉ"
+                else -> when {
+                    lower.endsWith("_id") || lower.endsWith("_hash") || lower.endsWith("_ref") -> null
+                    PURE_TECHNICAL_KEY_REGEX.matches(lower) && lower.contains('_') -> "Thông tin khác"
+                    else -> key
+                }
+            }
+            if (!label.isNullOrBlank()) result.add(label)
+        }
+        return result.toList()
+    }
+
+    fun formatRevisionReasonUi(source: String?, reasonNote: String?): String? {
+        val raw = reasonNote?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (isSystemRevision(source, raw)) {
+            return "Đồng bộ hồ sơ từ dữ liệu hệ thống cũ"
+        }
+        val cleaned = TECHNICAL_PAREN_RUN_ID_REGEX.replace(raw, "").trim()
+        return cleaned.ifEmpty { null }
+    }
+
     fun parseCccdReviewQueueResponse(json: JSONObject): CccdReviewQueuePage {
         val scopeKind = json.optString("scope_kind", "own").trim()
         val statusFilter = json.optString("status_filter", "NEEDS_REVIEW").trim()

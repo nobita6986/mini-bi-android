@@ -69,7 +69,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -4296,8 +4295,7 @@ internal fun WorkerOperationsRowCard(
     val metaLine = listOfNotNull(primaryCode, sourceBadgeLabel, laborPart, ctvPart, recruiterPart, datePart)
         .joinToString(" · ")
 
-    val hasOverflowAction = actions.directEdit || actions.proposeChange
-    var moreMenuExpanded by remember(worker.entryId) { mutableStateOf(false) }
+    val canQuickEdit = actions.directEdit || actions.proposeChange
 
     val cardModifier = Modifier
         .fillMaxWidth()
@@ -4368,62 +4366,40 @@ internal fun WorkerOperationsRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (hasOverflowAction) {
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !isDirectEditLoading) {
-                                        moreMenuExpanded = true
-                                    }
-                                    .testTag("worker_more_actions_${worker.entryId}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isDirectEditLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.MoreVert,
-                                        contentDescription = "Thao tác hồ sơ",
-                                        tint = SemanticColors.TextMuted,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                    if (canQuickEdit) {
+                        val editTag = if (actions.directEdit) {
+                            "worker_direct_edit_${worker.entryId}"
+                        } else {
+                            "worker_propose_${worker.entryId}"
+                        }
+                        val editContentDescription = if (actions.directEdit) {
+                            "Sửa trực tiếp"
+                        } else {
+                            "Đề xuất thay đổi"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isDirectEditLoading) {
+                                    if (actions.directEdit) onDirectEdit() else onProposeChange()
                                 }
-                            }
-                            DropdownMenu(
-                                expanded = moreMenuExpanded,
-                                onDismissRequest = { moreMenuExpanded = false }
-                            ) {
-                                if (actions.directEdit) {
-                                    DropdownMenuItem(
-                                        text = { Text("Sửa trực tiếp") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        },
-                                        onClick = {
-                                            moreMenuExpanded = false
-                                            onDirectEdit()
-                                        },
-                                        modifier = Modifier.testTag("worker_direct_edit_${worker.entryId}")
-                                    )
-                                } else if (actions.proposeChange) {
-                                    DropdownMenuItem(
-                                        text = { Text("Đề xuất thay đổi") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        },
-                                        onClick = {
-                                            moreMenuExpanded = false
-                                            onProposeChange()
-                                        },
-                                        modifier = Modifier.testTag("worker_propose_${worker.entryId}")
-                                    )
-                                }
+                                .testTag(editTag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isDirectEditLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = editContentDescription,
+                                    tint = SemanticColors.TextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
@@ -4843,8 +4819,8 @@ internal fun WorkerEntryDetailDialog(
                             Text(
                                 text = when {
                                     workerProfileLoading -> "Đang tải lịch sử chỉnh sửa…"
-                                    revisions.isEmpty() -> "Chưa có bản ghi chỉnh sửa định danh"
-                                    else -> "${revisions.size} lần cập nhật định danh gốc"
+                                    revisions.isEmpty() -> "Chưa có lịch sử chỉnh sửa"
+                                    else -> "${revisions.size} lần cập nhật"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextSecondary
@@ -4859,7 +4835,14 @@ internal fun WorkerEntryDetailDialog(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 revisions.take(15).forEach { rev ->
                                     val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(rev.createdAt)
-                                    val fieldsText = rev.changedFields.joinToString(", ").ifBlank { "—" }
+                                    val sourceLabel = DirectEntryContract.formatRevisionSourceLabel(
+                                        source = rev.source,
+                                        reasonNote = rev.reasonNote,
+                                        version = rev.version
+                                    )
+                                    val friendlyFields = DirectEntryContract.formatRevisionChangedFieldsUi(rev.changedFields)
+                                    val friendlyReason = DirectEntryContract.formatRevisionReasonUi(rev.source, rev.reasonNote)
+                                    val isSystemSync = DirectEntryContract.isSystemRevision(rev.source, rev.reasonNote)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -4868,19 +4851,30 @@ internal fun WorkerEntryDetailDialog(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
-                                            text = "v${rev.version} · ${rev.source.ifBlank { "Cập nhật" }}${if (timeUi.isNotBlank()) " · $timeUi" else ""}",
+                                            text = "Lần ${rev.version} · $sourceLabel${if (timeUi.isNotBlank()) " · $timeUi" else ""}",
                                             style = MaterialTheme.typography.labelSmall.tabularNums(),
                                             fontWeight = FontWeight.SemiBold,
                                             color = SemanticColors.TextPrimary
                                         )
                                         Text(
-                                            text = "Trường thay đổi: $fieldsText",
+                                            text = if (friendlyFields.isNotEmpty()) {
+                                                "Đã cập nhật: ${friendlyFields.joinToString(", ")}"
+                                            } else {
+                                                "Đã cập nhật thông tin hồ sơ"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SemanticColors.TextSecondary
                                         )
-                                        if (!rev.reasonNote.isNullOrBlank()) {
+                                        if (!rev.actorDisplayName.isNullOrBlank()) {
                                             Text(
-                                                text = "Lý do: ${rev.reasonNote}",
+                                                text = "Người thực hiện: ${rev.actorDisplayName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.TextSecondary
+                                            )
+                                        }
+                                        if (!friendlyReason.isNullOrBlank()) {
+                                            Text(
+                                                text = "${if (isSystemSync) "Ghi chú" else "Lý do"}: $friendlyReason",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = SemanticColors.TextPrimary
                                             )

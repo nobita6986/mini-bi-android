@@ -4263,4 +4263,57 @@ class DirectEntryAndWorkerContractTest {
             vm.cancelScopeForTest()
         }
     }
+
+    @Test
+    fun `worker revision history formatter hides technical backfill noise and translates fields to plain Vietnamese`() {
+        val backfillReason =
+            "Phase 6 backfill apply (phase6-rehearsal-run3-reapply, run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)"
+        assertTrue(DirectEntryContract.isSystemRevision("", backfillReason))
+        assertEquals("Đồng bộ từ hệ thống", DirectEntryContract.formatRevisionSourceLabel("", backfillReason, version = 1))
+        assertEquals(
+            "Đồng bộ hồ sơ từ dữ liệu hệ thống cũ",
+            DirectEntryContract.formatRevisionReasonUi("", backfillReason)
+        )
+        assertEquals(
+            listOf(
+                "Mã NLĐ",
+                "Số CCCD",
+                "Họ và tên",
+                "Ngày sinh",
+                "Giới tính",
+                "Số điện thoại",
+                "Địa chỉ",
+                "Ngày cấp CCCD",
+                "Nơi cấp CCCD"
+            ),
+            DirectEntryContract.formatRevisionChangedFieldsUi(
+                listOf(
+                    "worker_code",
+                    "identity_status",
+                    "national_id_normalized",
+                    "national_id",
+                    "national_id_kind",
+                    "display_name",
+                    "date_of_birth",
+                    "gender",
+                    "phone",
+                    "address",
+                    "national_id_issued_at",
+                    "national_id_issued_place",
+                    "profile_candidate_id"
+                )
+            )
+        )
+
+        assertFalse(DirectEntryContract.isSystemRevision("PRIVILEGED_EDIT", "Khách báo đổi SĐT"))
+        assertEquals("Sửa trực tiếp", DirectEntryContract.formatRevisionSourceLabel("PRIVILEGED_EDIT", "Khách báo đổi SĐT", 2))
+        assertEquals("Khách báo đổi SĐT", DirectEntryContract.formatRevisionReasonUi("PRIVILEGED_EDIT", "Khách báo đổi SĐT"))
+        assertEquals(
+            "Cập nhật theo yêu cầu",
+            DirectEntryContract.formatRevisionReasonUi(
+                "INTAKE_EDIT",
+                "Cập nhật theo yêu cầu (run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)"
+            )
+        )
+    }
 }
