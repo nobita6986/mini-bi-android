@@ -285,6 +285,11 @@ class HomeAndCrmBatch1UiRobolectricTest {
         assertTrue("50% / 50% equal width", abs(tab1Bounds.width - tab2Bounds.width) <= 2.5f)
         assertTrue("0px horizontal overflow at 360dp", tab2Bounds.right <= rootBounds.right + 0.5f)
 
+        // 2b. Verify hero subtitle shows Bio (`profile_banner.job_title`) matching Web BI instead of legacy priority count
+        composeTestRule.onNodeWithTag("home_hero_bio").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Trưởng nhóm", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("nhóm việc ưu tiên cao", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
         // 3. Card 0 mandatory copy & read-only profile sheet (`GET /api/hrp-profiles/me`)
         composeTestRule.onNodeWithTag("home_card_profile_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_profile_banner_open_button").performClick()
@@ -922,5 +927,183 @@ class HomeAndCrmBatch1UiRobolectricTest {
         composeTestRule.onNodeWithTag("login_type_PARTNER").assertDoesNotExist()
         composeTestRule.onNodeWithText("Vendor / CTV").assertDoesNotExist()
         composeTestRule.onNodeWithText("Đối tác", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun `hrp profile self-edit UI - tapping Add Bio opens edit form, PATCHes personal info and updates Home Bio immediately`() {
+        val personId = "66666666-1111-4222-8333-444444444444"
+        var currentBio: String? = null
+        var currentPhone: String? = null
+        var currentVersion = 2
+        var patchCalls = 0
+        fun okJson(body: String): MockResponse =
+            MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(body)
+
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") -> okJson(
+                        """
+                        {
+                          "ok": true,
+                          "authenticated": true,
+                          "actor": {
+                            "app_user_id": "11111111-2222-4333-8444-555555555555",
+                            "display_name": "Nguyễn Thị Mây",
+                            "enabled": true,
+                            "capabilities": ["entry_read"],
+                            "scopes": [{"kind": "own", "reference": "own", "valid_from": "2026-01-01", "valid_to": null}],
+                            "allowed_worker_tabs": ["managed"]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                    path.startsWith("/api/crm/access") -> okJson("""{"ok":true,"data":{"can_access":false,"can_operate":false,"can_manage":false,"can_admin":false,"can_view_bod":false}}""")
+                    path.startsWith("/api/home/summary") -> {
+                        val bioJson = currentBio?.let { "\"$it\"" } ?: "null"
+                        val missingJson = if (currentBio == null) """["phone","job_title"]""" else "[]"
+                        val missingCount = if (currentBio == null) 2 else 0
+                        okJson(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "generated_at": "2026-12-14T04:00:00Z",
+                                "today_vn": "2026-12-14",
+                                "actor": {
+                                  "app_user_id": "11111111-2222-4333-8444-555555555555",
+                                  "display_name": "Nguyễn Thị Mây",
+                                  "person_id": "$personId",
+                                  "recruiter_id": null,
+                                  "employee_code": "HRP0065"
+                                },
+                                "capabilities": {
+                                  "has_recruitment_reporting_scope": false,
+                                  "can_access_leave": true,
+                                  "allowed_worker_tabs": ["managed"]
+                                },
+                                "cards_status": { "profile_banner": "ok" },
+                                "profile_banner": {
+                                  "profile_state": "LINKED",
+                                  "read_only": false,
+                                  "href": "/profile",
+                                  "missing_fields": $missingJson,
+                                  "missing_count": $missingCount,
+                                  "is_complete": ${missingCount == 0},
+                                  "person_id": "$personId",
+                                  "employee_code": "HRP0065",
+                                  "job_title": $bioJson
+                                }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    }
+                    request.method == "GET" && path == "/api/hrp-profiles/me" -> {
+                        val bioJson = currentBio?.let { "\"$it\"" } ?: "null"
+                        val phoneJson = currentPhone?.let { "\"$it\"" } ?: "null"
+                        okJson(
+                            """
+                            {
+                              "ok": true,
+                              "profile": {
+                                "profile_state": "LINKED",
+                                "viewer_mode": "SELF",
+                                "can_edit_fields": true,
+                                "guidance": null,
+                                "person": {
+                                  "person_id": "$personId",
+                                  "employee_code": "HRP0065",
+                                  "full_name": "Nguyễn Thị Mây",
+                                  "status": "ACTIVE",
+                                  "phone": $phoneJson,
+                                  "contact_email": null,
+                                  "address": null,
+                                  "job_title": $bioJson,
+                                  "version": $currentVersion,
+                                  "missing_fields": ${if (currentBio == null) """["phone","job_title"]""" else "[]"}
+                                },
+                                "employment_dates": { "joined_on": "2026-01-10", "leave_employment_status": "OFFICIAL" },
+                                "account": { "app_user_id": "11111111-2222-4333-8444-555555555555", "display_name": "Nguyễn Thị Mây" },
+                                "organization_and_projects": { "active_department": { "name": "Phòng Tuyển dụng" } }
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    }
+                    request.method == "PATCH" && path == "/api/hrp-profiles/$personId" -> {
+                        val body = JSONObject(request.body.readUtf8())
+                        patchCalls += 1
+                        currentBio = body.optString("job_title", "").takeIf { it.isNotBlank() }
+                        currentPhone = body.optString("phone", "").takeIf { it.isNotBlank() }
+                        currentVersion += 1
+                        okJson(
+                            """
+                            {
+                              "ok": true,
+                              "replayed": false,
+                              "person_id": "$personId",
+                              "version": $currentVersion,
+                              "phone": ${currentPhone?.let { "\"$it\"" } ?: "null"},
+                              "contact_email": null,
+                              "address": null,
+                              "job_title": ${currentBio?.let { "\"$it\"" } ?: "null"},
+                              "updated_at": "2026-12-14T04:15:00Z",
+                              "audit_event_id": "88888888-1111-4222-8333-444444444444"
+                            }
+                            """.trimIndent()
+                        )
+                    }
+                    else -> okJson("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+
+        val (vm, _, _) = setupTestEnv(dispatcher)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(viewModel = vm)
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && vm.currentActor.value != null
+        }
+        composeTestRule.runOnIdle { vm.navigateTo(MainDestination.DASHBOARD) }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.homeSummary.value != null
+        }
+        composeTestRule.waitForIdle()
+
+        // Shows "+ Thêm Bio cá nhân…" under name and editable Card 0 copy (not read-only banner)
+        composeTestRule.onNodeWithTag("home_hero_bio").assertIsDisplayed()
+        composeTestRule.onNodeWithText("+ Thêm Bio cá nhân…").assertIsDisplayed()
+        composeTestRule.onNodeWithText(MANDATORY_PROFILE_READ_ONLY_COPY).assertDoesNotExist()
+
+        // Tapping "+ Thêm Bio cá nhân…" opens profile sheet directly in Edit Mode
+        composeTestRule.onNodeWithTag("home_hero_bio").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.hrpProfileDetail.value?.canEditFields == true
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("hrp_profile_edit_form").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("hrp_profile_edit_bio").performTextReplacement("Trưởng nhóm Tuyển dụng")
+        composeTestRule.onNodeWithTag("hrp_profile_edit_phone").performTextReplacement("0912345678")
+        composeTestRule.onNodeWithTag("hrp_profile_save_button").performScrollTo().performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            patchCalls == 1 && !vm.hrpProfileSaving.value
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("hrp_profile_save_success").assertIsDisplayed()
+        assertEquals("Trưởng nhóm Tuyển dụng", vm.homeSummary.value?.profileBanner?.jobTitle)
+        assertEquals("0912345678", vm.hrpProfileDetail.value?.person?.phone)
     }
 }

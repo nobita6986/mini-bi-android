@@ -110,6 +110,10 @@ fun DashboardScreen(
     val hrpProfileSheetOpen by viewModel.hrpProfileSheetOpen.collectAsStateWithLifecycle()
     val hrpProfileDetail by viewModel.hrpProfileDetail.collectAsStateWithLifecycle()
     val hrpProfileLoading by viewModel.hrpProfileLoading.collectAsStateWithLifecycle()
+    val hrpProfileStartInEditMode by viewModel.hrpProfileStartInEditMode.collectAsStateWithLifecycle()
+    val hrpProfileSaving by viewModel.hrpProfileSaving.collectAsStateWithLifecycle()
+    val hrpProfileSaveError by viewModel.hrpProfileSaveError.collectAsStateWithLifecycle()
+    val hrpProfileSaveSuccess by viewModel.hrpProfileSaveSuccess.collectAsStateWithLifecycle()
     val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
     val generalOverview by viewModel.generalOverview.collectAsStateWithLifecycle()
     val generalOverviewLoading by viewModel.generalOverviewLoading.collectAsStateWithLifecycle()
@@ -173,7 +177,21 @@ fun DashboardScreen(
             banner = homeSummary?.profileBanner,
             detail = hrpProfileDetail,
             loading = hrpProfileLoading,
-            onDismiss = { viewModel.closeMyHrpProfileSheet() }
+            onDismiss = { viewModel.closeMyHrpProfileSheet() },
+            initialEditMode = hrpProfileStartInEditMode,
+            saving = hrpProfileSaving,
+            saveError = hrpProfileSaveError,
+            saveSuccess = hrpProfileSaveSuccess,
+            onClearFeedback = { viewModel.clearMyHrpProfileFeedback() },
+            onSaveFields = { phone, email, address, bio, onSaved ->
+                viewModel.saveMyHrpProfileFields(
+                    phoneInput = phone,
+                    contactEmailInput = email,
+                    addressInput = address,
+                    jobTitleInput = bio,
+                    onSaved = onSaved
+                )
+            }
         )
     }
 }

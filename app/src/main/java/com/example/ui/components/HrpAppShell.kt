@@ -1,8 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -56,7 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,76 +190,70 @@ fun <T> HrpShellBottomBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     items.forEach { item ->
-                        val selected = selectedId == item.id
-                        val pillColor by animateColorAsState(
-                            targetValue = if (selected) {
+                        key(item.route) {
+                            val selected = selectedId == item.id
+                            val pillColor = if (selected) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
-                                Color.Transparent
-                            },
-                            animationSpec = tween(durationMillis = 180),
-                            label = "bottom_nav_pill_${item.route}"
-                        )
-                        val itemTint by animateColorAsState(
-                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0f)
+                            }
+                            val itemTint = if (selected) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            animationSpec = tween(durationMillis = 180),
-                            label = "bottom_nav_tint_${item.route}"
-                        )
-                        val interactionSource = remember(item.route) { MutableInteractionSource() }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .selectable(
-                                    selected = selected,
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    onClick = {
-                                        HrpHaptics.tick(hapticFeedback)
-                                        onSelect(item.id)
-                                    },
-                                    role = Role.Tab
-                                )
-                                .padding(horizontal = if (isCompactTabBar) 0.dp else 1.dp, vertical = 6.dp)
-                                .testTag("${itemTestTagPrefix}${item.route}"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Box(
+                            }
+                            val interactionSource = remember(item.route) { MutableInteractionSource() }
+                            Column(
                                 modifier = Modifier
-                                    .width(50.dp)
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(pillColor),
-                                contentAlignment = Alignment.Center
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .selectable(
+                                        selected = selected,
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        onClick = {
+                                            HrpHaptics.tick(hapticFeedback)
+                                            onSelect(item.id)
+                                        },
+                                        role = Role.Tab
+                                    )
+                                    .padding(horizontal = if (isCompactTabBar) 0.dp else 1.dp, vertical = 6.dp)
+                                    .testTag("${itemTestTagPrefix}${item.route}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label,
-                                    tint = itemTint,
-                                    modifier = Modifier.size(21.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .width(50.dp)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(pillColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label,
+                                        tint = itemTint,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = if (isCompactTabBar) 10.sp else 11.sp,
+                                        lineHeight = if (isCompactTabBar) 13.sp else 14.sp,
+                                        letterSpacing = if (isCompactTabBar) (-0.3).sp else (-0.2).sp
+                                    ),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = itemTint,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("${labelTestTagPrefix}${item.route}")
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = if (isCompactTabBar) 10.sp else 11.sp,
-                                    lineHeight = if (isCompactTabBar) 13.sp else 14.sp,
-                                    letterSpacing = if (isCompactTabBar) (-0.3).sp else (-0.2).sp
-                                ),
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = itemTint,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.testTag("${labelTestTagPrefix}${item.route}")
-                            )
                         }
                     }
                 }

@@ -69,7 +69,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -409,28 +408,14 @@ fun DirectEntryNewWorkersScreen(
             coroutineScope.launch {
                 val decoded = runCatching { CccdQrDecoder.decodeFromUri(context, uri) }.getOrNull()
                     ?: return@launch
-                val currentIdx = draftRows.indexOfFirst { it.localId == rowId }
-                if (currentIdx < 0) return@launch
-                val before = draftRows[currentIdx]
-                val after = CccdQrDecoder.applyQrPayloadToDraft(
-                    draft = before,
+                val docLabel = if (documentType == "CCCD_FRONT") "CCCD mặt trước" else "CCCD mặt sau"
+                viewModel.applyDecodedCccdQrToDraft(
+                    localId = rowId,
                     qr = decoded,
-                    overwriteExisting = false
+                    overwriteExisting = false,
+                    sourceLabel = docLabel,
+                    actorOverride = actor
                 )
-                if (after != before) {
-                    draftRows[currentIdx] = after
-                    viewModel.persistNewWorkerDraftRows()
-                    if (after.cccd != before.cccd && DirectEntryContract.isValidCccd12(after.cccd)) {
-                        viewModel.scheduleWorkerProfileLookup(
-                            localId = after.localId,
-                            rawCccd = after.cccd,
-                            immediate = true,
-                            actorOverride = actor
-                        )
-                    }
-                    val docLabel = if (documentType == "CCCD_FRONT") "CCCD mặt trước" else "CCCD mặt sau"
-                    viewModel.showBanner("Đã tự động đọc $docLabel (${decoded.cccd12}) và điền các trường còn trống.")
-                }
             }
         }
     }
@@ -757,6 +742,13 @@ fun DirectEntryNewWorkersScreen(
                 onToggleEditPersonalInfo = { enabled ->
                     viewModel.toggleDraftPersonalInfoEdit(row.localId, enabled)
                 },
+                onSetAssignmentMode = { kind, homeEntryId ->
+                    viewModel.setDraftAssignmentMode(
+                        localId = row.localId,
+                        assignmentKind = kind,
+                        loanHomeEntryId = homeEntryId
+                    )
+                },
                 onRemove = {
                     row.allAttachments().forEach { ref -> effectiveDiscardRef(ref) }
                     if (draftRows.size > 1) {
@@ -889,7 +881,11 @@ fun DirectEntryNewWorkersScreen(
 
                 if (validCount == 0) {
                     Text(
-                        text = "Điền các trường có dấu * từ danh mục máy chủ (Dự án, Nguồn tuyển, Người tuyển, CTV nếu chọn CTV, Loại hình LĐ, Ngày bắt đầu DD/MM/YYYY, Số CCCD 12 chữ số) để bật nút Lưu.",
+                        text = if (enforceWorkerIdentity) {
+                            "Bước 1: Quét QR hoặc nhập đủ 12 chữ số CCCD để rà soát hồ sơ → Bước 2: Tạo hồ sơ mới (nếu chưa có) & gán dự án đầy đủ các trường * để bật nút Lưu."
+                        } else {
+                            "Điền các trường có dấu * từ danh mục máy chủ (Số CCCD 12 chữ số, Dự án, Nguồn tuyển, Người tuyển, CTV nếu chọn CTV, Loại hình LĐ, Ngày bắt đầu DD/MM/YYYY) để bật nút Lưu."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = SemanticColors.TextSecondary
                     )
@@ -981,23 +977,12 @@ fun DirectEntryNewWorkersScreen(
         CccdQrScannerDialog(
             onDismiss = { scanningQrRowId = null },
             onDecoded = { qr ->
-                val idx = draftRows.indexOfFirst { it.localId == targetRowId }
-                if (idx >= 0) {
-                    val updated = CccdQrDecoder.applyQrPayloadToDraft(
-                        draft = draftRows[idx],
-                        qr = qr,
-                        overwriteExisting = true
-                    )
-                    draftRows[idx] = updated
-                    viewModel.persistNewWorkerDraftRows()
-                    viewModel.scheduleWorkerProfileLookup(
-                        localId = updated.localId,
-                        rawCccd = updated.cccd,
-                        immediate = true,
-                        actorOverride = actor
-                    )
-                    viewModel.showBanner("Đã quét mã QR CCCD (${qr.cccd12}) và đang tra cứu hồ sơ định danh.")
-                }
+                viewModel.applyDecodedCccdQrToDraft(
+                    localId = targetRowId,
+                    qr = qr,
+                    overwriteExisting = true,
+                    actorOverride = actor
+                )
                 scanningQrRowId = null
             }
         )
@@ -1216,6 +1201,7 @@ private fun WorkerMultiEntryCard(
     onRetryLookup: () -> Unit = {},
     onUnlockCccd: () -> Unit = {},
     onToggleEditPersonalInfo: (Boolean) -> Unit = {},
+    onSetAssignmentMode: (assignmentKind: String, loanHomeEntryId: String?) -> Unit = { _, _ -> },
     onRemove: () -> Unit,
     onPickFile: (documentType: String) -> Unit,
     onPickMultipleImages: (documentType: String) -> Unit = {},
@@ -1226,8 +1212,12 @@ private fun WorkerMultiEntryCard(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val rowValid = draft.isValidForIntake(enforceWorkerIdentity)
-    val personalFieldsReadOnly = draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
-        !draft.editingExistingPersonalInfo
+    val showStep2AndPersonalFlow = !enforceWorkerIdentity ||
+        draft.lookupState == WorkerLookupState.NOT_FOUND ||
+        draft.lookupState == WorkerLookupState.EXISTING_PROFILE
+    val showPersonalInfoFields = !enforceWorkerIdentity ||
+        draft.lookupState == WorkerLookupState.NOT_FOUND ||
+        (draft.lookupState == WorkerLookupState.EXISTING_PROFILE && draft.editingExistingPersonalInfo)
 
     val statusText = when {
         draft.uploadingSlot != null -> "Đang xử lý tệp đính kèm…"
@@ -1313,7 +1303,7 @@ private fun WorkerMultiEntryCard(
         modifier = Modifier
             .fillMaxWidth()
             .hrpCardSurface(
-                borderColor = if (draft.isValid) {
+                borderColor = if (rowValid) {
                     SemanticColors.SuccessBorder
                 } else {
                     SemanticColors.SurfaceBorder.copy(alpha = 0.85f)
@@ -1340,7 +1330,7 @@ private fun WorkerMultiEntryCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
-                        color = if (draft.isValid) {
+                        color = if (rowValid) {
                             SemanticColors.SuccessBg
                         } else {
                             MaterialTheme.colorScheme.primaryContainer
@@ -1350,7 +1340,7 @@ private fun WorkerMultiEntryCard(
                             text = "#$rowNumber",
                             style = MaterialTheme.typography.labelMedium.tabularNums(),
                             fontWeight = FontWeight.Bold,
-                            color = if (draft.isValid) {
+                            color = if (rowValid) {
                                 SemanticColors.SuccessText
                             } else {
                                 MaterialTheme.colorScheme.primary
@@ -1397,175 +1387,28 @@ private fun WorkerMultiEntryCard(
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    SearchableSelectDropdownField(
-                        label = "Dự án *",
-                        selectedLabel = draft.projectDisplay,
-                        placeholder = if (projectOptions.isEmpty()) "Đang chờ danh mục dự án" else "Chọn dự án",
-                        searchPlaceholder = "Nhập tên dự án để tìm nhanh…",
-                        options = projectOptions,
-                        enabled = projectOptions.isNotEmpty(),
-                        onSelect = { opt ->
-                            onUpdate(draft.copy(projectId = opt.id, projectDisplay = opt.label))
-                        },
-                        testTag = "row_${rowNumber}_project"
-                    )
-
-                    KeyedSelectDropdownField(
-                        label = "Nguồn tuyển *",
-                        selectedLabel = draft.effectiveSourceMode?.uiLabel.orEmpty(),
-                        placeholder = "Chọn nguồn tuyển",
-                        options = sourceOptions,
-                        onSelect = { opt ->
-                            val newMode = WorkerSourceMode.valueOf(opt.id)
-                            val prevMode = draft.effectiveSourceMode
-                            val keepExistingHrpRecruiter =
-                                (prevMode == WorkerSourceMode.HRP_DIRECT || prevMode == WorkerSourceMode.CTV) &&
-                                    (newMode == WorkerSourceMode.HRP_DIRECT || newMode == WorkerSourceMode.CTV) &&
-                                    draft.recruiterId.isNotBlank() &&
-                                    catalog?.recruiters?.any {
-                                        it.recruiterId == draft.recruiterId && it.providerType == "hrp"
-                                    } != false
-                            val (nextRecId, nextRecDisplay) = if (keepExistingHrpRecruiter) {
-                                draft.recruiterId to draft.recruiterDisplay
-                            } else {
-                                val matchingRecruiters = catalog?.recruiters
-                                    ?.filter { it.providerType == newMode.wireProviderType }
-                                    .orEmpty()
-                                val suggested = matchingRecruiters.firstOrNull { it.recruiterId == selfRecruiterId }
-                                    ?: matchingRecruiters.firstOrNull()
-                                suggested?.recruiterId.orEmpty() to suggested?.label.orEmpty()
-                            }
-                            val (nextCollabId, nextCollabName) = if (newMode == WorkerSourceMode.CTV) {
-                                draft.collaboratorId to draft.collaboratorDisplayName
-                            } else {
-                                "" to ""
-                            }
-                            onUpdate(
-                                draft.copy(
-                                    sourceMode = newMode,
-                                    providerType = newMode.wireProviderType,
-                                    recruiterId = nextRecId,
-                                    recruiterDisplay = nextRecDisplay,
-                                    collaboratorId = nextCollabId,
-                                    collaboratorDisplayName = nextCollabName
-                                )
-                            )
-                        },
-                        testTag = "row_${rowNumber}_provider"
-                    )
-
-                    SearchableSelectDropdownField(
-                        label = if (draft.effectiveSourceMode == WorkerSourceMode.VENDOR) {
-                            "Vendor tuyển *"
-                        } else {
-                            "NVTD HRP *"
-                        },
-                        selectedLabel = draft.recruiterDisplay,
-                        placeholder = if (draft.effectiveSourceMode == null) {
-                            "Chọn Nguồn tuyển trước"
-                        } else {
-                            "Chọn hoặc nhập tên người tuyển"
-                        },
-                        searchPlaceholder = "Nhập tên, mã nhân sự hoặc nhóm để tìm nhanh…",
-                        options = recruiterOptions,
-                        enabled = draft.effectiveSourceMode != null && recruiterOptions.isNotEmpty(),
-                        onSelect = { opt ->
-                            onUpdate(draft.copy(recruiterId = opt.id, recruiterDisplay = opt.label))
-                        },
-                        testTag = "row_${rowNumber}_recruiter"
-                    )
-
-                    if (draft.effectiveSourceMode == WorkerSourceMode.CTV) {
-                        val selectedCollabLabel = draft.collaboratorDisplayName.ifBlank { draft.collaboratorId }
-                        SearchableSelectDropdownField(
-                            label = "Cộng tác viên (CTV) *",
-                            selectedLabel = selectedCollabLabel,
-                            placeholder = when {
-                                catalog != null && !catalog.supportsCollaborators ->
-                                    "Máy chủ hiện tại chưa hỗ trợ CTV"
-                                collaboratorOptions.isEmpty() ->
-                                    "Chưa có CTV đang hoạt động"
-                                else ->
-                                    "Chọn hoặc nhập tên CTV"
-                            },
-                            searchPlaceholder = "Nhập tên CTV để tìm nhanh…",
-                            options = collaboratorOptions,
-                            enabled = collaboratorOptions.isNotEmpty(),
-                            onSelect = { opt ->
-                                onUpdate(
-                                    draft.copy(
-                                        collaboratorId = opt.id,
-                                        collaboratorDisplayName = opt.label
-                                    )
-                                )
-                            },
-                            testTag = "row_${rowNumber}_collaborator"
-                        )
-                        if (catalog != null && !catalog.supportsCollaborators) {
-                            Text(
-                                text = "Máy chủ hiện tại chưa bật danh mục CTV. Vui lòng chọn HRP trực tiếp/Vendor hoặc giữ nháp.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SemanticColors.ErrorText
-                            )
-                        }
-                    }
-
-                    KeyedSelectDropdownField(
-                        label = "Loại hình LĐ *",
-                        selectedLabel = draft.laborTypeDisplay,
-                        placeholder = if (laborTypeOptions.isEmpty()) "Đang chờ danh mục loại hình" else "Chọn loại hình LĐ",
-                        options = laborTypeOptions,
-                        enabled = laborTypeOptions.isNotEmpty(),
-                        onSelect = { opt ->
-                            onUpdate(draft.copy(laborTypeKey = opt.id, laborTypeDisplay = opt.label))
-                        },
-                        testTag = "row_${rowNumber}_labor_type"
-                    )
-
-                    val startDateInvalid = draft.firstWorkDateUi.isNotBlank() &&
-                        !DirectEntryContract.isValidUiOrIsoDate(draft.firstWorkDateUi)
                     val cccdInvalid = draft.cccd.isNotEmpty() &&
                         !DirectEntryContract.isValidCccd12(draft.cccd)
 
-                    OutlinedTextField(
-                        value = draft.firstWorkDateUi,
-                        onValueChange = { onUpdate(draft.copy(firstWorkDateUi = sanitizeSingleLineInput(it, 10))) },
-                        label = { Text("Ngày bắt đầu làm việc *") },
-                        placeholder = { Text("DD/MM/YYYY") },
-                        textStyle = LocalTextStyle.current.tabularNums(),
-                        isError = startDateInvalid,
-                        supportingText = if (startDateInvalid) {
-                            { Text("Nhập đúng ngày thực tế định dạng DD/MM/YYYY") }
-                        } else null,
-                        singleLine = true,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("row_${rowNumber}_start_date")
-                    )
-
-                    KeyedSelectDropdownField(
-                        label = "Trạng thái làm việc",
-                        selectedLabel = draft.employmentStatusUi,
-                        placeholder = "Đang làm",
-                        options = ENTRY_STATUS_OPTIONS.map { DropdownOptionItem(it, it) },
-                        onSelect = { opt -> onUpdate(draft.copy(employmentStatusUi = opt.id)) },
-                        testTag = "row_${rowNumber}_status"
-                    )
-
+                    // ================================================================
+                    // BƯỚC 1: Quét QR hoặc nhập 12 chữ số CCCD & Rà soát hồ sơ
+                    // ================================================================
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Thông tin CCCD & cá nhân",
+                            text = "Bước 1 · Tra cứu CCCD (12 chữ số)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         OutlinedButton(
                             onClick = onScanQrClick,
+                            enabled = !draft.cccdLocked,
                             shape = RoundedCornerShape(HrpDesignTokens.RadiusXS),
                             border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1621,6 +1464,25 @@ private fun WorkerMultiEntryCard(
                     )
 
                     when (draft.lookupState) {
+                        WorkerLookupState.IDLE -> {
+                            if (enforceWorkerIdentity) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SemanticColors.SurfaceSubtle,
+                                    border = BorderStroke(1.dp, SemanticColors.SurfaceBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("row_${rowNumber}_lookup_idle")
+                                ) {
+                                    Text(
+                                        text = "Quét mã QR hoặc nhập đủ 12 chữ số CCCD để hệ thống rà soát hồ sơ trước khi tạo mới hoặc gán dự án.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextSecondary,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
                         WorkerLookupState.LOADING -> {
                             Row(
                                 modifier = Modifier
@@ -1639,140 +1501,6 @@ private fun WorkerMultiEntryCard(
                                 )
                             }
                         }
-                        WorkerLookupState.EXISTING_PROFILE -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .hrpMutedTile(
-                                        cornerRadius = 10.dp,
-                                        containerColor = SemanticColors.SuccessBg
-                                    )
-                                    .padding(10.dp)
-                                    .testTag("row_${rowNumber}_lookup_existing"),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Đã tìm thấy hồ sơ: ${draft.fullName} · ${draft.workerCode ?: ""}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SemanticColors.SuccessText
-                                )
-                                if (draft.lookupActiveEpisodes.isNotEmpty()) {
-                                    val activeSummary = draft.lookupActiveEpisodes.joinToString(", ") { ep ->
-                                        val proj = ep.projectName?.takeIf { it.isNotBlank() } ?: ep.projectId
-                                        "$proj (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)})"
-                                    }
-                                    Text(
-                                        text = "Đợt đang hoạt động: $activeSummary",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SemanticColors.TextPrimary
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    HrpTonalChip(
-                                        label = if (draft.editingExistingPersonalInfo) "Đang sửa thông tin cá nhân" else "Sửa thông tin cá nhân",
-                                        selected = draft.editingExistingPersonalInfo,
-                                        showSelectedCheck = true,
-                                        onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
-                                        testTag = "row_${rowNumber}_toggle_edit_personal"
-                                    )
-                                }
-                                if (draft.lookupLoanHomeCandidates.isNotEmpty()) {
-                                    HorizontalDivider(color = SemanticColors.SurfaceBorder)
-                                    Text(
-                                        text = "Hình thức phân công dự án",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SemanticColors.TextPrimary
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.testTag("row_${rowNumber}_assignment_mode_selector")
-                                    ) {
-                                        HrpTonalChip(
-                                            label = "Chuyển dự án chính thức",
-                                            selected = !draft.isTemporaryLoanAssignment,
-                                            showSelectedCheck = true,
-                                            onClick = {
-                                                onUpdate(
-                                                    draft.copy(
-                                                        assignmentKind = "STANDARD",
-                                                        loanHomeEntryId = null
-                                                    )
-                                                )
-                                            },
-                                            testTag = "row_${rowNumber}_mode_standard"
-                                        )
-                                        HrpTonalChip(
-                                            label = "Tăng cường tạm thời",
-                                            selected = draft.isTemporaryLoanAssignment,
-                                            showSelectedCheck = true,
-                                            onClick = {
-                                                val singleHomeId = if (draft.lookupLoanHomeCandidates.size == 1) {
-                                                    draft.lookupLoanHomeCandidates.first().entryId
-                                                } else {
-                                                    draft.loanHomeEntryId
-                                                }
-                                                onUpdate(
-                                                    draft.copy(
-                                                        assignmentKind = "TEMPORARY_LOAN",
-                                                        loanHomeEntryId = singleHomeId,
-                                                        sourceMode = WorkerSourceMode.HRP_DIRECT,
-                                                        providerType = "hrp",
-                                                        collaboratorId = "",
-                                                        collaboratorDisplayName = "",
-                                                        employmentStatusUi = "Đang làm"
-                                                    )
-                                                )
-                                            },
-                                            testTag = "row_${rowNumber}_mode_temporary_loan"
-                                        )
-                                    }
-                                    if (draft.isTemporaryLoanAssignment) {
-                                        Text(
-                                            text = "Áp dụng cho lao động nội bộ HRP đang làm việc (ON). Không tính trùng KPI 30 ngày.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = SemanticColors.InfoText
-                                        )
-                                        if (draft.lookupLoanHomeCandidates.size > 1) {
-                                            val selectedCandidate = draft.lookupLoanHomeCandidates.firstOrNull {
-                                                it.entryId == draft.loanHomeEntryId
-                                            }
-                                            KeyedSelectDropdownField(
-                                                label = "Dự án chính (cho mượn) *",
-                                                selectedLabel = selectedCandidate?.let {
-                                                    "${it.projectName ?: it.projectId} (${DirectEntryContract.isoDateToUiDate(it.firstWorkDate)})"
-                                                }.orEmpty(),
-                                                placeholder = "Chọn đúng dự án chính đang hoạt động",
-                                                options = draft.lookupLoanHomeCandidates.map { cand ->
-                                                    DropdownOptionItem(
-                                                        id = cand.entryId,
-                                                        label = "${cand.projectName ?: cand.projectId} (${DirectEntryContract.isoDateToUiDate(cand.firstWorkDate)})"
-                                                    )
-                                                },
-                                                onSelect = { opt ->
-                                                    onUpdate(draft.copy(loanHomeEntryId = opt.id))
-                                                },
-                                                testTag = "row_${rowNumber}_loan_home_picker"
-                                            )
-                                        } else {
-                                            val onlyCand = draft.lookupLoanHomeCandidates.first()
-                                            Text(
-                                                text = "Dự án chính: ${onlyCand.projectName ?: onlyCand.projectId} (từ ${DirectEntryContract.isoDateToUiDate(onlyCand.firstWorkDate)})",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = SemanticColors.TextPrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         WorkerLookupState.NOT_FOUND -> {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -1783,28 +1511,163 @@ private fun WorkerMultiEntryCard(
                                     .testTag("row_${rowNumber}_lookup_not_found")
                             ) {
                                 Text(
-                                    text = draft.lookupMessage ?: "Chưa có hồ sơ với CCCD này — Tạo hồ sơ mới.",
+                                    text = "Chưa có hồ sơ với CCCD này — nhập thông tin cá nhân để tạo hồ sơ mới.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SemanticColors.InfoText,
                                     modifier = Modifier.padding(10.dp)
                                 )
                             }
                         }
+                        WorkerLookupState.EXISTING_PROFILE -> {
+                            val summaryFullName = draft.fullName.trim()
+                                .ifBlank { draft.lookupBaselineFullName.orEmpty().trim() }
+                            val summaryCccd = draft.cccd.trim()
+                                .ifBlank { draft.lookupNationalIdMasked.orEmpty().trim() }
+                            val summaryPhone = when {
+                                draft.phone.isNotBlank() -> draft.phone.trim()
+                                draft.isLookupPhoneMasked -> draft.lookupMaskedPhoneDisplay ?: "Đã ẩn"
+                                else -> draft.lookupBaselinePhone?.trim()?.takeIf { it.isNotEmpty() }
+                            }
+                            val summaryMeta = listOfNotNull(
+                                draft.birthDateUi.trim().takeIf { it.isNotEmpty() }?.let { "NS: $it" },
+                                draft.genderUi.trim().takeIf { it.isNotEmpty() },
+                                summaryPhone?.let { "SĐT: $it" }
+                            ).joinToString(" · ")
+                            val summaryIssue = listOfNotNull(
+                                draft.cccdIssueDateUi.trim().takeIf { it.isNotEmpty() }?.let { "Ngày cấp: $it" },
+                                draft.cccdIssuePlace.trim().takeIf { it.isNotEmpty() }?.let { "Nơi cấp: $it" }
+                            ).joinToString(" · ")
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SemanticColors.SuccessBg,
+                                border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("row_${rowNumber}_lookup_existing")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Đã tìm thấy hồ sơ gốc",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SemanticColors.SuccessText
+                                        )
+                                        draft.workerCode?.takeIf { it.isNotBlank() }?.let { code ->
+                                            HrpStatusBadge(
+                                                text = code,
+                                                containerColor = SemanticColors.SurfaceLight,
+                                                contentColor = SemanticColors.SuccessText
+                                            )
+                                        }
+                                    }
+                                    if (summaryFullName.isNotEmpty()) {
+                                        Text(
+                                            text = summaryFullName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    if (summaryCccd.isNotEmpty()) {
+                                        Text(
+                                            text = "CCCD: $summaryCccd",
+                                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    if (summaryMeta.isNotEmpty()) {
+                                        Text(
+                                            text = summaryMeta,
+                                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    draft.address.trim().takeIf { it.isNotEmpty() }?.let { addr ->
+                                        Text(
+                                            text = "Địa chỉ: $addr",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    if (summaryIssue.isNotEmpty()) {
+                                        Text(
+                                            text = summaryIssue,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    if (draft.lookupActiveEpisodes.isNotEmpty()) {
+                                        val activeSummary = draft.lookupActiveEpisodes.joinToString(", ") { ep ->
+                                            val proj = ep.projectName?.takeIf { it.isNotBlank() } ?: ep.projectId
+                                            "$proj (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)})"
+                                        }
+                                        Text(
+                                            text = "Đợt đang hoạt động: $activeSummary",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        HrpTonalChip(
+                                            label = if (draft.editingExistingPersonalInfo) {
+                                                "Đang sửa thông tin cá nhân"
+                                            } else {
+                                                "Sửa thông tin cá nhân"
+                                            },
+                                            selected = draft.editingExistingPersonalInfo,
+                                            showSelectedCheck = true,
+                                            onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
+                                            testTag = "row_${rowNumber}_toggle_edit_personal"
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         WorkerLookupState.NEEDS_RECONCILIATION -> {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = SemanticColors.WarningBg,
-                                border = BorderStroke(1.dp, SemanticColors.WarningText.copy(alpha = 0.4f)),
+                                border = BorderStroke(1.dp, SemanticColors.WarningBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("row_${rowNumber}_lookup_reconciliation")
                             ) {
-                                Text(
-                                    text = draft.lookupMessage ?: "Số CCCD đang cần đối soát định danh trước khi tiếp tục.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SemanticColors.WarningText,
-                                    modifier = Modifier.padding(10.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = draft.lookupMessage ?: "Số CCCD đang cần đối soát định danh trước khi tiếp tục.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.WarningText,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = onRetryLookup,
+                                        modifier = Modifier.testTag("row_${rowNumber}_retry_lookup_button")
+                                    ) {
+                                        Text("Thử lại", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                         WorkerLookupState.NETWORK_ERROR -> {
@@ -1838,288 +1701,569 @@ private fun WorkerMultiEntryCard(
                                 }
                             }
                         }
-                        WorkerLookupState.IDLE -> Unit
                     }
 
-                    OutlinedTextField(
-                        value = draft.fullName,
-                        onValueChange = {
-                            if (!personalFieldsReadOnly) {
-                                onUpdate(draft.copy(fullName = sanitizeSingleLineInput(it, 256)))
-                            }
-                        },
-                        readOnly = personalFieldsReadOnly,
-                        label = {
-                            Text(
-                                if (enforceWorkerIdentity && draft.lookupState == WorkerLookupState.NOT_FOUND) {
-                                    "Họ và tên *"
-                                } else {
-                                    "Họ và tên"
-                                }
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                if (enforceWorkerIdentity) {
-                                    "Bắt buộc nhập khi tạo hồ sơ định danh mới"
-                                } else {
-                                    "Không bắt buộc (hệ thống tự điền từ QR CCCD nếu để trống)"
-                                }
-                            )
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("row_${rowNumber}_full_name")
-                    )
-
-                    KeyedSelectDropdownField(
-                        label = "Giới tính",
-                        selectedLabel = draft.genderUi,
-                        placeholder = "",
-                        options = listOf(DropdownOptionItem("", "— Để trống —")) +
-                            GENDER_OPTIONS.map { DropdownOptionItem(it, it) },
-                        enabled = !personalFieldsReadOnly,
-                        onSelect = { opt -> onUpdate(draft.copy(genderUi = opt.id)) },
-                        testTag = "row_${rowNumber}_gender"
-                    )
-
-                    val draftPhoneMasked = draft.isLookupPhoneMasked
-                    OutlinedTextField(
-                        value = draft.phone,
-                        onValueChange = {
-                            if (!personalFieldsReadOnly) {
-                                onUpdate(draft.copy(phone = sanitizePhoneInput(it)))
-                            }
-                        },
-                        readOnly = personalFieldsReadOnly,
-                        label = { Text("Số điện thoại") },
-                        placeholder = {
-                            Text(
-                                if (draftPhoneMasked) {
-                                    "Đã ẩn (${draft.lookupMaskedPhoneDisplay ?: "***"}) — nhập số mới nếu cần đổi"
-                                } else {
-                                    "09xxxxxxxx"
-                                }
-                            )
-                        },
-                        supportingText = if (draftPhoneMasked) {
-                            { Text("Để trống để giữ nguyên số điện thoại hiện tại.") }
+                    // ================================================================
+                    // THÔNG TIN CÁ NHÂN (Branch A: NOT_FOUND / Branch B khi bấm Sửa / Legacy)
+                    // ================================================================
+                    if (showPersonalInfoFields) {
+                        val personalSectionTitle = when {
+                            draft.lookupState == WorkerLookupState.NOT_FOUND ->
+                                "Tạo hồ sơ gốc mới (Thông tin cá nhân)"
+                            draft.lookupState == WorkerLookupState.EXISTING_PROFILE ->
+                                "Chỉnh sửa thông tin cá nhân"
+                            else ->
+                                "Thông tin cá nhân"
+                        }
+                        val birthDateInvalid = draft.birthDateUi.isNotBlank() && if (enforceWorkerIdentity) {
+                            !DirectEntryContract.isValidUiOrIsoDate(draft.birthDateUi)
                         } else {
-                            null
-                        },
-                        textStyle = LocalTextStyle.current.tabularNums(),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("row_${rowNumber}_phone")
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .hrpMutedTile()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Ảnh & giấy tờ đính kèm",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = SemanticColors.TextPrimary
-                        )
-                        Text(
-                            text = "Chọn ảnh từ Album hoặc chụp trực tiếp bằng Máy ảnh (tối đa 10 MB mỗi tệp).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SemanticColors.TextSecondary
-                        )
-
-                        draft.slotError?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SemanticColors.ErrorText
-                            )
+                            !DirectEntryContract.isValidFreeDateText(draft.birthDateUi)
+                        }
+                        val issueDateInvalid = draft.cccdIssueDateUi.isNotBlank() && if (enforceWorkerIdentity) {
+                            !DirectEntryContract.isValidUiOrIsoDate(draft.cccdIssueDateUi)
+                        } else {
+                            !DirectEntryContract.isValidFreeDateText(draft.cccdIssueDateUi)
                         }
 
-                        DocumentUploadSlotCard(
-                            title = "Ảnh chân dung NLĐ",
-                            subtitle = "Định dạng JPG hoặc PNG (tối đa 10 MB)",
-                            staged = draft.portraitStage,
-                            uploading = draft.uploadingSlot == "WORKER_PORTRAIT",
-                            onPickClick = { onPickFile("WORKER_PORTRAIT") },
-                            onCaptureCameraClick = { onCaptureCamera("WORKER_PORTRAIT") },
-                            slotTestTagPrefix = "row_${rowNumber}_slot_WORKER_PORTRAIT",
-                            onClearClick = {
-                                draft.portraitStage?.let { onClearStage("WORKER_PORTRAIT", it) }
-                            }
+                        HorizontalDivider(color = SemanticColors.HairlineDivider)
+                        Text(
+                            text = personalSectionTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
                         )
 
-                        DocumentUploadSlotCard(
-                            title = "CCCD mặt trước",
-                            subtitle = "Chụp trực tiếp hoặc chọn ảnh từ Album (tối đa 10 MB)",
-                            staged = draft.cccdFrontStage,
-                            uploading = draft.uploadingSlot == "CCCD_FRONT",
-                            onPickClick = { onPickFile("CCCD_FRONT") },
-                            onCaptureCameraClick = { onCaptureCamera("CCCD_FRONT") },
-                            slotTestTagPrefix = "row_${rowNumber}_slot_CCCD_FRONT",
-                            onClearClick = {
-                                draft.cccdFrontStage?.let { onClearStage("CCCD_FRONT", it) }
-                            }
-                        )
-
-                        DocumentUploadSlotCard(
-                            title = "CCCD mặt sau",
-                            subtitle = "Chụp trực tiếp hoặc chọn ảnh từ Album (tối đa 10 MB)",
-                            staged = draft.cccdBackStage,
-                            uploading = draft.uploadingSlot == "CCCD_BACK",
-                            onPickClick = { onPickFile("CCCD_BACK") },
-                            onCaptureCameraClick = { onCaptureCamera("CCCD_BACK") },
-                            slotTestTagPrefix = "row_${rowNumber}_slot_CCCD_BACK",
-                            onClearClick = {
-                                draft.cccdBackStage?.let { onClearStage("CCCD_BACK", it) }
-                            }
-                        )
-
-                        DocumentUploadSlotCard(
-                            title = "Hợp đồng lao động / Hồ sơ",
-                            subtitle = "Chụp/chọn nhiều trang ảnh (tự gộp 1 file PDF) hoặc chọn tệp PDF (tối đa 10 MB)",
-                            staged = draft.contractStage,
-                            uploading = draft.uploadingSlot == "EMPLOYMENT_CONTRACT",
-                            onPickClick = { onPickFile("EMPLOYMENT_CONTRACT") },
-                            onCaptureCameraClick = { onCaptureCamera("EMPLOYMENT_CONTRACT") },
-                            onPickMultipleImagesClick = { onPickMultipleImages("EMPLOYMENT_CONTRACT") },
-                            slotTestTagPrefix = "row_${rowNumber}_slot_EMPLOYMENT_CONTRACT",
-                            onClearClick = {
-                                draft.contractStage?.let { onClearStage("EMPLOYMENT_CONTRACT", it) }
-                            }
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .hrpMutedTile()
-                    ) {
-                        Row(
+                        OutlinedTextField(
+                            value = draft.fullName,
+                            onValueChange = {
+                                onUpdate(draft.copy(fullName = sanitizeSingleLineInput(it, 256)))
+                            },
+                            label = {
+                                Text(
+                                    if (enforceWorkerIdentity) "Họ và tên *" else "Họ và tên"
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (enforceWorkerIdentity) {
+                                        "Bắt buộc nhập họ và tên người lao động"
+                                    } else {
+                                        "Không bắt buộc (hệ thống tự điền từ QR CCCD nếu để trống)"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    onUpdate(draft.copy(showOptionalSection = !draft.showOptionalSection))
-                                }
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (draft.showOptionalSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "Thông tin thêm: địa chỉ, ngày sinh, ngày cấp CCCD, tài khoản ngân hàng và ghi chú",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SemanticColors.TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                                .testTag("row_${rowNumber}_full_name")
+                        )
 
-                        AnimatedVisibility(visible = draft.showOptionalSection) {
+                        KeyedSelectDropdownField(
+                            label = "Giới tính",
+                            selectedLabel = draft.genderUi,
+                            placeholder = "",
+                            options = listOf(DropdownOptionItem("", "— Để trống —")) +
+                                GENDER_OPTIONS.map { DropdownOptionItem(it, it) },
+                            onSelect = { opt -> onUpdate(draft.copy(genderUi = opt.id)) },
+                            testTag = "row_${rowNumber}_gender"
+                        )
+
+                        val draftPhoneMasked = draft.isLookupPhoneMasked
+                        OutlinedTextField(
+                            value = draft.phone,
+                            onValueChange = {
+                                onUpdate(draft.copy(phone = sanitizePhoneInput(it)))
+                            },
+                            label = { Text("Số điện thoại") },
+                            placeholder = {
+                                Text(
+                                    if (draftPhoneMasked) {
+                                        "Đã ẩn (${draft.lookupMaskedPhoneDisplay ?: "***"}) — nhập số mới nếu cần đổi"
+                                    } else {
+                                        "09xxxxxxxx"
+                                    }
+                                )
+                            },
+                            supportingText = if (draftPhoneMasked) {
+                                { Text("Để trống để giữ nguyên số điện thoại hiện tại.") }
+                            } else {
+                                null
+                            },
+                            textStyle = LocalTextStyle.current.tabularNums(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_phone")
+                        )
+
+                        OutlinedTextField(
+                            value = draft.birthDateUi,
+                            onValueChange = {
+                                onUpdate(draft.copy(birthDateUi = sanitizeSingleLineInput(it, 10)))
+                            },
+                            label = { Text("Ngày sinh") },
+                            placeholder = { Text("DD/MM/YYYY") },
+                            textStyle = LocalTextStyle.current.tabularNums(),
+                            isError = birthDateInvalid,
+                            supportingText = if (birthDateInvalid) {
+                                { Text("Nhập đúng ngày sinh định dạng DD/MM/YYYY") }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_birth_date")
+                        )
+
+                        OutlinedTextField(
+                            value = draft.address,
+                            onValueChange = {
+                                onUpdate(draft.copy(address = sanitizeSingleLineInput(it, 1024)))
+                            },
+                            label = { Text("Địa chỉ thường trú / quê quán") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_address")
+                        )
+
+                        OutlinedTextField(
+                            value = draft.cccdIssueDateUi,
+                            onValueChange = {
+                                onUpdate(draft.copy(cccdIssueDateUi = sanitizeSingleLineInput(it, 10)))
+                            },
+                            label = { Text("Ngày cấp CCCD") },
+                            placeholder = { Text("DD/MM/YYYY") },
+                            textStyle = LocalTextStyle.current.tabularNums(),
+                            isError = issueDateInvalid,
+                            supportingText = if (issueDateInvalid) {
+                                { Text("Nhập đúng ngày cấp định dạng DD/MM/YYYY") }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_cccd_issue_date")
+                        )
+
+                        OutlinedTextField(
+                            value = draft.cccdIssuePlace,
+                            onValueChange = {
+                                onUpdate(draft.copy(cccdIssuePlace = sanitizeSingleLineInput(it, 256)))
+                            },
+                            label = { Text("Nơi cấp CCCD") },
+                            placeholder = { Text("VD: Cục Cảnh sát QLHC về TTXH") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_cccd_issue_place")
+                        )
+                    }
+
+                    // ================================================================
+                    // BƯỚC 2: Gán vào dự án & Thông tin làm việc
+                    // ================================================================
+                    if (showStep2AndPersonalFlow) {
+                        HorizontalDivider(color = SemanticColors.HairlineDivider)
+                        Text(
+                            text = "Bước 2 · Gán vào dự án & Thông tin làm việc",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        if (draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
+                            draft.lookupLoanHomeCandidates.isNotEmpty()
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
-                                    .padding(bottom = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .hrpMutedTile(cornerRadius = 10.dp)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                HorizontalDivider(color = SemanticColors.SurfaceBorder)
-
-                                OutlinedTextField(
-                                    value = draft.address,
-                                    onValueChange = {
-                                        if (!personalFieldsReadOnly) {
-                                            onUpdate(draft.copy(address = sanitizeSingleLineInput(it, 1024)))
-                                        }
-                                    },
-                                    readOnly = personalFieldsReadOnly,
-                                    label = { Text("Địa chỉ thường trú / quê quán") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                    modifier = Modifier.fillMaxWidth()
+                                Text(
+                                    text = "Hình thức phân công dự án",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.TextPrimary
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
-                                        value = draft.birthDateUi,
-                                        onValueChange = {
-                                            if (!personalFieldsReadOnly) {
-                                                onUpdate(draft.copy(birthDateUi = sanitizeSingleLineInput(it, 10)))
-                                            }
-                                        },
-                                        readOnly = personalFieldsReadOnly,
-                                        label = { Text("Ngày sinh") },
-                                        placeholder = { Text("DD/MM/YYYY") },
-                                        textStyle = LocalTextStyle.current.tabularNums(),
-                                        isError = !DirectEntryContract.isValidFreeDateText(draft.birthDateUi),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                        modifier = Modifier.weight(1f)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("row_${rowNumber}_assignment_mode_selector")
+                                ) {
+                                    HrpTonalChip(
+                                        label = "Chuyển dự án chính thức",
+                                        selected = !draft.isTemporaryLoanAssignment,
+                                        showSelectedCheck = true,
+                                        onClick = { onSetAssignmentMode("STANDARD", null) },
+                                        testTag = "row_${rowNumber}_mode_standard"
                                     )
-                                    OutlinedTextField(
-                                        value = draft.cccdIssueDateUi,
-                                        onValueChange = {
-                                            if (!personalFieldsReadOnly) {
-                                                onUpdate(draft.copy(cccdIssueDateUi = sanitizeSingleLineInput(it, 10)))
-                                            }
-                                        },
-                                        readOnly = personalFieldsReadOnly,
-                                        label = { Text("Ngày cấp CCCD") },
-                                        placeholder = { Text("DD/MM/YYYY") },
-                                        textStyle = LocalTextStyle.current.tabularNums(),
-                                        isError = !DirectEntryContract.isValidFreeDateText(draft.cccdIssueDateUi),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                        modifier = Modifier.weight(1f)
+                                    HrpTonalChip(
+                                        label = "Tăng cường tạm thời",
+                                        selected = draft.isTemporaryLoanAssignment,
+                                        showSelectedCheck = true,
+                                        onClick = { onSetAssignmentMode("TEMPORARY_LOAN", draft.loanHomeEntryId) },
+                                        testTag = "row_${rowNumber}_mode_temporary_loan"
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = draft.bankAccountNumber,
-                                    onValueChange = { onUpdate(draft.copy(bankAccountNumber = sanitizeSingleLineInput(it, 64))) },
-                                    label = { Text("STK (Số tài khoản)") },
-                                    textStyle = LocalTextStyle.current.tabularNums(),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                    modifier = Modifier.fillMaxWidth()
+                                if (draft.isTemporaryLoanAssignment) {
+                                    Text(
+                                        text = "Áp dụng cho lao động nội bộ HRP đang làm việc (ON). Không tính trùng KPI 30 ngày.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SemanticColors.InfoText
+                                    )
+                                    if (draft.lookupLoanHomeCandidates.size > 1) {
+                                        val selectedCandidate = draft.lookupLoanHomeCandidates.firstOrNull {
+                                            it.entryId == draft.loanHomeEntryId
+                                        }
+                                        KeyedSelectDropdownField(
+                                            label = "Dự án chính (cho mượn) *",
+                                            selectedLabel = selectedCandidate?.let {
+                                                "${it.projectName ?: it.projectId} (${DirectEntryContract.isoDateToUiDate(it.firstWorkDate)})"
+                                            }.orEmpty(),
+                                            placeholder = "Chọn đúng dự án chính đang hoạt động",
+                                            options = draft.lookupLoanHomeCandidates.map { cand ->
+                                                DropdownOptionItem(
+                                                    id = cand.entryId,
+                                                    label = "${cand.projectName ?: cand.projectId} (${DirectEntryContract.isoDateToUiDate(cand.firstWorkDate)})"
+                                                )
+                                            },
+                                            onSelect = { opt ->
+                                                onSetAssignmentMode("TEMPORARY_LOAN", opt.id)
+                                            },
+                                            testTag = "row_${rowNumber}_loan_home_picker"
+                                        )
+                                    } else {
+                                        val onlyCand = draft.lookupLoanHomeCandidates.first()
+                                        Text(
+                                            text = "Dự án chính: ${onlyCand.projectName ?: onlyCand.projectId} (từ ${DirectEntryContract.isoDateToUiDate(onlyCand.firstWorkDate)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SemanticColors.TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SearchableSelectDropdownField(
+                            label = "Dự án *",
+                            selectedLabel = draft.projectDisplay,
+                            placeholder = if (projectOptions.isEmpty()) "Đang chờ danh mục dự án" else "Chọn dự án",
+                            searchPlaceholder = "Nhập tên dự án để tìm nhanh…",
+                            options = projectOptions,
+                            enabled = projectOptions.isNotEmpty(),
+                            onSelect = { opt ->
+                                onUpdate(draft.copy(projectId = opt.id, projectDisplay = opt.label))
+                            },
+                            testTag = "row_${rowNumber}_project"
+                        )
+
+                        KeyedSelectDropdownField(
+                            label = "Nguồn tuyển *",
+                            selectedLabel = draft.effectiveSourceMode?.uiLabel.orEmpty(),
+                            placeholder = "Chọn nguồn tuyển",
+                            options = sourceOptions,
+                            onSelect = { opt ->
+                                val newMode = WorkerSourceMode.valueOf(opt.id)
+                                val prevMode = draft.effectiveSourceMode
+                                val keepExistingHrpRecruiter =
+                                    (prevMode == WorkerSourceMode.HRP_DIRECT || prevMode == WorkerSourceMode.CTV) &&
+                                        (newMode == WorkerSourceMode.HRP_DIRECT || newMode == WorkerSourceMode.CTV) &&
+                                        draft.recruiterId.isNotBlank() &&
+                                        catalog?.recruiters?.any {
+                                            it.recruiterId == draft.recruiterId && it.providerType == "hrp"
+                                        } != false
+                                val (nextRecId, nextRecDisplay) = if (keepExistingHrpRecruiter) {
+                                    draft.recruiterId to draft.recruiterDisplay
+                                } else {
+                                    val matchingRecruiters = catalog?.recruiters
+                                        ?.filter { it.providerType == newMode.wireProviderType }
+                                        .orEmpty()
+                                    val suggested = matchingRecruiters.firstOrNull { it.recruiterId == selfRecruiterId }
+                                        ?: matchingRecruiters.firstOrNull()
+                                    suggested?.recruiterId.orEmpty() to suggested?.label.orEmpty()
+                                }
+                                val (nextCollabId, nextCollabName) = if (newMode == WorkerSourceMode.CTV) {
+                                    draft.collaboratorId to draft.collaboratorDisplayName
+                                } else {
+                                    "" to ""
+                                }
+                                onUpdate(
+                                    draft.copy(
+                                        sourceMode = newMode,
+                                        providerType = newMode.wireProviderType,
+                                        recruiterId = nextRecId,
+                                        recruiterDisplay = nextRecDisplay,
+                                        collaboratorId = nextCollabId,
+                                        collaboratorDisplayName = nextCollabName
+                                    )
                                 )
-                                OutlinedTextField(
-                                    value = draft.bankAccountHolder,
-                                    onValueChange = { onUpdate(draft.copy(bankAccountHolder = sanitizeSingleLineInput(it, 256))) },
-                                    label = { Text("Tên chủ tài khoản") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                    modifier = Modifier.fillMaxWidth()
+                            },
+                            testTag = "row_${rowNumber}_provider"
+                        )
+
+                        SearchableSelectDropdownField(
+                            label = if (draft.effectiveSourceMode == WorkerSourceMode.VENDOR) {
+                                "Vendor tuyển *"
+                            } else {
+                                "NVTD HRP *"
+                            },
+                            selectedLabel = draft.recruiterDisplay,
+                            placeholder = if (draft.effectiveSourceMode == null) {
+                                "Chọn Nguồn tuyển trước"
+                            } else {
+                                "Chọn hoặc nhập tên người tuyển"
+                            },
+                            searchPlaceholder = "Nhập tên, mã nhân sự hoặc nhóm để tìm nhanh…",
+                            options = recruiterOptions,
+                            enabled = draft.effectiveSourceMode != null && recruiterOptions.isNotEmpty(),
+                            onSelect = { opt ->
+                                onUpdate(draft.copy(recruiterId = opt.id, recruiterDisplay = opt.label))
+                            },
+                            testTag = "row_${rowNumber}_recruiter"
+                        )
+
+                        if (draft.effectiveSourceMode == WorkerSourceMode.CTV) {
+                            val selectedCollabLabel = draft.collaboratorDisplayName.ifBlank { draft.collaboratorId }
+                            SearchableSelectDropdownField(
+                                label = "Cộng tác viên (CTV) *",
+                                selectedLabel = selectedCollabLabel,
+                                placeholder = when {
+                                    catalog != null && !catalog.supportsCollaborators ->
+                                        "Máy chủ hiện tại chưa hỗ trợ CTV"
+                                    collaboratorOptions.isEmpty() ->
+                                        "Chưa có CTV đang hoạt động"
+                                    else ->
+                                        "Chọn hoặc nhập tên CTV"
+                                },
+                                searchPlaceholder = "Nhập tên CTV để tìm nhanh…",
+                                options = collaboratorOptions,
+                                enabled = collaboratorOptions.isNotEmpty(),
+                                onSelect = { opt ->
+                                    onUpdate(
+                                        draft.copy(
+                                            collaboratorId = opt.id,
+                                            collaboratorDisplayName = opt.label
+                                        )
+                                    )
+                                },
+                                testTag = "row_${rowNumber}_collaborator"
+                            )
+                            if (catalog != null && !catalog.supportsCollaborators) {
+                                Text(
+                                    text = "Máy chủ hiện tại chưa bật danh mục CTV. Vui lòng chọn HRP trực tiếp/Vendor hoặc giữ nháp.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.ErrorText
                                 )
-                                OutlinedTextField(
-                                    value = draft.bankName,
-                                    onValueChange = { onUpdate(draft.copy(bankName = sanitizeSingleLineInput(it, 256))) },
-                                    label = { Text("Ngân hàng") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                    modifier = Modifier.fillMaxWidth()
+                            }
+                        }
+
+                        KeyedSelectDropdownField(
+                            label = "Loại hình LĐ *",
+                            selectedLabel = draft.laborTypeDisplay,
+                            placeholder = if (laborTypeOptions.isEmpty()) "Đang chờ danh mục loại hình" else "Chọn loại hình LĐ",
+                            options = laborTypeOptions,
+                            enabled = laborTypeOptions.isNotEmpty(),
+                            onSelect = { opt ->
+                                onUpdate(draft.copy(laborTypeKey = opt.id, laborTypeDisplay = opt.label))
+                            },
+                            testTag = "row_${rowNumber}_labor_type"
+                        )
+
+                        val startDateInvalid = draft.firstWorkDateUi.isNotBlank() &&
+                            !DirectEntryContract.isValidUiOrIsoDate(draft.firstWorkDateUi)
+
+                        OutlinedTextField(
+                            value = draft.firstWorkDateUi,
+                            onValueChange = { onUpdate(draft.copy(firstWorkDateUi = sanitizeSingleLineInput(it, 10))) },
+                            label = { Text("Ngày bắt đầu làm việc *") },
+                            placeholder = { Text("DD/MM/YYYY") },
+                            textStyle = LocalTextStyle.current.tabularNums(),
+                            isError = startDateInvalid,
+                            supportingText = if (startDateInvalid) {
+                                { Text("Nhập đúng ngày thực tế định dạng DD/MM/YYYY") }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("row_${rowNumber}_start_date")
+                        )
+
+                        KeyedSelectDropdownField(
+                            label = "Trạng thái làm việc",
+                            selectedLabel = draft.employmentStatusUi,
+                            placeholder = "Đang làm",
+                            options = ENTRY_STATUS_OPTIONS.map { DropdownOptionItem(it, it) },
+                            onSelect = { opt -> onUpdate(draft.copy(employmentStatusUi = opt.id)) },
+                            testTag = "row_${rowNumber}_status"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Ảnh & giấy tờ đính kèm",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.TextPrimary
+                            )
+                            Text(
+                                text = "Chọn ảnh từ Album hoặc chụp trực tiếp bằng Máy ảnh (tối đa 10 MB mỗi tệp).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+
+                            draft.slotError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.ErrorText
                                 )
-                                OutlinedTextField(
-                                    value = draft.note,
-                                    onValueChange = { onUpdate(draft.copy(note = sanitizeMultiLineInput(it, 4000))) },
-                                    label = { Text("Ghi chú") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                                    modifier = Modifier.fillMaxWidth()
+                            }
+
+                            DocumentUploadSlotCard(
+                                title = "Ảnh chân dung NLĐ",
+                                subtitle = "Định dạng JPG hoặc PNG (tối đa 10 MB)",
+                                staged = draft.portraitStage,
+                                uploading = draft.uploadingSlot == "WORKER_PORTRAIT",
+                                onPickClick = { onPickFile("WORKER_PORTRAIT") },
+                                onCaptureCameraClick = { onCaptureCamera("WORKER_PORTRAIT") },
+                                slotTestTagPrefix = "row_${rowNumber}_slot_WORKER_PORTRAIT",
+                                onClearClick = {
+                                    draft.portraitStage?.let { onClearStage("WORKER_PORTRAIT", it) }
+                                }
+                            )
+
+                            DocumentUploadSlotCard(
+                                title = "CCCD mặt trước",
+                                subtitle = "Chụp trực tiếp hoặc chọn ảnh từ Album (tối đa 10 MB)",
+                                staged = draft.cccdFrontStage,
+                                uploading = draft.uploadingSlot == "CCCD_FRONT",
+                                onPickClick = { onPickFile("CCCD_FRONT") },
+                                onCaptureCameraClick = { onCaptureCamera("CCCD_FRONT") },
+                                slotTestTagPrefix = "row_${rowNumber}_slot_CCCD_FRONT",
+                                onClearClick = {
+                                    draft.cccdFrontStage?.let { onClearStage("CCCD_FRONT", it) }
+                                }
+                            )
+
+                            DocumentUploadSlotCard(
+                                title = "CCCD mặt sau",
+                                subtitle = "Chụp trực tiếp hoặc chọn ảnh từ Album (tối đa 10 MB)",
+                                staged = draft.cccdBackStage,
+                                uploading = draft.uploadingSlot == "CCCD_BACK",
+                                onPickClick = { onPickFile("CCCD_BACK") },
+                                onCaptureCameraClick = { onCaptureCamera("CCCD_BACK") },
+                                slotTestTagPrefix = "row_${rowNumber}_slot_CCCD_BACK",
+                                onClearClick = {
+                                    draft.cccdBackStage?.let { onClearStage("CCCD_BACK", it) }
+                                }
+                            )
+
+                            DocumentUploadSlotCard(
+                                title = "Hợp đồng lao động / Hồ sơ",
+                                subtitle = "Chụp/chọn nhiều trang ảnh (tự gộp 1 file PDF) hoặc chọn tệp PDF (tối đa 10 MB)",
+                                staged = draft.contractStage,
+                                uploading = draft.uploadingSlot == "EMPLOYMENT_CONTRACT",
+                                onPickClick = { onPickFile("EMPLOYMENT_CONTRACT") },
+                                onCaptureCameraClick = { onCaptureCamera("EMPLOYMENT_CONTRACT") },
+                                onPickMultipleImagesClick = { onPickMultipleImages("EMPLOYMENT_CONTRACT") },
+                                slotTestTagPrefix = "row_${rowNumber}_slot_EMPLOYMENT_CONTRACT",
+                                onClearClick = {
+                                    draft.contractStage?.let { onClearStage("EMPLOYMENT_CONTRACT", it) }
+                                }
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        onUpdate(draft.copy(showOptionalSection = !draft.showOptionalSection))
+                                    }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (draft.showOptionalSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
+                                Text(
+                                    text = "Thông tin thêm: tài khoản ngân hàng và ghi chú",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = draft.showOptionalSection) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp)
+                                        .padding(bottom = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+                                    OutlinedTextField(
+                                        value = draft.bankAccountNumber,
+                                        onValueChange = { onUpdate(draft.copy(bankAccountNumber = sanitizeSingleLineInput(it, 64))) },
+                                        label = { Text("STK (Số tài khoản)") },
+                                        textStyle = LocalTextStyle.current.tabularNums(),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = draft.bankAccountHolder,
+                                        onValueChange = { onUpdate(draft.copy(bankAccountHolder = sanitizeSingleLineInput(it, 256))) },
+                                        label = { Text("Tên chủ tài khoản") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = draft.bankName,
+                                        onValueChange = { onUpdate(draft.copy(bankName = sanitizeSingleLineInput(it, 256))) },
+                                        label = { Text("Ngân hàng") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = draft.note,
+                                        onValueChange = { onUpdate(draft.copy(note = sanitizeMultiLineInput(it, 4000))) },
+                                        label = { Text("Ghi chú") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -4151,8 +4295,7 @@ internal fun WorkerOperationsRowCard(
     val metaLine = listOfNotNull(primaryCode, sourceBadgeLabel, laborPart, ctvPart, recruiterPart, datePart)
         .joinToString(" · ")
 
-    val hasOverflowAction = actions.directEdit || actions.proposeChange
-    var moreMenuExpanded by remember(worker.entryId) { mutableStateOf(false) }
+    val canQuickEdit = actions.directEdit || actions.proposeChange
 
     val cardModifier = Modifier
         .fillMaxWidth()
@@ -4223,62 +4366,40 @@ internal fun WorkerOperationsRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (hasOverflowAction) {
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !isDirectEditLoading) {
-                                        moreMenuExpanded = true
-                                    }
-                                    .testTag("worker_more_actions_${worker.entryId}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isDirectEditLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.MoreVert,
-                                        contentDescription = "Thao tác hồ sơ",
-                                        tint = SemanticColors.TextMuted,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                    if (canQuickEdit) {
+                        val editTag = if (actions.directEdit) {
+                            "worker_direct_edit_${worker.entryId}"
+                        } else {
+                            "worker_propose_${worker.entryId}"
+                        }
+                        val editContentDescription = if (actions.directEdit) {
+                            "Sửa trực tiếp"
+                        } else {
+                            "Đề xuất thay đổi"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isDirectEditLoading) {
+                                    if (actions.directEdit) onDirectEdit() else onProposeChange()
                                 }
-                            }
-                            DropdownMenu(
-                                expanded = moreMenuExpanded,
-                                onDismissRequest = { moreMenuExpanded = false }
-                            ) {
-                                if (actions.directEdit) {
-                                    DropdownMenuItem(
-                                        text = { Text("Sửa trực tiếp") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        },
-                                        onClick = {
-                                            moreMenuExpanded = false
-                                            onDirectEdit()
-                                        },
-                                        modifier = Modifier.testTag("worker_direct_edit_${worker.entryId}")
-                                    )
-                                } else if (actions.proposeChange) {
-                                    DropdownMenuItem(
-                                        text = { Text("Đề xuất thay đổi") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        },
-                                        onClick = {
-                                            moreMenuExpanded = false
-                                            onProposeChange()
-                                        },
-                                        modifier = Modifier.testTag("worker_propose_${worker.entryId}")
-                                    )
-                                }
+                                .testTag(editTag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isDirectEditLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = editContentDescription,
+                                    tint = SemanticColors.TextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
@@ -4698,8 +4819,8 @@ internal fun WorkerEntryDetailDialog(
                             Text(
                                 text = when {
                                     workerProfileLoading -> "Đang tải lịch sử chỉnh sửa…"
-                                    revisions.isEmpty() -> "Chưa có bản ghi chỉnh sửa định danh"
-                                    else -> "${revisions.size} lần cập nhật định danh gốc"
+                                    revisions.isEmpty() -> "Chưa có lịch sử chỉnh sửa"
+                                    else -> "${revisions.size} lần cập nhật"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextSecondary
@@ -4714,7 +4835,14 @@ internal fun WorkerEntryDetailDialog(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 revisions.take(15).forEach { rev ->
                                     val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(rev.createdAt)
-                                    val fieldsText = rev.changedFields.joinToString(", ").ifBlank { "—" }
+                                    val sourceLabel = DirectEntryContract.formatRevisionSourceLabel(
+                                        source = rev.source,
+                                        reasonNote = rev.reasonNote,
+                                        version = rev.version
+                                    )
+                                    val friendlyFields = DirectEntryContract.formatRevisionChangedFieldsUi(rev.changedFields)
+                                    val friendlyReason = DirectEntryContract.formatRevisionReasonUi(rev.source, rev.reasonNote)
+                                    val isSystemSync = DirectEntryContract.isSystemRevision(rev.source, rev.reasonNote)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -4723,19 +4851,30 @@ internal fun WorkerEntryDetailDialog(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
-                                            text = "v${rev.version} · ${rev.source.ifBlank { "Cập nhật" }}${if (timeUi.isNotBlank()) " · $timeUi" else ""}",
+                                            text = "Lần ${rev.version} · $sourceLabel${if (timeUi.isNotBlank()) " · $timeUi" else ""}",
                                             style = MaterialTheme.typography.labelSmall.tabularNums(),
                                             fontWeight = FontWeight.SemiBold,
                                             color = SemanticColors.TextPrimary
                                         )
                                         Text(
-                                            text = "Trường thay đổi: $fieldsText",
+                                            text = if (friendlyFields.isNotEmpty()) {
+                                                "Đã cập nhật: ${friendlyFields.joinToString(", ")}"
+                                            } else {
+                                                "Đã cập nhật thông tin hồ sơ"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SemanticColors.TextSecondary
                                         )
-                                        if (!rev.reasonNote.isNullOrBlank()) {
+                                        if (!rev.actorDisplayName.isNullOrBlank()) {
                                             Text(
-                                                text = "Lý do: ${rev.reasonNote}",
+                                                text = "Người thực hiện: ${rev.actorDisplayName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.TextSecondary
+                                            )
+                                        }
+                                        if (!friendlyReason.isNullOrBlank()) {
+                                            Text(
+                                                text = "${if (isSystemSync) "Ghi chú" else "Lý do"}: $friendlyReason",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = SemanticColors.TextPrimary
                                             )

@@ -1003,8 +1003,14 @@ class Be769cbe18CompatHardeningTest {
         assertEquals(BuildConfig.VERSION_NAME, biReq.getHeader("X-App-Version"))
         assertEquals(BuildConfig.VERSION_CODE.toString(), biReq.getHeader("X-App-Build"))
         assertEquals("vn.hrpartner.bi", biReq.getHeader("X-App-Id"))
-        assertEquals("1.0.1.13122026", biReq.getHeader("X-App-Version"))
-        assertEquals("61", biReq.getHeader("X-App-Build"))
+        assertTrue(
+            "X-App-Version must match release convention 1.0.<N>.<DDMMYYYY>, got=${biReq.getHeader("X-App-Version")}",
+            Regex("""^\d+\.\d+\.\d+\.\d{8}$""").matches(biReq.getHeader("X-App-Version").orEmpty())
+        )
+        assertTrue(
+            "X-App-Build must be >= 62, got=${biReq.getHeader("X-App-Build")}",
+            (biReq.getHeader("X-App-Build")?.toIntOrNull() ?: 0) >= 62
+        )
         assertTrue(biReq.getHeader("Cookie").orEmpty().contains("mini_bi_sid=top_secret_sid"))
 
         // 2. Presigned R2 PUT via externalStorageHttpClient -> ZERO X-App-*, Cookie, Origin, Authorization

@@ -14,6 +14,7 @@ import com.example.data.CatalogCollaboratorOption
 import com.example.data.CatalogLaborTypeOption
 import com.example.data.CatalogProjectOption
 import com.example.data.CatalogRecruiterOption
+import com.example.data.CccdDecodedQrPayload
 import com.example.data.CookieCipher
 import com.example.data.DirectEditFormInput
 import com.example.data.DirectEntryCatalog
@@ -26,6 +27,7 @@ import com.example.data.NewWorkerEntryDraft
 import com.example.data.PartnerFinanceContract
 import com.example.data.WorkReportsContract
 import com.example.data.WorkerEntryDetail
+import com.example.data.WorkerLoanHomeCandidate
 import com.example.data.WorkerLookupState
 import com.example.data.WorkerProfileEntity
 import com.example.data.WorkerSourceMode
@@ -3943,5 +3945,375 @@ class DirectEntryAndWorkerContractTest {
         val errText = vm.workerMutationError.value.orEmpty()
         assertTrue("Expected reconciliation guidance, got=$errText", errText.contains("đối soát"))
         assertFalse("Must NOT misclassify as version conflict, got=$errText", errText.contains("thay đổi phiên bản"))
+    }
+
+    @Test
+    fun `cccd-first intake validation - rejects IDLE LOADING RECONCILIATION NETWORK_ERROR when supported and preserves legacy fallback`() {
+        val recruiterId = "55555555-6666-4777-8888-999999999901"
+        val workerId = "77777777-1111-4222-8333-444444444401"
+        val homeEntryId1 = "11111111-2222-4333-8444-555555555501"
+        val homeEntryId2 = "11111111-2222-4333-8444-555555555502"
+
+        val baseDraft = NewWorkerEntryDraft(
+            localId = "intake-val-1",
+            projectId = "PRJ_A",
+            projectDisplay = "Dự án A",
+            providerType = "hrp",
+            sourceMode = WorkerSourceMode.HRP_DIRECT,
+            recruiterId = recruiterId,
+            laborTypeKey = "TEMPORARY",
+            firstWorkDateUi = "14/12/2026",
+            employmentStatusUi = "Đang làm",
+            fullName = "Nguyễn Văn A",
+            cccd = "001234567890"
+        )
+        assertTrue(baseDraft.isValid)
+
+        // (a) workerIdentitySupported == true: IDLE / LOADING / NEEDS_RECONCILIATION / NETWORK_ERROR are strictly invalid
+        assertFalse("IDLE must be invalid when workerIdentitySupported=true", baseDraft.copy(lookupState = WorkerLookupState.IDLE).isValidForIntake(true))
+        assertFalse("LOADING must be invalid", baseDraft.copy(lookupState = WorkerLookupState.LOADING).isValidForIntake(true))
+        assertFalse("NEEDS_RECONCILIATION must be invalid", baseDraft.copy(lookupState = WorkerLookupState.NEEDS_RECONCILIATION).isValidForIntake(true))
+        assertFalse("NETWORK_ERROR must be invalid", baseDraft.copy(lookupState = WorkerLookupState.NETWORK_ERROR).isValidForIntake(true))
+
+        // NOT_FOUND requires non-blank fullName + valid dates + Step 2 fields
+        val notFoundDraft = baseDraft.copy(lookupState = WorkerLookupState.NOT_FOUND)
+        assertTrue(notFoundDraft.isValidForIntake(true))
+        assertFalse(notFoundDraft.copy(fullName = "   ").isValidForIntake(true))
+        assertFalse(notFoundDraft.copy(birthDateUi = "99/99/1990").isValidForIntake(true))
+        assertFalse(notFoundDraft.copy(projectId = "").isValidForIntake(true))
+
+        // EXISTING_PROFILE requires workerId + fullName + Step 2 (and valid personal fields when editing)
+        val existingDraft = baseDraft.copy(
+            lookupState = WorkerLookupState.EXISTING_PROFILE,
+            workerId = workerId,
+            workerCode = "NLD-2026-000123",
+            cccdLocked = true
+        )
+        assertTrue(existingDraft.isValidForIntake(true))
+        assertFalse("EXISTING_PROFILE without workerId must be invalid", existingDraft.copy(workerId = null).isValidForIntake(true))
+        assertFalse("Editing personal info with blank name must be invalid", existingDraft.copy(editingExistingPersonalInfo = true, fullName = " ").isValidForIntake(true))
+        assertFalse("Editing personal info with invalid date must be invalid", existingDraft.copy(editingExistingPersonalInfo = true, birthDateUi = "invalid-date").isValidForIntake(true))
+        assertTrue(existingDraft.copy(editingExistingPersonalInfo = true, birthDateUi = "19/04/1995").isValidForIntake(true))
+
+        // TEMPORARY_LOAN requires HRP_DIRECT + ON + resolved UUID home entry
+        val twoCandidates = listOf(
+            WorkerLoanHomeCandidate(homeEntryId1, "PRJ_H1", "Dự án H1", "2026-10-01"),
+            WorkerLoanHomeCandidate(homeEntryId2, "PRJ_H2", "Dự án H2", "2026-10-05")
+        )
+        assertFalse(
+            "TEMPORARY_LOAN with ambiguous home candidates and no selection must be invalid",
+            existingDraft.copy(assignmentKind = "TEMPORARY_LOAN", lookupLoanHomeCandidates = twoCandidates, loanHomeEntryId = null).isValidForIntake(true)
+        )
+        assertFalse(
+            "TEMPORARY_LOAN with VENDOR source must be invalid",
+            existingDraft.copy(assignmentKind = "TEMPORARY_LOAN", lookupLoanHomeCandidates = twoCandidates, loanHomeEntryId = homeEntryId1, sourceMode = WorkerSourceMode.VENDOR, providerType = "vendor").isValidForIntake(true)
+        )
+        assertFalse(
+            "TEMPORARY_LOAN with Đang chờ việc must be invalid",
+            existingDraft.copy(assignmentKind = "TEMPORARY_LOAN", lookupLoanHomeCandidates = twoCandidates, loanHomeEntryId = homeEntryId1, employmentStatusUi = "Đang chờ việc").isValidForIntake(true)
+        )
+        assertTrue(
+            existingDraft.copy(assignmentKind = "TEMPORARY_LOAN", lookupLoanHomeCandidates = twoCandidates, loanHomeEntryId = homeEntryId1).isValidForIntake(true)
+        )
+
+        // (b) workerIdentitySupported == false: legacy fallback still accepts IDLE (even blank fullName) when isValid is true
+        assertTrue(baseDraft.copy(lookupState = WorkerLookupState.IDLE, fullName = "").isValidForIntake(false))
+        assertFalse(baseDraft.copy(lookupState = WorkerLookupState.IDLE, cccd = "12345").isValidForIntake(false))
+    }
+
+    @Test
+    fun `cccd-first ViewModel guards - QR lock, assignment mode, unlock reset, and EXISTING_PROFILE submit never creates profile`() = runBlocking {
+        val workerId = "77777777-1111-4222-8333-444444444411"
+        val recruiterId = "55555555-6666-4777-8888-999999999911"
+        val homeEntryId = "11111111-2222-4333-8444-555555555511"
+        val entryId1 = "22222222-2222-4333-8444-555555555501"
+        val entryId2 = "22222222-2222-4333-8444-555555555502"
+        val actorId = "10000000-0000-4000-8000-000000000099"
+
+        val lookupCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val createCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val patchCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val attachCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        var lastPatchBody: String? = null
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                val body = request.body.readUtf8()
+                return when {
+                    path == "/api/direct-entry/worker-profiles/lookup" && request.method == "POST" -> {
+                        lookupCalls.incrementAndGet()
+                        if (body.contains("008877665544")) {
+                            // Slow lookup to verify unlockDraftCccdForChange cancels/invalidates stale response
+                            Thread.sleep(220)
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"status":"EXISTING_PROFILE","national_id":"008877665544","profile":{"worker_id":"$workerId","worker_code":"NLD-STALE","display_name":"Stale Worker","version":1,"cccd_locked":true}}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"status":"NOT_FOUND","cccd_ref":"ref-qr","national_id":"009988776655","national_id_masked":"********6655","profile":null,"reconciliation":null}"""
+                            )
+                        }
+                    }
+                    path == "/api/direct-entry/worker-profiles" && request.method == "POST" -> {
+                        createCalls.incrementAndGet()
+                        MockResponse().setResponseCode(500).setBody("""{"ok":false,"code":"UNEXPECTED_CREATE"}""")
+                    }
+                    path == "/api/direct-entry/worker-profiles/$workerId" && request.method == "PATCH" -> {
+                        patchCalls.incrementAndGet()
+                        lastPatchBody = body
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"worker_id":"$workerId","version":4,"changed_fields":["address"],"replayed":false,"profile":{"worker_id":"$workerId","worker_code":"NLD-2026-000777","display_name":"Nguyễn Văn Gốc","address":"Địa chỉ mới","version":4,"cccd_locked":true}}"""
+                        )
+                    }
+                    path == "/api/direct-entry/worker-profiles/$workerId/projects" && request.method == "POST" -> {
+                        val n = attachCalls.incrementAndGet()
+                        val eid = if (n == 1) entryId1 else entryId2
+                        MockResponse().setResponseCode(201).setBody(
+                            """{"ok":true,"outcome":"CREATED","created":true,"replayed":false,"worker_id":"$workerId","worker_code":"NLD-2026-000777","entry_id":"$eid","employee_code":"hrp-2026-0000$n","project_id":"PRJ_B","first_work_date":"2026-12-14","visible":true}"""
+                        )
+                    }
+                    path.startsWith("/api/direct-entry/submissions") || path.startsWith("/api/direct-entry/transfer-notifications") ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"items":[],"unread_count":0,"page_size":20,"has_more":false,"next_cursor":null}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                }
+            }
+        }
+
+        val repo = createRepository()
+        val vm = MiniBiViewModel(context.applicationContext as android.app.Application, repo)
+        val intakeActor = AppActor(
+            appUserId = actorId,
+            displayName = "Recruiter Guard Test",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(com.example.data.ActorScope("own", "", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterId,
+            allowedWorkerTabs = listOf("recruited"),
+            canManageWorkerReviewHolds = false
+        )
+
+        try {
+            // (1) QR auto-decode (both live scanner & CCCD photo upload) MUST NOT overwrite cccd or clobber identity when cccdLocked==true
+            val lockedRow = NewWorkerEntryDraft(
+                localId = "qr-locked-row",
+                projectId = "PRJ_B",
+                projectDisplay = "Dự án B",
+                providerType = "vendor",
+                sourceMode = WorkerSourceMode.VENDOR,
+                recruiterId = "99999999-6666-4777-8888-999999999999",
+                collaboratorId = "collab-1",
+                collaboratorDisplayName = "CTV A",
+                laborTypeKey = "TEMPORARY",
+                firstWorkDateUi = "14/12/2026",
+                employmentStatusUi = "Đang chờ việc",
+                fullName = "Nguyễn Văn Gốc",
+                phone = "0909123456",
+                address = "Địa chỉ cũ",
+                cccd = "001122334455",
+                workerId = workerId,
+                workerCode = "NLD-2026-000777",
+                workerProfileVersion = 3,
+                cccdLocked = true,
+                lookupState = WorkerLookupState.EXISTING_PROFILE,
+                lookupBaselineFullName = "Nguyễn Văn Gốc",
+                lookupBaselinePhone = "0909123456",
+                lookupBaselineAddress = "Địa chỉ cũ",
+                lookupLoanHomeCandidates = listOf(
+                    WorkerLoanHomeCandidate(homeEntryId, "PRJ_HOME", "Dự án Chính", "2026-10-01")
+                )
+            )
+            val otherQr = CccdDecodedQrPayload(
+                cccd12 = "009988776655",
+                fullName = "Người Khác",
+                dateOfBirthUi = "01/01/1999",
+                genderUi = "Nữ",
+                address = "Địa chỉ khác",
+                issueDateUi = "01/01/2023"
+            )
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(lockedRow)
+
+            // Live QR scanner attempt on locked row
+            assertFalse(
+                vm.applyDecodedCccdQrToDraft(
+                    localId = "qr-locked-row",
+                    qr = otherQr,
+                    overwriteExisting = true,
+                    actorOverride = intakeActor
+                )
+            )
+            // CCCD front/back photo auto-decode attempt on locked row
+            assertFalse(
+                vm.applyDecodedCccdQrToDraft(
+                    localId = "qr-locked-row",
+                    qr = otherQr,
+                    overwriteExisting = false,
+                    sourceLabel = "CCCD mặt trước",
+                    actorOverride = intakeActor
+                )
+            )
+            val afterLockedQr = vm.newWorkerDraftRows.single()
+            assertEquals("001122334455", afterLockedQr.cccd)
+            assertTrue(afterLockedQr.cccdLocked)
+            assertEquals(workerId, afterLockedQr.workerId)
+            assertEquals("Nguyễn Văn Gốc", afterLockedQr.fullName)
+            assertEquals(WorkerLookupState.EXISTING_PROFILE, afterLockedQr.lookupState)
+            assertEquals("Locked QR decode must fire zero lookup requests", 0, lookupCalls.get())
+
+            // (2) assignmentMode switching cleanly enforces HRP trực tiếp + Đang làm for TEMPORARY_LOAN
+            vm.setDraftAssignmentMode("qr-locked-row", "TEMPORARY_LOAN")
+            val loanRow = vm.newWorkerDraftRows.single()
+            assertEquals("TEMPORARY_LOAN", loanRow.assignmentKind)
+            assertEquals(homeEntryId, loanRow.loanHomeEntryId)
+            assertEquals(WorkerSourceMode.HRP_DIRECT, loanRow.sourceMode)
+            assertEquals("hrp", loanRow.providerType)
+            assertEquals("", loanRow.collaboratorId)
+            assertEquals("Đang làm", loanRow.employmentStatusUi)
+            assertEquals("Vendor recruiter must be cleared when switching to HRP temporary loan", "", loanRow.recruiterId)
+
+            vm.setDraftAssignmentMode("qr-locked-row", "STANDARD")
+            val standardRow = vm.newWorkerDraftRows.single()
+            assertEquals("STANDARD", standardRow.assignmentKind)
+            assertNull(standardRow.loanHomeEntryId)
+
+            // (3) EXISTING_PROFILE save NEVER calls createWorkerProfile — ONLY attach (and PATCH only when edited)
+            vm.updateDraftRow("qr-locked-row") { it.copy(recruiterId = recruiterId) }
+            val readyExistingReadOnly = vm.newWorkerDraftRows.single()
+            assertTrue(readyExistingReadOnly.isValidForIntake(true))
+            vm.submitFullProfileDrafts(listOf(readyExistingReadOnly), onDraftsSaved = {})
+            val deadlineAttach1 = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadlineAttach1) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (!vm.workerMutationBusy.value && attachCalls.get() >= 1) break
+                kotlinx.coroutines.delay(25)
+            }
+            assertEquals("EXISTING_PROFILE must NEVER call createWorkerProfile", 0, createCalls.get())
+            assertEquals("Read-only EXISTING_PROFILE must NOT call patchWorkerProfile", 0, patchCalls.get())
+            assertEquals(1, attachCalls.get())
+
+            // Now with editingExistingPersonalInfo=true and modified address -> calls PATCH (no national_id) + attach, still ZERO create
+            val editedExisting = readyExistingReadOnly.copy(
+                localId = "qr-locked-row-edit",
+                editingExistingPersonalInfo = true,
+                address = "Địa chỉ mới"
+            )
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(editedExisting)
+            vm.submitFullProfileDrafts(listOf(editedExisting), onDraftsSaved = {})
+            val deadlineAttach2 = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadlineAttach2) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (!vm.workerMutationBusy.value && attachCalls.get() >= 2) break
+                kotlinx.coroutines.delay(25)
+            }
+            assertEquals("Edited EXISTING_PROFILE must NEVER call createWorkerProfile", 0, createCalls.get())
+            assertEquals(1, patchCalls.get())
+            assertEquals(2, attachCalls.get())
+            assertNotNull(lastPatchBody)
+            assertFalse("Intake PATCH must never send national_id", lastPatchBody!!.contains("national_id"))
+            assertTrue(lastPatchBody!!.contains("Địa chỉ mới"))
+
+            // (4) Đổi CCCD (unlockDraftCccdForChange) resets lookupState/workerId/personal-edit/PII & cancels stale lookup
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(lockedRow.copy(localId = "unlock-row", editingExistingPersonalInfo = true))
+            vm.unlockDraftCccdForChange("unlock-row")
+            val unlocked = vm.newWorkerDraftRows.single()
+            assertFalse(unlocked.cccdLocked)
+            assertEquals(WorkerLookupState.IDLE, unlocked.lookupState)
+            assertNull(unlocked.workerId)
+            assertNull(unlocked.workerCode)
+            assertFalse(unlocked.editingExistingPersonalInfo)
+            assertEquals("Matched worker fullName must be cleared on unlock to prevent PII leak", "", unlocked.fullName)
+            assertEquals("", unlocked.phone)
+            assertEquals("", unlocked.address)
+            assertEquals("CCCD text stays editable", "001122334455", unlocked.cccd)
+
+            // Trigger slow lookup then unlock immediately -> stale response must NOT overwrite IDLE
+            vm.updateDraftRow("unlock-row") { it.copy(cccd = "008877665544") }
+            vm.scheduleWorkerProfileLookup("unlock-row", "008877665544", immediate = true, actorOverride = intakeActor)
+            kotlinx.coroutines.delay(35)
+            vm.unlockDraftCccdForChange("unlock-row")
+            kotlinx.coroutines.delay(280)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val afterStaleUnlock = vm.newWorkerDraftRows.single()
+            assertEquals(WorkerLookupState.IDLE, afterStaleUnlock.lookupState)
+            assertFalse(afterStaleUnlock.cccdLocked)
+            assertNull(afterStaleUnlock.workerId)
+
+            // Unlocked row accepts live QR decode and triggers immediate lookup
+            assertTrue(
+                vm.applyDecodedCccdQrToDraft(
+                    localId = "unlock-row",
+                    qr = otherQr,
+                    overwriteExisting = true,
+                    actorOverride = intakeActor
+                )
+            )
+            val deadlineQrLookup = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadlineQrLookup) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (vm.newWorkerDraftRows.single().lookupState == WorkerLookupState.NOT_FOUND) break
+                kotlinx.coroutines.delay(25)
+            }
+            val afterUnlockedQr = vm.newWorkerDraftRows.single()
+            assertEquals("009988776655", afterUnlockedQr.cccd)
+            assertEquals("Người Khác", afterUnlockedQr.fullName)
+            assertEquals(WorkerLookupState.NOT_FOUND, afterUnlockedQr.lookupState)
+        } finally {
+            vm.cancelScopeForTest()
+        }
+    }
+
+    @Test
+    fun `worker revision history formatter hides technical backfill noise and translates fields to plain Vietnamese`() {
+        val backfillReason =
+            "Phase 6 backfill apply (phase6-rehearsal-run3-reapply, run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)"
+        assertTrue(DirectEntryContract.isSystemRevision("", backfillReason))
+        assertEquals("Đồng bộ từ hệ thống", DirectEntryContract.formatRevisionSourceLabel("", backfillReason, version = 1))
+        assertEquals(
+            "Đồng bộ hồ sơ từ dữ liệu hệ thống cũ",
+            DirectEntryContract.formatRevisionReasonUi("", backfillReason)
+        )
+        assertEquals(
+            listOf(
+                "Mã NLĐ",
+                "Số CCCD",
+                "Họ và tên",
+                "Ngày sinh",
+                "Giới tính",
+                "Số điện thoại",
+                "Địa chỉ",
+                "Ngày cấp CCCD",
+                "Nơi cấp CCCD"
+            ),
+            DirectEntryContract.formatRevisionChangedFieldsUi(
+                listOf(
+                    "worker_code",
+                    "identity_status",
+                    "national_id_normalized",
+                    "national_id",
+                    "national_id_kind",
+                    "display_name",
+                    "date_of_birth",
+                    "gender",
+                    "phone",
+                    "address",
+                    "national_id_issued_at",
+                    "national_id_issued_place",
+                    "profile_candidate_id"
+                )
+            )
+        )
+
+        assertFalse(DirectEntryContract.isSystemRevision("PRIVILEGED_EDIT", "Khách báo đổi SĐT"))
+        assertEquals("Sửa trực tiếp", DirectEntryContract.formatRevisionSourceLabel("PRIVILEGED_EDIT", "Khách báo đổi SĐT", 2))
+        assertEquals("Khách báo đổi SĐT", DirectEntryContract.formatRevisionReasonUi("PRIVILEGED_EDIT", "Khách báo đổi SĐT"))
+        assertEquals(
+            "Cập nhật theo yêu cầu",
+            DirectEntryContract.formatRevisionReasonUi(
+                "INTAKE_EDIT",
+                "Cập nhật theo yêu cầu (run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)"
+            )
+        )
     }
 }

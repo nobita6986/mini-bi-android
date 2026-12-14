@@ -1428,7 +1428,7 @@ fun HrpUnderlineTabs(
                     targetValue = if (selected) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        Color.Transparent
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0f)
                     },
                     animationSpec = tween(durationMillis = 180),
                     label = "underline_tab_indicator_${item.key}"

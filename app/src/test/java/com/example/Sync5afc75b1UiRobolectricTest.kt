@@ -938,8 +938,11 @@ class Sync5afc75b1UiRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Hero shows full user name without truncation or boxed "Làm mới" button
+        // Hero shows full user name without truncation or boxed "Làm mới" button; hides empty read-only Bio matching Web BI
         composeTestRule.onNodeWithText("Xin chào, Đỗ Tuấn Anh 3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_hero_bio").assertDoesNotExist()
+        composeTestRule.onNodeWithText("nhóm việc ưu tiên cao", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Mọi nhóm việc đang ổn định", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Làm mới").assertDoesNotExist()
         // Sleek 1-row Card 0 keeps mandatory read-only copy and omits boxed "Xem hồ sơ" button
         composeTestRule.onNodeWithText(com.example.data.MANDATORY_PROFILE_READ_ONLY_COPY, useUnmergedTree = true).assertIsDisplayed()

@@ -740,23 +740,33 @@ data class NewWorkerEntryDraft(
         if (!isValid) return false
         if (!workerIdentitySupported) return true
         return when (lookupState) {
+            WorkerLookupState.IDLE,
             WorkerLookupState.LOADING,
             WorkerLookupState.NEEDS_RECONCILIATION,
             WorkerLookupState.NETWORK_ERROR -> false
             WorkerLookupState.NOT_FOUND -> {
                 fullName.trim().isNotEmpty() &&
+                    !DirectEntryContract.hasControlCharacter(fullName) &&
                     (birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
                     (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))
             }
             WorkerLookupState.EXISTING_PROFILE -> {
+                val loanHomeValid = !isTemporaryLoanAssignment || (
+                    effectiveSourceMode == WorkerSourceMode.HRP_DIRECT &&
+                        (employmentStatusUi.trim() == "Đang làm" || employmentStatusUi.trim() == "ON") &&
+                        DirectEntryContract.isUuid(
+                            loanHomeEntryId?.trim()?.ifEmpty { null }
+                                ?: lookupLoanHomeCandidates.singleOrNull()?.entryId?.trim().orEmpty()
+                        )
+                    )
                 !workerId.isNullOrBlank() &&
                     fullName.trim().isNotEmpty() &&
+                    !DirectEntryContract.hasControlCharacter(fullName) &&
+                    loanHomeValid &&
                     (!editingExistingPersonalInfo ||
                         ((birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
                             (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))))
             }
-            // IDLE before debounce finishes or before host capability probe: submitFullProfileDrafts runs lookup first.
-            WorkerLookupState.IDLE -> true
         }
     }
 
