@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -779,7 +780,9 @@ class MiniBiRepository(
     directEntryDraftsStorageFile: File = File(context.noBackupFilesDir, "direct_entry_drafts.enc"),
     preferencesStorageFile: File? = null,
     cookieCipher: CookieCipher = AndroidKeystoreAesGcmCipher(),
-    nowMillis: () -> Long = { System.currentTimeMillis() }
+    nowMillis: () -> Long = { System.currentTimeMillis() },
+    pushDeviceStateStorageFile: File? = null,
+    fcmTokenProvider: suspend () -> String? = { PushDeviceSyncManager.fetchFirebaseMessagingTokenSafely(context) }
 ) {
 
     internal val dao = database.miniBiDao()
@@ -924,6 +927,23 @@ class MiniBiRepository(
         httpClient = httpClient
     )
 
+    val pushDeviceService = PushDeviceService(
+        httpClient = httpClient
+    )
+
+    private val resolvedPushDeviceStateFile: File = pushDeviceStateStorageFile
+        ?: preferencesStorageFile?.let { File(it.parentFile, "push_state_${it.nameWithoutExtension}.enc") }
+        ?: if (cookieStorageFile.parentFile != context.noBackupFilesDir) {
+            File(cookieStorageFile.parentFile, "push_state_${cookieStorageFile.nameWithoutExtension}.enc")
+        } else {
+            File(context.noBackupFilesDir, "push_device_state.enc")
+        }
+
+    val pushDeviceStateStore = PushDeviceStateStore(
+        storageFile = resolvedPushDeviceStateFile,
+        cipher = cookieCipher
+    )
+
     internal val defaultServerBaseUrlSnapshot: String
         get() = defaultServerUrl.trim().trimEnd('/')
 
@@ -958,6 +978,21 @@ class MiniBiRepository(
 
     private val _activeActor = MutableStateFlow<AppActor?>(null)
     val currentActorFlow: StateFlow<AppActor?> = _activeActor.asStateFlow()
+
+    val pushDeviceSyncManager = PushDeviceSyncManager(
+        context = context,
+        stateStore = pushDeviceStateStore,
+        pushDeviceService = pushDeviceService,
+        serverUrlProvider = { resolveEffectiveServerUrl() },
+        activeActorProvider = { _activeActor.value },
+        hasStoredCookiesProvider = { url -> hasStoredSessionCookies(url) },
+        fcmTokenProvider = fcmTokenProvider
+    )
+
+    fun hasStoredSessionCookies(serverBaseUrl: String): Boolean {
+        val parsed = serverBaseUrl.trim().toHttpUrlOrNull() ?: return false
+        return cookieJar.loadForRequest(parsed).isNotEmpty()
+    }
 
     @androidx.annotation.VisibleForTesting
     internal fun seedLegacyPartnerActorForTest(actor: AppActor) {
@@ -1018,7 +1053,12 @@ class MiniBiRepository(
                     message = "Bản phát hành chính thức không cho phép đổi địa chỉ máy chủ."
                 )
             }
+            val previousUrl = runCatching { resolveEffectiveServerUrl() }.getOrNull()
             val normalized = BackendHttpClient.normalizeBaseUrl(url, allowCleartextHttp = true)
+            if (previousUrl != null && !previousUrl.equals(normalized, ignoreCase = true)) {
+                runCatching { pushDeviceSyncManager.unregisterCurrentDeviceBestEffort() }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
             prefsDataStore.edit { it[KEY_DEBUG_SERVER_URL] = normalized }
             Result.success(normalized)
         } catch (e: BackendApiException) {
@@ -1192,7 +1232,7 @@ class MiniBiRepository(
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayHint)
             if (parsedActor.isPartner) {
                 runCatching { httpClient.postNoContent("/api/auth/logout") }
-                clearLocalSessionAndCache()
+                clearLocalSessionAndCache(skipRemotePushUnregister = true)
                 return Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
             }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
@@ -1281,7 +1321,7 @@ class MiniBiRepository(
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayId)
             if (parsedActor.isPartner) {
                 runCatching { httpClient.postNoContent("/api/auth/logout") }
-                clearLocalSessionAndCache()
+                clearLocalSessionAndCache(skipRemotePushUnregister = true)
                 return@withContext Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
             }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
@@ -1388,12 +1428,20 @@ class MiniBiRepository(
         _savedAccounts.value = savedCredentialsStore.loadAll()
     }
 
-    suspend fun clearLocalSessionAndCache() {
+    suspend fun clearLocalSessionAndCache(skipRemotePushUnregister: Boolean = false) {
         authSessionEpoch.incrementAndGet()
-        _activeActor.value = null
+        val shouldSkipRemotePush = skipRemotePushUnregister || _activeActor.value?.isPartner == true
+        // Best-effort unregister on 401/session clear while cookies still exist — BEFORE clearing cookies
+        // and BEFORE publishing `_activeActor = null` so observers never see null actor with stale cookies.
+        runCatching {
+            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort(skipRemoteCall = shouldSkipRemotePush)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+        }
+        cookieJar.clearAll()
         attendanceTimeAnchorManager.clearAnchor()
         directEntryDraftStore.clearAll()
-        cookieJar.clearAll()
+        _activeActor.value = null
         runCatching {
             dao.clearWorkReportsCache()
             dao.clearAllCachedWorkers()
@@ -1427,13 +1475,20 @@ class MiniBiRepository(
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
+        val isPartnerSession = _activeActor.value?.isPartner == true
         authSessionEpoch.incrementAndGet()
+        try {
+            // Unregister push device BEFORE /api/auth/logout clears server session cookie (never for Partner)
+            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort(skipRemoteCall = isPartnerSession)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
         try {
             httpClient.postNoContent("/api/auth/logout")
         } catch (_: Exception) {
             // Even if server logout call fails due to network, always clear local sensitive state afterwards
         } finally {
-            clearLocalSessionAndCache()
+            clearLocalSessionAndCache(skipRemotePushUnregister = isPartnerSession)
         }
     }
 

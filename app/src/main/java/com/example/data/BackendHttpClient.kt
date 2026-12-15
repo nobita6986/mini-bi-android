@@ -540,6 +540,16 @@ class BackendHttpClient(
         executeNoContent(request)
     }
 
+    suspend fun deleteNoContent(path: String) {
+        val url = resolveUrl(path)
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .delete()
+            .build()
+        executeNoContent(request)
+    }
+
     suspend fun deleteWithJsonNoContent(path: String, bodyJson: JSONObject) {
         val url = resolveUrl(path)
         val request = Request.Builder()

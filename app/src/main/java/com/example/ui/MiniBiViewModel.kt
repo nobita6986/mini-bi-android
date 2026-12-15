@@ -49,6 +49,10 @@ import com.example.data.CrmInboxLocalReadStore
 import com.example.data.CrmInboxQuickReplySnippet
 import com.example.data.CrmInboxThreadDetail
 import com.example.data.CrmInboxZnsInviteInput
+import com.example.data.CrmPushContract
+import com.example.data.CrmPushForegroundEvent
+import com.example.data.CrmPushNotificationManager
+import com.example.data.CrmPushRuntimeBridge
 import com.example.data.CrmLeadsFilterState
 import com.example.data.CrmLeadsPage
 import com.example.data.CrmNotificationItem
@@ -592,6 +596,9 @@ class MiniBiViewModel internal constructor(
     private val _crmAccess = MutableStateFlow<CrmAccess?>(null)
     val crmAccess: StateFlow<CrmAccess?> = _crmAccess.asStateFlow()
 
+    private val _crmAccessError = MutableStateFlow<String?>(null)
+    val crmAccessError: StateFlow<String?> = _crmAccessError.asStateFlow()
+
     private val _crmUnavailable = MutableStateFlow(false)
     val crmUnavailable: StateFlow<Boolean> = _crmUnavailable.asStateFlow()
 
@@ -737,6 +744,9 @@ class MiniBiViewModel internal constructor(
 
     @Volatile
     private var lastResolvedInboxHostUrl: String? = null
+
+    private val crmInboxServerReadSyncedMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var pushDeviceSyncJob: Job? = null
 
     private var crmInboxListJob: Job? = null
     private var crmInboxListToken: Long = 0L
@@ -1937,7 +1947,49 @@ class MiniBiViewModel internal constructor(
     }
 
     init {
+        observeCrmPushForegroundEvents()
         bootstrapSession()
+    }
+
+    private fun observeCrmPushForegroundEvents() {
+        viewModelScope.launch {
+            CrmPushRuntimeBridge.events.collect { event ->
+                val actor = currentActor.value ?: return@collect
+                if (actor.isPartner) return@collect
+                val access = _crmAccess.value
+                if (access?.canOperateLeads != true || access.isPureBodViewer) return@collect
+                when (event) {
+                    is CrmPushForegroundEvent.RefreshConversation -> {
+                        val activeId = _crmInboxActiveConversationId.value
+                        if (activeId != null && activeId == event.conversationId) {
+                            CrmPushNotificationManager.cancelConversationNotification(getApplication(), activeId)
+                            val hostUrl = resolveImmediateInboxHostUrl()
+                            val eventTsMs = CrmInboxContract.parseServerTimestampMillisOrNull(event.sentAtIso)
+                            markCrmInboxConversationReadWatermark(hostUrl, actor.appUserId, activeId, eventTsMs)
+                            loadCrmInboxThread(conversationId = activeId, actorOverride = actor, silent = true)
+                        }
+                        if (_crmActiveHubTab.value == "inbox") {
+                            loadCrmInboxConversations(actorOverride = actor, silent = true)
+                        }
+                    }
+
+                    is CrmPushForegroundEvent.SyncReadConversation -> {
+                        val hostUrl = resolveImmediateInboxHostUrl()
+                        crmInboxReadLoadedScopeKey = null
+                        syncCrmInboxReadWatermarksScope(hostUrl, actor.appUserId)
+                        if (_crmInboxPage.value != null) {
+                            loadCrmInboxConversations(actorOverride = actor, silent = true)
+                        }
+                    }
+
+                    is CrmPushForegroundEvent.RefreshInboxList -> {
+                        if (_crmActiveHubTab.value == "inbox" && _crmInboxActiveConversationId.value == null) {
+                            loadCrmInboxConversations(actorOverride = actor, silent = true)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     internal fun isLogoutInProgressForTest(): Boolean = logoutJob?.isActive == true
@@ -11390,6 +11442,8 @@ class MiniBiViewModel internal constructor(
         hrpProfileJob = null
         crmAccessJob?.cancel()
         crmAccessJob = null
+        pushDeviceSyncJob?.cancel()
+        pushDeviceSyncJob = null
         ++crmNotificationsToken
         crmNotificationsJob?.cancel()
         crmNotificationsJob = null
@@ -11427,6 +11481,7 @@ class MiniBiViewModel internal constructor(
         _hrpProfileSaveSuccess.value = null
         pendingHrpProfilePatchIdemKey = null
         _crmAccess.value = null
+        _crmAccessError.value = null
         _crmNotifications.value = emptyList()
         _crmNotificationUnreadCount.value = 0
         _crmActiveHubTab.value = "leads"
@@ -11477,6 +11532,7 @@ class MiniBiViewModel internal constructor(
         _crmLeadEmbeddedThreadLoading.value = false
         crmInboxReadLoadedScopeKey = null
         lastResolvedInboxHostUrl = null
+        crmInboxServerReadSyncedMs.clear()
         _crmInboxReadWatermarks.value = emptyMap()
     }
 
@@ -11837,9 +11893,13 @@ class MiniBiViewModel internal constructor(
     fun loadCrmAccess(actorOverride: AppActor? = null, force: Boolean = false) {
         val actor = resolveSessionActor(actorOverride) ?: return
         if (actor.isPartner) return
+        if (!force && crmAccessJob?.isActive == true && lastBoundActorId.equals(actor.appUserId, ignoreCase = true)) {
+            return
+        }
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         crmAccessJob?.cancel()
+        _crmAccessError.value = null
         crmAccessJob = viewModelScope.launch {
             val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
             if (force && crmUnavailableForHost == currentHost) {
@@ -11855,23 +11915,56 @@ class MiniBiViewModel internal constructor(
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 crmUnavailableForHost = null
                 _crmUnavailable.value = false
+                _crmAccessError.value = null
                 _crmAccess.value = access
                 if (access.isPureBodViewer) {
                     _crmActiveHubTab.value = "management"
                     _crmNotifications.value = emptyList()
                     _crmNotificationUnreadCount.value = 0
                 }
+                syncPushDeviceRegistrationForSession(actor = actor, access = access, expectedGen = expectedGen)
             } catch (e: BackendApiException) {
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 if (e.isEndpointUnavailable404()) {
                     crmUnavailableForHost = currentHost
                     _crmUnavailable.value = true
+                    _crmAccessError.value = null
                     _crmAccess.value = null
+                    syncPushDeviceRegistrationForSession(actor = actor, access = null, expectedGen = expectedGen)
                 } else if (e.statusCode == 403) {
-                    _crmAccess.value = CrmAccess(canAccess = false)
+                    val deniedAccess = CrmAccess(canAccess = false)
+                    _crmAccessError.value = null
+                    _crmAccess.value = deniedAccess
+                    syncPushDeviceRegistrationForSession(actor = actor, access = deniedAccess, expectedGen = expectedGen)
+                } else {
+                    _crmAccessError.value = e.message.ifBlank { "Không thể kiểm tra quyền CRM. Vui lòng thử lại." }
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmAccessError.value = "Mất kết nối máy chủ khi tải quyền CRM. Vui lòng thử lại."
+                }
+            }
+        }
+    }
+
+    private fun syncPushDeviceRegistrationForSession(
+        actor: AppActor,
+        access: CrmAccess?,
+        expectedGen: Long
+    ) {
+        if (actor.isPartner) return
+        val expectedActorId = actor.appUserId
+        pushDeviceSyncJob?.cancel()
+        pushDeviceSyncJob = viewModelScope.launch {
+            if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+            runCatching {
+                repository.pushDeviceSyncManager.syncDeviceRegistration(
+                    actor = actor,
+                    crmAccess = access
+                )
+            }.onFailure { err ->
+                err.rethrowIfCancelled()
             }
         }
     }
@@ -13288,10 +13381,52 @@ class MiniBiViewModel internal constructor(
         }
     }
 
+    fun selectCrmInboxConversation(conversationId: String) = openCrmInboxThread(conversationId)
+
+    private fun syncCrmInboxConversationReadToServerBestEffort(
+        conversationId: String,
+        serverTimestampMs: Long?,
+        actor: AppActor,
+        expectedGen: Long,
+        fallbackToNowIfMissing: Boolean = false
+    ) {
+        val cleanId = conversationId.trim()
+        if (cleanId.isEmpty() || actor.isPartner) return
+        val effectiveMs = serverTimestampMs
+            ?: if (fallbackToNowIfMissing) System.currentTimeMillis() else return
+        if (effectiveMs <= 0L) return
+        val previousSyncedMs = crmInboxServerReadSyncedMs[cleanId]
+        if (previousSyncedMs != null && previousSyncedMs >= effectiveMs) return
+        crmInboxServerReadSyncedMs[cleanId] = effectiveMs
+        val readIso = CrmPushContract.formatUtcIso8601(effectiveMs)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+            runCatching {
+                val serverUnread = repository.crmInboxService.markConversationRead(
+                    conversationId = cleanId,
+                    readThroughAtIso = readIso
+                )
+                if (serverUnread != null && isSessionValid(expectedGen, expectedActorId)) {
+                    val combinedUnread = serverUnread + _bulletinUnreadCount.value.coerceAtLeast(0)
+                    CrmPushNotificationManager.syncLauncherAppBadgeForCrm(getApplication(), combinedUnread, null)
+                }
+            }.onFailure { err ->
+                err.rethrowIfCancelled()
+                // Allow retry on next open/load if network failed
+                if (crmInboxServerReadSyncedMs[cleanId] == effectiveMs) {
+                    crmInboxServerReadSyncedMs.remove(cleanId)
+                }
+            }
+        }
+    }
+
     fun openCrmInboxThread(conversationId: String) {
         val cleanId = conversationId.trim()
         if (cleanId.isEmpty()) return
         val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val expectedGen = bindActorGeneration(actor)
+        CrmPushNotificationManager.cancelConversationNotification(getApplication(), cleanId)
         val hostUrl = resolveImmediateInboxHostUrl()
         syncCrmInboxReadWatermarksScope(hostUrl, actor.appUserId)
         val knownServerMs = listOfNotNull(
@@ -13309,6 +13444,15 @@ class MiniBiViewModel internal constructor(
                 ?.let(CrmInboxContract::resolveThreadServerWatermarkMs)
         ).maxOrNull()
         markCrmInboxConversationReadWatermark(hostUrl, actor.appUserId, cleanId, knownServerMs)
+        if (knownServerMs != null) {
+            syncCrmInboxConversationReadToServerBestEffort(
+                conversationId = cleanId,
+                serverTimestampMs = knownServerMs,
+                actor = actor,
+                expectedGen = expectedGen,
+                fallbackToNowIfMissing = false
+            )
+        }
 
         val previousId = _crmInboxActiveConversationId.value
         _crmInboxActiveConversationId.value = cleanId
@@ -13372,7 +13516,15 @@ class MiniBiViewModel internal constructor(
                             ?.firstOrNull { it.conversationId == cleanId }
                             ?.let(CrmInboxContract::resolveConversationMessageServerMs)
                     ).maxOrNull()
+                    CrmPushNotificationManager.cancelConversationNotification(getApplication(), cleanId)
                     markCrmInboxConversationReadWatermark(hostUrl, expectedActorId, cleanId, latestServerMs)
+                    syncCrmInboxConversationReadToServerBestEffort(
+                        conversationId = cleanId,
+                        serverTimestampMs = latestServerMs,
+                        actor = actor,
+                        expectedGen = expectedGen,
+                        fallbackToNowIfMissing = crmInboxServerReadSyncedMs[cleanId] == null
+                    )
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()

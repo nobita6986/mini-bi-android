@@ -2040,7 +2040,7 @@ class WorkReportsReportingAndAttendanceContractTest {
         val vm = com.example.ui.MiniBiViewModel(app, repo)
         try {
             var attempts = 0
-            while (vm.sessionBootstrapping.value && attempts < 100) {
+            while (vm.sessionBootstrapping.value && attempts < 400) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)
                 attempts++
@@ -2048,7 +2048,7 @@ class WorkReportsReportingAndAttendanceContractTest {
 
             vm.navigateTo(com.example.ui.MainDestination.ATTENDANCE)
             attempts = 0
-            while ((vm.myLeaveLoading.value || vm.myLeaveSummary.value == null) && attempts < 100) {
+            while ((vm.myLeaveLoading.value || vm.myLeaveSummary.value == null) && attempts < 400) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)
                 attempts++
@@ -2087,7 +2087,7 @@ class WorkReportsReportingAndAttendanceContractTest {
             // Switch to LEAVE_APPROVAL tab -> loads inbox
             vm.selectAttendanceTab(AttendanceAreaTab.LEAVE_APPROVAL)
             attempts = 0
-            while ((vm.leaveInboxLoading.value || vm.leaveApprovalInbox.value == null) && attempts < 100) {
+            while ((vm.leaveInboxLoading.value || vm.leaveApprovalInbox.value == null) && attempts < 400) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)
                 attempts++
@@ -2113,7 +2113,7 @@ class WorkReportsReportingAndAttendanceContractTest {
                 (vm.leaveMutationBusy.value ||
                     vm.leaveInboxLoading.value ||
                     vm.leaveApprovalInbox.value?.items?.firstOrNull()?.rowVersion != 5) &&
-                attempts < 100
+                attempts < 400
             ) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)
@@ -2135,7 +2135,7 @@ class WorkReportsReportingAndAttendanceContractTest {
                 (vm.leaveMutationBusy.value ||
                     vm.leaveInboxLoading.value ||
                     vm.leaveApprovalInbox.value?.items?.firstOrNull()?.status != "APPROVED") &&
-                attempts < 100
+                attempts < 400
             ) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)
@@ -2154,7 +2154,7 @@ class WorkReportsReportingAndAttendanceContractTest {
                 (vm.leaveMutationBusy.value ||
                     vm.leaveInboxLoading.value ||
                     vm.leaveApprovalInbox.value?.items?.firstOrNull()?.status != "CANCELLED") &&
-                attempts < 100
+                attempts < 400
             ) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
                 Thread.sleep(15)

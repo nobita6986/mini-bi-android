@@ -1440,6 +1440,31 @@ class CrmInboxService(
             replayed = data.optBoolean("replayed", json.optBoolean("replayed", false))
         )
     }
+
+    suspend fun markConversationRead(
+        conversationId: String,
+        readThroughAtIso: String
+    ): Int? {
+        val cleanConvId = conversationId.trim()
+        val cleanIso = readThroughAtIso.trim()
+        if (cleanConvId.isEmpty() || cleanIso.isEmpty()) return null
+        val path = CrmPushContract.buildConversationReadPath(cleanConvId)
+        val body = CrmPushContract.buildConversationReadPayload(cleanIso)
+        val json = httpClient.postJson(
+            path = path,
+            bodyJson = body,
+            requireOkTrue = false,
+            clearSessionOn401 = false
+        )
+        val data = json.optJSONObject("data")
+        return when {
+            data != null && data.has("unread_count") && !data.isNull("unread_count") ->
+                data.optInt("unread_count", 0).coerceAtLeast(0)
+            json.has("unread_count") && !json.isNull("unread_count") ->
+                json.optInt("unread_count", 0).coerceAtLeast(0)
+            else -> null
+        }
+    }
 }
 
 /**

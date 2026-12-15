@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bolt
@@ -116,6 +117,7 @@ import com.example.data.CrmInboxThreadDetail
 import com.example.data.CrmInboxWindowKind
 import com.example.data.CrmInboxWindowStatus
 import com.example.data.CrmInboxZnsInviteInput
+import com.example.data.CrmPushRuntimeBridge
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpSkeletonCard
@@ -936,7 +938,7 @@ private fun CrmInboxFilterBottomSheet(
 }
 
 @Composable
-private fun CrmInboxThreadPane(
+internal fun CrmInboxThreadPane(
     modifier: Modifier,
     conversationId: String,
     access: CrmAccess,
@@ -949,22 +951,31 @@ private fun CrmInboxThreadPane(
     windowExpiredAlert: String?,
     protectedReassignBanner: String?,
     quickReplies: List<CrmInboxQuickReplySnippet>,
-    viewModel: MiniBiViewModel
+    viewModel: MiniBiViewModel,
+    onBackClick: () -> Unit = { viewModel.closeCrmInboxThread() },
+    onOpenFullAppClick: (() -> Unit)? = null,
+    onOpenLead360ClickOverride: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val foregroundOwnerToken = remember(conversationId) { "thread_pane_${java.util.UUID.randomUUID()}" }
 
-    BackHandler { viewModel.closeCrmInboxThread() }
+    BackHandler { onBackClick() }
 
     // Lifecycle-safe 4.5s foreground polling ONLY while thread is composed AND RESUMED (`0` background battery drain!)
     DisposableEffect(lifecycleOwner, conversationId) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            CrmPushRuntimeBridge.registerForegroundConversation(foregroundOwnerToken, conversationId)
             viewModel.startCrmInboxThreadForegroundPolling(conversationId)
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.startCrmInboxThreadForegroundPolling(conversationId)
+                Lifecycle.Event.ON_RESUME -> {
+                    CrmPushRuntimeBridge.registerForegroundConversation(foregroundOwnerToken, conversationId)
+                    viewModel.startCrmInboxThreadForegroundPolling(conversationId)
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    CrmPushRuntimeBridge.unregisterForegroundConversation(foregroundOwnerToken)
                     viewModel.stopCrmInboxThreadForegroundPolling()
                 }
                 else -> Unit
@@ -973,6 +984,7 @@ private fun CrmInboxThreadPane(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            CrmPushRuntimeBridge.unregisterForegroundConversation(foregroundOwnerToken)
             viewModel.stopCrmInboxThreadForegroundPolling()
         }
     }
@@ -1083,7 +1095,7 @@ private fun CrmInboxThreadPane(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 IconButton(
-                    onClick = { viewModel.closeCrmInboxThread() },
+                    onClick = onBackClick,
                     modifier = Modifier
                         .size(42.dp)
                         .testTag("crm_inbox_thread_back_button")
@@ -1161,6 +1173,21 @@ private fun CrmInboxThreadPane(
                             imageVector = Icons.Default.Call,
                             contentDescription = "Gọi khách hàng",
                             tint = Color(0xFF047857)
+                        )
+                    }
+                }
+
+                if (onOpenFullAppClick != null) {
+                    IconButton(
+                        onClick = onOpenFullAppClick,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("crm_bubble_open_full_app_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Mở ứng dụng đầy đủ",
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -1249,7 +1276,13 @@ private fun CrmInboxThreadPane(
                 showZnsCta = status.offerZnsInvite && canSendZns,
                 onSendZnsClick = { znsDialogOpen = true },
                 onOpenLead360Click = if (!careCycleId.isNullOrBlank()) {
-                    { viewModel.openCrmLeadDetail(careCycleId) }
+                    {
+                        if (onOpenLead360ClickOverride != null) {
+                            onOpenLead360ClickOverride(careCycleId)
+                        } else {
+                            viewModel.openCrmLeadDetail(careCycleId)
+                        }
+                    }
                 } else null,
                 edgeToEdge = true
             )
@@ -1289,7 +1322,7 @@ private fun CrmInboxThreadPane(
                                 onClick = { viewModel.loadCrmInboxThread(conversationId, silent = false) },
                                 testTag = "crm_inbox_thread_retry_button"
                             )
-                            TextButton(onClick = { viewModel.closeCrmInboxThread() }) {
+                            TextButton(onClick = onBackClick) {
                                 Text("Quay lại")
                             }
                         }

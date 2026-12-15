@@ -19,6 +19,7 @@
 1:com.example.WorkReportsReportingAndAttendanceContractTest
 1:com.example.HomeAndCrmBatch1ContractTest
 1:com.example.CrmInboxContractTest
+1:com.example.CrmPushAndBubblesContractTest
 1:com.example.Sync5afc75b1ContractTest
 1:com.example.Be769cbe18CompatHardeningTest
 

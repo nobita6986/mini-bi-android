@@ -876,4 +876,227 @@ class CrmInboxUiRobolectricTest {
                 quickLogBounds.left > callBounds.right - 2f
         )
     }
+
+    @Test
+    fun `crmBubbleChatRoot rendersThreadQuickRepliesOpenFullApp andMainRootDeepLinksPushConversation`() {
+        val agentId = "11111111-2222-4333-8444-555555555544"
+        val convId = "conv-bubble-ui-1"
+        val cycleId = "cycle-bubble-ui-1"
+        val readPosts = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (request.method == "POST" && path == "/api/crm/inbox/conversations/$convId/read") {
+                    readPosts.add(request.body.readUtf8())
+                    return MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0}}""")
+                }
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$agentId","display_name":"Tư vấn viên An","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_view_bod_analytics":false}}"""
+                        )
+                    path.startsWith("/api/crm/inbox/conversations/$convId?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "conversation": {
+                                  "conversation_id": "$convId",
+                                  "channel_kind": "ZALO_OA",
+                                  "contact_full_name": "Ngô Thị Hương",
+                                  "care_cycle_id": "$cycleId",
+                                  "has_phone": true,
+                                  "phone_masked": false,
+                                  "handover_mode": "HUMAN_TALKING",
+                                  "effective_handover_mode": "HUMAN_TALKING",
+                                  "window_free_until": "2099-01-01T00:00:00Z"
+                                },
+                                "cycle": {
+                                  "care_cycle_id": "$cycleId",
+                                  "queue_state": "ASSIGNED",
+                                  "stage": "CONTACTING",
+                                  "version": 1
+                                },
+                                "contact": {
+                                  "contact_id": "ct_huong",
+                                  "full_name": "Ngô Thị Hương",
+                                  "primary_phone": "0912345678",
+                                  "do_not_contact": false
+                                },
+                                "messages": [
+                                  {
+                                    "message_id": "m_b_1",
+                                    "direction": "INBOUND_CUSTOMER",
+                                    "content_type": "TEXT",
+                                    "body_text": "Em xin lịch phỏng vấn ạ",
+                                    "created_at": "2026-12-15T03:00:00Z"
+                                  }
+                                ],
+                                "free_window_open": true,
+                                "api_window_open": true,
+                                "human_active": true,
+                                "phone_masked": false
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    path == "/api/crm/inbox/quick-replies" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"items":[{"project_id":"P1","project_name":"Dự án A","snippets":[{"command":"/pv","title":"Lịch phỏng vấn","body":"Mời bạn phỏng vấn 8h sáng mai"}]}]}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        // 1. CrmBubbleChatRoot renders thread, `/` quick replies, calls POST .../read, and wires Open Full App button
+        val (bubbleVm, _, _) = setupTestEnv(dispatcher)
+        var openedFullAppCycleId: String? = null
+        var openedFullApp = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CrmBubbleChatRoot(
+                    conversationId = convId,
+                    viewModel = bubbleVm,
+                    onCloseBubble = {},
+                    onOpenFullApp = { cid ->
+                        openedFullApp = true
+                        openedFullAppCycleId = cid
+                    }
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            bubbleVm.crmInboxActiveThread.value != null && readPosts.isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Ngô Thị Hương", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Em xin lịch phỏng vấn ạ", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_inbox_composer_input").assertIsDisplayed().performTextReplacement("/pv")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_inbox_quick_replies_tray").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("crm_bubble_open_full_app_button").assertIsDisplayed().performClick()
+        assertTrue(openedFullApp)
+        assertEquals(cycleId, openedFullAppCycleId)
+        assertTrue(readPosts.isNotEmpty())
+        assertEquals("2026-12-15T03:00:00.000Z", JSONObject(readPosts.last()).getString("read_through_at"))
+    }
+
+    @Test
+    fun `miniBiAppRoot deepLinksPushNotificationConversationIdDirectlyIntoCrmInboxThread`() {
+        val agentId = "11111111-2222-4333-8444-555555555545"
+        val convId = "conv-deeplink-ui-2"
+        val cycleId = "cycle-deeplink-ui-2"
+
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$agentId","display_name":"Tư vấn viên An","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_view_bod_analytics":false}}"""
+                        )
+                    path.startsWith("/api/crm/inbox/conversations/$convId?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"conversation":{"conversation_id":"$convId","channel_kind":"ZALO_OA","contact_full_name":"Khách DeepLink","care_cycle_id":"$cycleId"},"messages":[{"message_id":"m_dl_1","direction":"INBOUND_CUSTOMER","content_type":"TEXT","body_text":"Em nhắn từ thông báo ạ","created_at":"2026-12-15T03:01:00Z"}],"free_window_open":true,"phone_masked":false}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        val (mainVm, _, _) = setupTestEnv(dispatcher)
+        var consumedDeepLink = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MiniBiAppRoot(
+                    viewModel = mainVm,
+                    pendingCrmInboxConversationId = if (consumedDeepLink) null else convId,
+                    pendingCrmInboxCareCycleId = cycleId,
+                    onConsumePendingCrmInboxDeepLink = { consumedDeepLink = true }
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            consumedDeepLink &&
+                mainVm.currentDestination.value == MainDestination.CRM &&
+                mainVm.crmActiveHubTab.value == "inbox" &&
+                mainVm.crmInboxActiveConversationId.value == convId &&
+                mainVm.crmInboxActiveThread.value != null
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Em nhắn từ thông báo ạ", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `crmBubbleChatRoot showsRetryButtonWhenCrmAccessReturns5xx andRecoversOnTap`() {
+        val agentId = "11111111-2222-4333-8444-555555555546"
+        val convId = "conv-bubble-retry-5xx"
+        val failAccess = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$agentId","display_name":"Tư vấn viên An","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" -> {
+                        if (failAccess.get()) {
+                            MockResponse().setResponseCode(503).setBody("""{"ok":false,"code":"CRM_UNAVAILABLE"}""")
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_view_bod_analytics":false}}"""
+                            )
+                        }
+                    }
+                    path.startsWith("/api/crm/inbox/conversations/$convId?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"conversation":{"conversation_id":"$convId","channel_kind":"ZALO_OA","contact_full_name":"Khách Phục Hồi"},"messages":[{"message_id":"m_rec_1","direction":"INBOUND_CUSTOMER","content_type":"TEXT","body_text":"Đã tải lại thành công","created_at":"2026-12-15T04:05:00Z"}],"free_window_open":true,"phone_masked":false}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        val (vm, _, _) = setupTestEnv(dispatcher)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CrmBubbleChatRoot(
+                    conversationId = convId,
+                    viewModel = vm,
+                    onCloseBubble = {},
+                    onOpenFullApp = {}
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            !vm.sessionBootstrapping.value && !vm.crmAccessError.value.isNullOrBlank()
+        }
+        composeTestRule.waitForIdle()
+        failAccess.set(false)
+        composeTestRule.onNodeWithTag("crm_bubble_retry_access_button").assertIsDisplayed().performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.crmInboxActiveThread.value != null
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Đã tải lại thành công", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

@@ -1419,6 +1419,20 @@ class HrpBulletinManager(
                     nm?.cancel(NOTIFICATION_ID_NEW_BULLETIN)
                 }
             }
+            applyVendorLauncherBadgeCount(appContext, safeCount, notification)
+        }
+
+        /**
+         * Shared OEM launcher badge updater (MIUI/HyperOS `extraNotification.setMessageCount`,
+         * Samsung OneUI, OPPO/ColorOS, Huawei/Honor) used by both Bulletins and CRM Inbox Push.
+         */
+        internal fun applyVendorLauncherBadgeCount(
+            context: Context,
+            unreadCount: Int,
+            notification: android.app.Notification? = null
+        ) {
+            val safeCount = unreadCount.coerceAtLeast(0)
+            val appContext = context.applicationContext
 
             // Xiaomi HyperOS / MIUI launcher badge via extraNotification.setMessageCount(...)
             if (notification != null) {
