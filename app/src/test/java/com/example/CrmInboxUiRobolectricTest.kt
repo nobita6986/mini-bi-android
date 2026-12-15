@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -24,11 +25,13 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.CrmCareCycleItem
 import com.example.data.CrmInboxContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.ui.MainDestination
 import com.example.ui.MiniBiViewModel
+import com.example.ui.screens.CrmTelesaleLeadCard
 import com.example.ui.theme.MyApplicationTheme
 import okhttp3.Cookie
 import okhttp3.mockwebserver.Dispatcher
@@ -308,6 +311,7 @@ class CrmInboxUiRobolectricTest {
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_NEEDS_ASSIGNMENT").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_CLAIMABLE_QUEUE").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_inbox_claim_next_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_inbox_unread_$convId", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("crm_inbox_sla_badge_$convId", useUnmergedTree = true).assertIsDisplayed()
         // `effective_handover_mode: "HUMAN_TALKING"` MUST render "Bot tạm dừng" (not "Bot trực")
         composeTestRule.onNodeWithText("Bot tạm dừng", useUnmergedTree = true).assertIsDisplayed()
@@ -339,6 +343,16 @@ class CrmInboxUiRobolectricTest {
         // No phone yet -> tel: button AND ZNS button must NOT exist; FAILED message error_code renders Vietnamese text
         composeTestRule.onNodeWithTag("crm_inbox_thread_call_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("crm_inbox_header_zns_button").assertDoesNotExist()
+        // Slim 1-line status strip: primary text and compact `Hồ sơ 360°` pill sit on the exact same horizontal row!
+        val primaryBounds = composeTestRule.onNodeWithTag("crm_inbox_window_primary_text", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val open360Bounds = composeTestRule.onNodeWithTag("crm_inbox_open_360_button")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Window status primary text and Hồ sơ 360° pill must share 1 horizontal row on 360dp",
+            kotlin.math.abs(primaryBounds.center.y - open360Bounds.center.y) <= 10f &&
+                open360Bounds.left > primaryBounds.left
+        )
         composeTestRule.onNodeWithText(
             "Zalo OA từ chối tin nhắn. Vui lòng kiểm tra cửa sổ chat hoặc token.",
             useUnmergedTree = true
@@ -383,6 +397,7 @@ class CrmInboxUiRobolectricTest {
         val convId = "eeee1111-2222-4333-8444-555555555522"
         val cycleId = "ffff1111-2222-4333-8444-555555555522"
         var isClaimed = false
+        var listLastMessageAt = "2026-12-14T09:30:00Z"
         val postCalls = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
 
         val dispatcher = object : Dispatcher() {
@@ -457,7 +472,7 @@ class CrmInboxUiRobolectricTest {
                                   "sla_breached": true,
                                   "unread_count": 1,
                                   "last_message_preview": "Cho anh hỏi việc ở Bắc Ninh",
-                                  "last_message_at": "2026-12-14T09:30:00Z"
+                                  "last_message_at": "$listLastMessageAt"
                                 }],
                                 "pagination": { "page": 1, "page_size": 20, "total_count": 1, "total_pages": 1 },
                                 "bucket_counts": { "needs_assignment": 2, "bot_active": 1, "human_active": 3, "captured_or_converted": 4 }
@@ -646,10 +661,24 @@ class CrmInboxUiRobolectricTest {
         composeTestRule.onNodeWithText("Hủy").performClick()
         composeTestRule.waitForIdle()
 
-        // 6. Back out to Manager Inbox List -> verify all 4 tonal tabs + Tab `Quản lý` stays on Web handoff
+        // 6. Back out to Manager Inbox List -> verify PA 2B clears unread badge immediately while keeping SLA badge,
+        // and re-shows unread badge when a newer customer message arrives!
         composeTestRule.onNodeWithTag("crm_inbox_thread_back_button").performClick()
         composeTestRule.waitForIdle()
         assertFalse("Thread polling must stop immediately when thread closes", vm.isCrmInboxThreadPollingActive)
+        composeTestRule.onNodeWithTag("crm_inbox_unread_$convId", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("crm_inbox_sla_badge_$convId", useUnmergedTree = true).assertIsDisplayed()
+
+        // Simulate newer customer message (`10:05:00Z` > read watermark `09:30:00Z`) -> orange unread badge reappears!
+        listLastMessageAt = "2026-12-14T10:05:00Z"
+        composeTestRule.runOnIdle { vm.loadCrmInboxConversations(silent = false) }
+        composeTestRule.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper()
+            vm.crmInboxPage.value?.items?.firstOrNull()?.lastMessageAt == "2026-12-14T10:05:00Z"
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("crm_inbox_unread_$convId", useUnmergedTree = true).assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_NEEDS_ASSIGNMENT").assertIsDisplayed()
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_BOT_ACTIVE").assertIsDisplayed()
         composeTestRule.onNodeWithTag("crm_inbox_bucket_chip_HUMAN_ACTIVE").assertIsDisplayed()
@@ -765,6 +794,86 @@ class CrmInboxUiRobolectricTest {
         assertFalse(
             "Partner account MUST make 0 requests to /api/crm/**",
             partnerPaths.any { it.startsWith("/api/crm") }
+        )
+    }
+
+    @Test
+    fun `leadCard alignsCompactQuickLogPillHorizontallyWithWebOaTouchBadge on360dp`() {
+        val dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+        }
+        val (vm, _, _) = setupTestEnv(dispatcher, preSeedCookie = false)
+        val cycleId = "lead-compact-pill-1"
+        val lead = CrmCareCycleItem(
+            careCycleId = cycleId,
+            contactId = "ct-1",
+            fullName = "Phạm Văn Hùng",
+            primaryPhone = "0912345678",
+            phoneMasked = false,
+            doNotContact = false,
+            workerId = null,
+            workerCode = null,
+            queueState = "ASSIGNED",
+            stage = "NEW",
+            assignedAppUserId = "u-1",
+            assignedDisplayName = "Tư vấn A",
+            assignedAt = null,
+            assignmentOrigin = null,
+            priorityReclaimDueAt = null,
+            lastReclaimReason = null,
+            reclaimedToPoolCount = 0,
+            firstAttemptAt = null,
+            lastAttemptAt = null,
+            lastMeaningfulTouchAt = null,
+            lastOutcomeCode = null,
+            nextActionDueAt = null,
+            latestSourceChannel = "ZALO_OA",
+            targetProjectId = "PRJ_1",
+            targetProjectName = "Samsung Bắc Ninh",
+            targetIndustrialParkId = null,
+            targetIndustrialParkName = null,
+            hasNewInboundTouch = true,
+            reappliedAfterDnc = false,
+            offboardingOriginKind = null,
+            offboardingPartnerName = null,
+            offboardingLastProjectName = null,
+            offboardingLastOffDate = null,
+            daysSinceOff = null,
+            offboardingLeaveReason = null,
+            stopCareProposedAt = null,
+            stopCareProposedByDisplayName = null,
+            stopCareProposedReasonCode = null,
+            stopCareProposedNote = null,
+            archivedToStopCare = false,
+            stopCareReasonCode = null,
+            stopCareNote = null,
+            tags = emptyList(),
+            version = 1,
+            createdAt = "2026-12-15T01:00:00Z"
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Column {
+                    CrmTelesaleLeadCard(lead = lead, canManageCrm = false, viewModel = vm)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val touchBadgeBounds = composeTestRule.onNodeWithText("Web/OA mới tương tác", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val callBounds = composeTestRule.onNodeWithTag("crm_lead_call_$cycleId")
+            .fetchSemanticsNode().boundsInRoot
+        val quickLogBounds = composeTestRule.onNodeWithTag("crm_lead_quicklog_$cycleId")
+            .fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Compact Ghi nhanh pill must sit on the same horizontal row to the right of Web/OA mới tương tác",
+            kotlin.math.abs(touchBadgeBounds.center.y - quickLogBounds.center.y) <= 10f &&
+                callBounds.left >= touchBadgeBounds.right - 2f &&
+                quickLogBounds.left > callBounds.right - 2f
         )
     }
 }

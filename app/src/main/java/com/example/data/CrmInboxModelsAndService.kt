@@ -1,8 +1,10 @@
 package com.example.data
 
+import android.content.SharedPreferences
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
@@ -65,6 +67,7 @@ data class CrmInboxConversationSummary(
     val lastMessagePreview: String?,
     val lastMessageAt: String?,
     val lastInboundAt: String?,
+    val updatedAt: String? = null,
     val needsHumanHandoff: Boolean = false
 ) {
     val customerDisplayName: String
@@ -155,6 +158,7 @@ enum class CrmInboxWindowKind {
 data class CrmInboxWindowStatus(
     val kind: CrmInboxWindowKind,
     val primaryText: String,
+    val compactPrimaryText: String = primaryText,
     val secondaryText: String? = null,
     val canSendMessage: Boolean,
     val offerZnsInvite: Boolean
@@ -374,6 +378,7 @@ object CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind = CrmInboxWindowKind.NO_CONVERSATION,
                 primaryText = "Chưa có hội thoại Zalo OA / Facebook",
+                compactPrimaryText = "Chưa có hội thoại OA / Fanpage",
                 secondaryText = null,
                 canSendMessage = false,
                 offerZnsInvite = true
@@ -383,19 +388,29 @@ object CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind = CrmInboxWindowKind.WINDOW_EXPIRED,
                 primaryText = "Đã hết cửa sổ chat tự do — Gửi lời mời ZNS để mở lại",
+                compactPrimaryText = "Hết phiên chat · Gửi ZNS để mở lại",
                 secondaryText = null,
                 canSendMessage = false,
                 offerZnsInvite = true
             )
         }
         if (thread.humanActive) {
-            val untilMs = thread.humanActiveUntil?.let(HomeContract::parseIsoInstantMillisOrNull)
+            val untilMs = thread.humanActiveUntil?.let(::parseServerTimestampMillisOrNull)
             val diffMs = untilMs?.minus(nowMs)
-            val pauseText = if (diffMs != null && diffMs > 0L) {
-                val mins = ((diffMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            val mins = if (diffMs != null && diffMs > 0L) {
+                ((diffMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            } else {
+                null
+            }
+            val pauseText = if (mins != null) {
                 "Đang nhường nhân viên tư vấn (Bot tạm dừng · còn ${mins}p)"
             } else {
                 "Đang nhường nhân viên tư vấn (Bot tạm dừng)"
+            }
+            val compactPauseText = if (mins != null) {
+                "Đang tư vấn · Bot dừng ${mins}p"
+            } else {
+                "Đang tư vấn · Bot tạm dừng"
             }
             val secondary = when {
                 thread.freeWindowOpen -> formatFreeWindowTextVi(thread.freeWindowExpiresAt, nowMs)
@@ -405,6 +420,7 @@ object CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind = CrmInboxWindowKind.HUMAN_HANDOFF_ACTIVE,
                 primaryText = pauseText,
+                compactPrimaryText = compactPauseText,
                 secondaryText = secondary,
                 canSendMessage = true,
                 offerZnsInvite = false
@@ -414,6 +430,7 @@ object CrmInboxContract {
             return CrmInboxWindowStatus(
                 kind = CrmInboxWindowKind.FREE_WINDOW_OPEN,
                 primaryText = formatFreeWindowTextVi(thread.freeWindowExpiresAt, nowMs),
+                compactPrimaryText = formatCompactFreeWindowTextVi(thread.freeWindowExpiresAt, nowMs),
                 secondaryText = null,
                 canSendMessage = true,
                 offerZnsInvite = false
@@ -422,6 +439,7 @@ object CrmInboxContract {
         return CrmInboxWindowStatus(
             kind = CrmInboxWindowKind.API_CS_WINDOW_OPEN,
             primaryText = formatApiWindowTextVi(thread.apiWindowExpiresAt, nowMs),
+            compactPrimaryText = formatCompactApiWindowTextVi(thread.apiWindowExpiresAt, nowMs),
             secondaryText = "Phiên chat miễn phí 24h/48h đã hết · gửi theo chế độ CSKH",
             canSendMessage = true,
             offerZnsInvite = false
@@ -429,7 +447,7 @@ object CrmInboxContract {
     }
 
     private fun formatFreeWindowTextVi(expiresAtIso: String?, nowMs: Long): String {
-        val expMs = expiresAtIso?.let(HomeContract::parseIsoInstantMillisOrNull)
+        val expMs = expiresAtIso?.let(::parseServerTimestampMillisOrNull)
         val diffMs = expMs?.minus(nowMs)
         if (diffMs == null || diffMs <= 0L) {
             return "Phiên chat miễn phí"
@@ -443,8 +461,23 @@ object CrmInboxContract {
         }
     }
 
+    private fun formatCompactFreeWindowTextVi(expiresAtIso: String?, nowMs: Long): String {
+        val expMs = expiresAtIso?.let(::parseServerTimestampMillisOrNull)
+        val diffMs = expMs?.minus(nowMs)
+        if (diffMs == null || diffMs <= 0L) {
+            return "Miễn phí"
+        }
+        return if (diffMs >= 3_600_000L) {
+            val hours = (diffMs / 3_600_000L).coerceAtLeast(1L)
+            "Miễn phí · còn ${hours}g"
+        } else {
+            val mins = ((diffMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            "Miễn phí · còn $mins phút"
+        }
+    }
+
     private fun formatApiWindowTextVi(expiresAtIso: String?, nowMs: Long): String {
-        val expMs = expiresAtIso?.let(HomeContract::parseIsoInstantMillisOrNull)
+        val expMs = expiresAtIso?.let(::parseServerTimestampMillisOrNull)
         val diffMs = expMs?.minus(nowMs)
         if (diffMs == null || diffMs <= 0L) {
             return "Cửa sổ CSKH 7 ngày"
@@ -452,6 +485,125 @@ object CrmInboxContract {
         val days = ((diffMs + 86_399_999L) / 86_400_000L).coerceAtLeast(1L)
         return "Cửa sổ CSKH 7 ngày · còn $days ngày"
     }
+
+    private fun formatCompactApiWindowTextVi(expiresAtIso: String?, nowMs: Long): String {
+        val expMs = expiresAtIso?.let(::parseServerTimestampMillisOrNull)
+        val diffMs = expMs?.minus(nowMs)
+        if (diffMs == null || diffMs <= 0L) {
+            return "CSKH 7 ngày"
+        }
+        val days = ((diffMs + 86_399_999L) / 86_400_000L).coerceAtLeast(1L)
+        return "CSKH 7 ngày · còn $days ngày"
+    }
+
+    private val SERVER_ISO_TIMESTAMP_REGEX = Regex(
+        "^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})(?:[.,](\\d{1,9}))?(Z|[+-]\\d{2}(?::?\\d{2})?)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Clock-skew-proof UTC epoch millis parser for server ISO-8601 timestamps
+     * (handles `T` or space separator, optional `.123`/`.123456` fractional seconds, and `Z`/`+00:00`/`+07:00`/`+07`).
+     * NEVER falls back to device clock (`System.currentTimeMillis()`).
+     */
+    fun parseServerTimestampMillisOrNull(iso: String?): Long? {
+        val m = SERVER_ISO_TIMESTAMP_REGEX.matchEntire(iso?.trim().orEmpty()) ?: return null
+        return runCatching {
+            val year = m.groupValues[1].toInt()
+            val month = m.groupValues[2].toInt() - 1
+            val day = m.groupValues[3].toInt()
+            val hour = m.groupValues[4].toInt()
+            val min = m.groupValues[5].toInt()
+            val sec = m.groupValues[6].toInt()
+            val frac = m.groupValues[7].padEnd(3, '0').take(3).toIntOrNull() ?: 0
+            val tzRaw = m.groupValues[8].uppercase(Locale.ROOT)
+            val offsetMs = if (tzRaw == "Z") {
+                0
+            } else {
+                val sign = if (tzRaw.startsWith("-")) -1 else 1
+                val digits = tzRaw.drop(1).replace(":", "")
+                val oh = digits.take(2).toInt()
+                val om = if (digits.length >= 4) digits.drop(2).take(2).toInt() else 0
+                sign * ((oh * 60 + om) * 60_000)
+            }
+            val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+                isLenient = false
+                set(year, month, day, hour, min, sec)
+                set(Calendar.MILLISECOND, frac)
+            }
+            cal.timeInMillis - offsetMs
+        }.getOrNull()
+    }
+
+    fun resolveConversationMessageServerMs(conv: CrmInboxConversationSummary): Long? {
+        val messageTimestamps = listOfNotNull(
+            parseServerTimestampMillisOrNull(conv.lastMessageAt),
+            parseServerTimestampMillisOrNull(conv.lastInboundAt)
+        )
+        if (messageTimestamps.isNotEmpty()) return messageTimestamps.maxOrNull()
+        return listOfNotNull(
+            parseServerTimestampMillisOrNull(conv.updatedAt),
+            parseServerTimestampMillisOrNull(conv.waitingAgentReplySince)
+        ).maxOrNull()
+    }
+
+    fun resolveThreadServerWatermarkMs(thread: CrmInboxThreadDetail): Long? {
+        val candidates = buildList {
+            thread.conversation?.let { conv ->
+                resolveConversationMessageServerMs(conv)?.let(::add)
+            }
+            thread.messages.forEach { msg ->
+                parseServerTimestampMillisOrNull(msg.createdAt)?.let(::add)
+            }
+        }
+        return candidates.maxOrNull()
+    }
+
+    fun mergeReadWatermark(
+        current: Map<String, Long>,
+        conversationId: String,
+        serverTimestampMs: Long?,
+        maxEntries: Int = 500
+    ): Map<String, Long> {
+        val cleanId = conversationId.trim()
+        val ts = serverTimestampMs ?: return current
+        if (cleanId.isEmpty() || ts <= 0L) return current
+        val existing = current[cleanId]
+        if (existing != null && existing >= ts) return current
+        val next = LinkedHashMap(current)
+        next[cleanId] = ts
+        if (next.size <= maxEntries) return next
+        return next.entries
+            .sortedByDescending { it.value }
+            .take(maxEntries)
+            .associateTo(LinkedHashMap()) { it.key to it.value }
+    }
+
+    fun effectiveUnreadCount(
+        rawUnreadCount: Int,
+        watermarkMs: Long?,
+        latestServerMsgMs: Long?
+    ): Int {
+        if (rawUnreadCount <= 0) return 0
+        if (watermarkMs != null && latestServerMsgMs != null && latestServerMsgMs <= watermarkMs) {
+            return 0
+        }
+        return rawUnreadCount
+    }
+
+    fun effectiveUnreadCount(
+        item: CrmInboxConversationSummary,
+        readWatermarks: Map<String, Long>
+    ): Int = effectiveUnreadCount(
+        rawUnreadCount = item.unreadCount,
+        watermarkMs = readWatermarks[item.conversationId],
+        latestServerMsgMs = resolveConversationMessageServerMs(item)
+    )
+
+    fun totalEffectiveUnreadCount(
+        items: List<CrmInboxConversationSummary>,
+        readWatermarks: Map<String, Long>
+    ): Int = items.sumOf { effectiveUnreadCount(it, readWatermarks) }
 
     /**
      * `SEC-03` production guard (`crm-inbox-api.ts:661 & 921`):
@@ -724,6 +876,7 @@ object CrmInboxContract {
             lastMessagePreview = obj.optNullString("last_message_preview") ?: obj.optNullString("last_message_text"),
             lastMessageAt = obj.optNullString("last_message_at"),
             lastInboundAt = obj.optNullString("last_inbound_at"),
+            updatedAt = obj.optNullString("updated_at"),
             needsHumanHandoff = obj.optBoolean("needs_human_handoff", false)
         )
     }
@@ -1286,5 +1439,74 @@ class CrmInboxService(
             messageId = data.optNullString("message_id"),
             replayed = data.optBoolean("replayed", json.optBoolean("replayed", false))
         )
+    }
+}
+
+/**
+ * Device-local read watermark store for CRM Omnichannel Inbox (PA 2B).
+ * Strictly isolated per `(serverBaseUrl, actorAppUserId)` and stores ONLY server UTC epoch-millis watermarks
+ * (never device clock) so read badges clear immediately on open and reappear if a newer customer message arrives.
+ */
+class CrmInboxLocalReadStore(
+    private val prefs: SharedPreferences,
+    private val maxEntriesPerScope: Int = 500
+) {
+    private val lock = Any()
+
+    companion object {
+        fun buildScopeStorageKey(serverBaseUrl: String, actorAppUserId: String): String? {
+            val cleanHost = serverBaseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+            val cleanActor = actorAppUserId.trim().lowercase(Locale.ROOT)
+            if (cleanHost.isEmpty() || cleanActor.isEmpty()) return null
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("$cleanHost|$cleanActor".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(24)
+            return "crm_inbox_read_v1_$digest"
+        }
+    }
+
+    fun loadWatermarks(serverBaseUrl: String, actorAppUserId: String): Map<String, Long> {
+        val scopeKey = buildScopeStorageKey(serverBaseUrl, actorAppUserId) ?: return emptyMap()
+        synchronized(lock) {
+            val raw = prefs.getString(scopeKey, null) ?: return emptyMap()
+            return runCatching {
+                val json = JSONObject(raw)
+                val out = LinkedHashMap<String, Long>()
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val convId = keys.next().trim()
+                    val ts = json.optLong(convId, 0L)
+                    if (convId.isNotEmpty() && ts > 0L) {
+                        out[convId] = ts
+                    }
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+    }
+
+    fun recordWatermark(
+        serverBaseUrl: String,
+        actorAppUserId: String,
+        conversationId: String,
+        serverTimestampMs: Long
+    ): Map<String, Long> {
+        val scopeKey = buildScopeStorageKey(serverBaseUrl, actorAppUserId) ?: return emptyMap()
+        synchronized(lock) {
+            val current = loadWatermarks(serverBaseUrl, actorAppUserId)
+            val merged = CrmInboxContract.mergeReadWatermark(
+                current = current,
+                conversationId = conversationId,
+                serverTimestampMs = serverTimestampMs,
+                maxEntries = maxEntriesPerScope
+            )
+            if (merged !== current && merged != current) {
+                val json = JSONObject()
+                merged.forEach { (id, ts) -> json.put(id, ts) }
+                prefs.edit().putString(scopeKey, json.toString()).apply()
+            }
+            return merged
+        }
     }
 }

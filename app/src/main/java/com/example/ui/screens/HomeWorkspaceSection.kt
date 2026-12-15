@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.AppActor
 import com.example.data.AttendanceAreaTab
@@ -1533,18 +1534,25 @@ private fun HomeCrmOperateCardView(
                 }
             }
         }
+        val inboxReadWatermarks by viewModel.crmInboxReadWatermarks.collectAsStateWithLifecycle()
         data.inboxItems.take(4).forEach { conv ->
+            val effUnread = CrmInboxContract.effectiveUnreadCount(
+                rawUnreadCount = conv.unreadCount,
+                watermarkMs = inboxReadWatermarks[conv.conversationId],
+                latestServerMsgMs = CrmInboxContract.parseServerTimestampMillisOrNull(conv.lastMessageAt)
+                    ?: CrmInboxContract.parseServerTimestampMillisOrNull(conv.waitingAgentReplySince)
+            )
             val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Fanpage" else "Zalo OA"
             val subText = when {
                 conv.slaBreached -> "Quá hạn 10 phút · Trả lời"
-                conv.unreadCount > 0 -> "${conv.unreadCount} chưa đọc · Trả lời"
+                effUnread > 0 -> "$effUnread chưa đọc · Trả lời"
                 else -> "Hộp thư · Trả lời"
             }
             HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             HomeTappableRowItem(
                 title = "$channelLabel · ${conv.contactFullName ?: conv.externalDisplayName ?: "Khách hàng"}",
                 subtitle = subText,
-                subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else if (conv.unreadCount > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
+                subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else if (effUnread > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
                 testTag = "home_crm_operate_inbox_${conv.conversationId}",
                 onClick = {
                     executeHomeRouteAction(

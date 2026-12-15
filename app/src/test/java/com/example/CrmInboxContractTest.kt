@@ -9,6 +9,7 @@ import com.example.data.BackendHttpClient
 import com.example.data.CrmInboxContract
 import com.example.data.CrmInboxConversationsFilter
 import com.example.data.CrmInboxDeepLinkTarget
+import com.example.data.CrmInboxLocalReadStore
 import com.example.data.CrmInboxWindowKind
 import com.example.data.CrmInboxZnsInviteInput
 import com.example.data.MiniBiDatabase
@@ -248,6 +249,7 @@ class CrmInboxContractTest {
         val st3a = CrmInboxContract.resolveInboxWindowStatus(humanWithUntil, nowMs)
         assertEquals(CrmInboxWindowKind.HUMAN_HANDOFF_ACTIVE, st3a.kind)
         assertEquals("Đang nhường nhân viên tư vấn (Bot tạm dừng · còn 25p)", st3a.primaryText)
+        assertEquals("Đang tư vấn · Bot dừng 25p", st3a.compactPrimaryText)
         assertEquals("Phiên chat miễn phí · còn 18 giờ", st3a.secondaryText)
         assertTrue(st3a.canSendMessage)
 
@@ -255,6 +257,7 @@ class CrmInboxContractTest {
         val humanNoUntil = humanWithUntil.copy(humanActiveUntil = "2026-12-14T09:50:00Z")
         val st3b = CrmInboxContract.resolveInboxWindowStatus(humanNoUntil, nowMs)
         assertEquals("Đang nhường nhân viên tư vấn (Bot tạm dừng)", st3b.primaryText)
+        assertEquals("Đang tư vấn · Bot tạm dừng", st3b.compactPrimaryText)
         assertTrue(st3b.canSendMessage)
 
         // 4. free_window_open (hours, minutes, and null timestamp without fabricated "còn 1 phút")
@@ -262,15 +265,18 @@ class CrmInboxContractTest {
         val st4h = CrmInboxContract.resolveInboxWindowStatus(freeHours, nowMs)
         assertEquals(CrmInboxWindowKind.FREE_WINDOW_OPEN, st4h.kind)
         assertEquals("Phiên chat miễn phí · còn 5 giờ", st4h.primaryText)
+        assertEquals("Miễn phí · còn 5g", st4h.compactPrimaryText)
         assertTrue(st4h.canSendMessage)
 
         val freeMins = humanWithUntil.copy(humanActive = false, freeWindowExpiresAt = "2026-12-14T10:42:00Z")
         val st4m = CrmInboxContract.resolveInboxWindowStatus(freeMins, nowMs)
         assertEquals("Phiên chat miễn phí · còn 42 phút", st4m.primaryText)
+        assertEquals("Miễn phí · còn 42 phút", st4m.compactPrimaryText)
 
         val freeNullTimestamp = humanWithUntil.copy(humanActive = false, freeWindowExpiresAt = null)
         val st4Null = CrmInboxContract.resolveInboxWindowStatus(freeNullTimestamp, nowMs)
         assertEquals("Phiên chat miễn phí", st4Null.primaryText)
+        assertEquals("Miễn phí", st4Null.compactPrimaryText)
 
         // 5. api_window_open via `window_api_until` (7-day CSKH mode + null timestamp without fabricated "còn 1 ngày")
         val apiOnly = CrmInboxContract.parseThreadDetail(
@@ -298,11 +304,13 @@ class CrmInboxContractTest {
         val st5 = CrmInboxContract.resolveInboxWindowStatus(apiOnly, nowMs)
         assertEquals(CrmInboxWindowKind.API_CS_WINDOW_OPEN, st5.kind)
         assertEquals("Cửa sổ CSKH 7 ngày · còn 5 ngày", st5.primaryText)
+        assertEquals("CSKH 7 ngày · còn 5 ngày", st5.compactPrimaryText)
         assertEquals("Phiên chat miễn phí 24h/48h đã hết · gửi theo chế độ CSKH", st5.secondaryText)
         assertTrue(st5.canSendMessage)
 
         val apiNullTimestamp = apiOnly.copy(apiWindowExpiresAt = null)
         assertEquals("Cửa sổ CSKH 7 ngày", CrmInboxContract.resolveInboxWindowStatus(apiNullTimestamp, nowMs).primaryText)
+        assertEquals("CSKH 7 ngày", CrmInboxContract.resolveInboxWindowStatus(apiNullTimestamp, nowMs).compactPrimaryText)
     }
 
     @Test
@@ -643,6 +651,118 @@ class CrmInboxContractTest {
                 codeWithoutComments.contains("nhận hội thoại tiếp theo", ignoreCase = true)
             )
         }
+    }
+
+    @Test
+    fun `localReadStore serverTimestampWatermarks effectiveUnreadCount isoVariants and hostActorIsolation`() {
+        // 1. Server ISO-8601 timestamp variants (Z, +00:00, +07:00, +07, with/without ms/microseconds, space separator)
+        val baseUtcMs = CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T01:30:45Z")
+        assertNotNull(baseUtcMs)
+        assertEquals(baseUtcMs, CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T01:30:45.000Z"))
+        assertEquals(baseUtcMs, CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T01:30:45+00:00"))
+        assertEquals(baseUtcMs, CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15 01:30:45+00"))
+        assertEquals(baseUtcMs, CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T08:30:45+07:00"))
+        assertEquals(baseUtcMs, CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15 08:30:45+07"))
+        assertEquals(
+            baseUtcMs!! + 256L,
+            CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T08:30:45.256789+07:00")
+        )
+        assertNull(CrmInboxContract.parseServerTimestampMillisOrNull(null))
+        assertNull(CrmInboxContract.parseServerTimestampMillisOrNull(""))
+        assertNull(CrmInboxContract.parseServerTimestampMillisOrNull("not-a-timestamp"))
+
+        // 2. Read -> drops to 0; metadata-only updated_at does NOT resurrect; newer inbound message -> reappears!
+        val convT1 = CrmInboxContract.parseConversationSummary(
+            JSONObject(
+                """
+                {
+                  "conversation_id": "conv_pa2b_1",
+                  "channel_kind": "ZALO_OA",
+                  "contact_full_name": "Nguyễn Thị Lan",
+                  "unread_count": 1,
+                  "sla_breached": true,
+                  "last_message_at": "2026-12-15T01:30:45Z",
+                  "updated_at": "2026-12-15T01:30:45Z"
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals(1, CrmInboxContract.effectiveUnreadCount(convT1, emptyMap()))
+
+        val prefsName = "test_pa2b_read_${System.nanoTime()}"
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val store = CrmInboxLocalReadStore(prefs = prefs, maxEntriesPerScope = 50)
+        val prodHost = "https://bi.hrpartner.vn"
+        val uatHost = "https://bi.x-ai.click"
+        val userA = "11111111-2222-4333-8444-555555555501"
+        val userB = "11111111-2222-4333-8444-555555555502"
+
+        val threadRead = CrmInboxContract.parseThreadDetail(
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "data": {
+                    "conversation": {
+                      "conversation_id": "conv_pa2b_1",
+                      "channel_kind": "ZALO_OA",
+                      "last_message_at": "2026-12-15T08:30:45+07:00"
+                    },
+                    "messages": [
+                      {
+                        "message_id": "m1",
+                        "direction": "INBOUND_CUSTOMER",
+                        "content_type": "TEXT",
+                        "body_text": "Em hỏi việc làm ạ",
+                        "created_at": "2026-12-15 01:30:45+00"
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        val threadWatermark = CrmInboxContract.resolveThreadServerWatermarkMs(threadRead)!!
+        val watermarksAfterRead = store.recordWatermark(prodHost, userA, "conv_pa2b_1", threadWatermark)
+
+        // Immediately drops unread badge to 0 while keeping `slaBreached == true` untouched!
+        assertEquals(0, CrmInboxContract.effectiveUnreadCount(convT1, watermarksAfterRead))
+        assertTrue(convT1.slaBreached)
+        assertEquals(0, CrmInboxContract.totalEffectiveUnreadCount(listOf(convT1), watermarksAfterRead))
+
+        // Non-message metadata `updated_at` bump MUST NOT falsely resurrect unread badge when `last_message_at` is unchanged
+        val convMetadataOnlyBump = convT1.copy(updatedAt = "2026-12-15T01:35:00Z")
+        assertEquals(0, CrmInboxContract.effectiveUnreadCount(convMetadataOnlyBump, watermarksAfterRead))
+
+        // Customer sends a newer message (`01:36:10.500Z` > `01:30:45Z`) -> unread badge reappears automatically!
+        val convNewerMsg = convT1.copy(
+            unreadCount = 2,
+            lastMessageAt = "2026-12-15T01:36:10.500Z",
+            lastInboundAt = "2026-12-15T01:36:10.500Z"
+        )
+        assertEquals(2, CrmInboxContract.effectiveUnreadCount(convNewerMsg, watermarksAfterRead))
+        assertEquals(2, CrmInboxContract.totalEffectiveUnreadCount(listOf(convNewerMsg), watermarksAfterRead))
+
+        // Older timestamp poll never regresses existing watermark; newer poll advances watermark
+        val noRegression = store.recordWatermark(prodHost, userA, "conv_pa2b_1", baseUtcMs - 10_000L)
+        assertEquals(baseUtcMs, noRegression["conv_pa2b_1"])
+        val advanced = store.recordWatermark(
+            prodHost,
+            userA,
+            "conv_pa2b_1",
+            CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T01:36:10.500Z")!!
+        )
+        assertEquals(0, CrmInboxContract.effectiveUnreadCount(convNewerMsg, advanced))
+
+        // 3. Persistence across store reload + strict isolation by `(serverBaseUrl, actorAppUserId)`
+        val reloadedStore = CrmInboxLocalReadStore(prefs = prefs)
+        assertEquals(
+            advanced,
+            reloadedStore.loadWatermarks("HTTPS://BI.HRPARTNER.VN/", userA.uppercase())
+        )
+        assertTrue("Different account on same host must NOT inherit read watermarks", reloadedStore.loadWatermarks(prodHost, userB).isEmpty())
+        assertTrue("Same account on UAT host must NOT inherit Prod read watermarks", reloadedStore.loadWatermarks(uatHost, userA).isEmpty())
+        assertEquals(1, CrmInboxContract.effectiveUnreadCount(convT1, reloadedStore.loadWatermarks(prodHost, userB)))
     }
 }
 

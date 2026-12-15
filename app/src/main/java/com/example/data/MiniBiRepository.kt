@@ -924,6 +924,16 @@ class MiniBiRepository(
         httpClient = httpClient
     )
 
+    internal val defaultServerBaseUrlSnapshot: String
+        get() = defaultServerUrl.trim().trimEnd('/')
+
+    val crmInboxLocalReadStore = CrmInboxLocalReadStore(
+        prefs = context.getSharedPreferences(
+            preferencesStorageFile?.let { "crm_inbox_read_${it.nameWithoutExtension}" } ?: "mini_bi_crm_inbox_read",
+            Context.MODE_PRIVATE
+        )
+    )
+
     val attendanceTimeAnchorManager = AttendanceTimeAnchorManager(
         context = context,
         httpClient = httpClient,

@@ -218,6 +218,7 @@ private fun CrmInboxConversationsListPane(
     viewModel: MiniBiViewModel
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val readWatermarks by viewModel.crmInboxReadWatermarks.collectAsStateWithLifecycle()
     var searchDraft by remember(filter.search) { mutableStateOf(filter.search) }
     var filterSheetOpen by remember { mutableStateOf(false) }
 
@@ -586,8 +587,10 @@ private fun CrmInboxConversationsListPane(
             }
             page != null -> {
                 items(page.items, key = { it.conversationId }) { conv ->
+                    val effectiveUnread = CrmInboxContract.effectiveUnreadCount(conv, readWatermarks)
                     CrmInboxConversationCard(
                         conv = conv,
+                        effectiveUnreadCount = effectiveUnread,
                         showAssignee = access.canManageCrm,
                         onClick = { viewModel.openCrmInboxThread(conv.conversationId) }
                     )
@@ -652,14 +655,19 @@ private fun CrmInboxConversationsListPane(
 @Composable
 private fun CrmInboxConversationCard(
     conv: CrmInboxConversationSummary,
+    effectiveUnreadCount: Int,
     showAssignee: Boolean,
     onClick: () -> Unit
 ) {
     val (chBg, chFg) = remember(conv.channelKind) { channelBadgeColors(conv.channelKind) }
     val channelLabel = remember(conv.channelKind) { CrmInboxContract.channelBadgeLabelVi(conv.channelKind) }
     val formattedTime = remember(conv.lastMessageAt) { CrmInboxContract.formatTimestampHcmVi(conv.lastMessageAt) }
-    val hasUnread = conv.unreadCount > 0
-    val cardBorderColor = if (conv.slaBreached) SemanticColors.WarningLight.copy(alpha = 0.55f) else null
+    val hasUnread = effectiveUnreadCount > 0
+    val cardBorderColor = when {
+        conv.slaBreached -> SemanticColors.WarningLight.copy(alpha = 0.55f)
+        hasUnread -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        else -> null
+    }
     val cardContainerColor = if (conv.slaBreached) SemanticColors.WarningBg.copy(alpha = 0.25f) else null
 
     Row(
@@ -731,7 +739,7 @@ private fun CrmInboxConversationCard(
                         modifier = Modifier.testTag("crm_inbox_unread_${conv.conversationId}")
                     ) {
                         Text(
-                            text = conv.unreadCount.toString(),
+                            text = effectiveUnreadCount.toString(),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabularNums(),
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -1233,7 +1241,7 @@ private fun CrmInboxThreadPane(
             }
         }
 
-        // 3. 5 Messaging Window Status Banner + 1-tap "Mở hồ sơ 360°" pill (clear of top toast overlay & spacious on 360dp!)
+        // 3. Slim 1-line edge-to-edge Window Status strip + compact "Hồ sơ 360°" pill
         windowStatus?.let { status ->
             CrmInboxWindowStatusBanner(
                 status = status,
@@ -1243,7 +1251,7 @@ private fun CrmInboxThreadPane(
                 onOpenLead360Click = if (!careCycleId.isNullOrBlank()) {
                     { viewModel.openCrmLeadDetail(careCycleId) }
                 } else null,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                edgeToEdge = true
             )
         }
 
@@ -1645,7 +1653,6 @@ private fun CrmInboxThreadPane(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CrmInboxWindowStatusBanner(
     status: CrmInboxWindowStatus,
@@ -1653,6 +1660,7 @@ internal fun CrmInboxWindowStatusBanner(
     showZnsCta: Boolean,
     onSendZnsClick: () -> Unit,
     onOpenLead360Click: (() -> Unit)? = null,
+    edgeToEdge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val (bg, fg) = when (status.kind) {
@@ -1662,77 +1670,134 @@ internal fun CrmInboxWindowStatusBanner(
         CrmInboxWindowKind.FREE_WINDOW_OPEN -> SemanticColors.SuccessBg to SemanticColors.SuccessText
         CrmInboxWindowKind.API_CS_WINDOW_OPEN -> SemanticColors.WarningBg to SemanticColors.WarningText
     }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (!edgeToEdge) Modifier.clip(RoundedCornerShape(8.dp)) else Modifier)
+            .background(bg)
             .testTag("crm_inbox_window_banner")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = status.primaryText,
-                    style = MaterialTheme.typography.labelMedium.tabularNums(),
-                    fontWeight = FontWeight.Bold,
-                    color = fg,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .testTag("crm_inbox_window_primary_text")
-                )
-                if (slaBreached) {
-                    HrpStatusBadge(
-                        text = "Quá hạn > 10p",
-                        containerColor = SemanticColors.ErrorBg,
-                        contentColor = SemanticColors.ErrorText
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = status.compactPrimaryText,
+                        style = MaterialTheme.typography.labelSmall.tabularNums(),
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("crm_inbox_window_primary_text")
                     )
+                    if (slaBreached) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = SemanticColors.ErrorBg
+                        ) {
+                            Text(
+                                text = "Quá hạn >10p",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp).tabularNums(),
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.ErrorText,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (onOpenLead360Click != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SemanticColors.SurfaceLight,
+                        border = BorderStroke(0.5.dp, SemanticColors.HairlineDivider),
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenLead360Click)
+                            .testTag("crm_inbox_open_360_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = "Hồ sơ 360°",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = SemanticColors.TextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
-            if (!status.secondaryText.isNullOrBlank()) {
-                Text(
-                    text = status.secondaryText,
-                    style = MaterialTheme.typography.labelSmall.tabularNums(),
-                    color = fg.copy(alpha = 0.88f),
-                    modifier = Modifier.testTag("crm_inbox_window_secondary_text")
-                )
-            }
-            if (showZnsCta || onOpenLead360Click != null) {
-                FlowRow(
+            if (!status.secondaryText.isNullOrBlank() || showZnsCta) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (onOpenLead360Click != null) {
-                        HrpSoftTonalButton(
-                            label = "Mở hồ sơ 360°",
-                            containerColor = SemanticColors.SurfaceLight,
-                            contentColor = SemanticColors.TextPrimary,
-                            minHeight = 36.dp,
-                            cornerRadius = 10.dp,
-                            onClick = onOpenLead360Click,
-                            testTag = "crm_inbox_open_360_button"
+                    if (!status.secondaryText.isNullOrBlank()) {
+                        Text(
+                            text = status.secondaryText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp).tabularNums(),
+                            color = fg.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("crm_inbox_window_secondary_text")
                         )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                     if (showZnsCta) {
-                        HrpSoftTonalButton(
-                            label = "Gửi lời mời ZNS",
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White,
-                            minHeight = 36.dp,
-                            cornerRadius = 10.dp,
-                            onClick = onSendZnsClick,
-                            testTag = "crm_inbox_banner_zns_button"
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onSendZnsClick)
+                                .testTag("crm_inbox_banner_zns_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 9.dp)
+                            ) {
+                                Text(
+                                    text = "Gửi lời mời ZNS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+        if (edgeToEdge) {
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
         }
     }
 }
@@ -2353,7 +2418,8 @@ fun CrmLead360EmbeddedChatSection(
             status = windowStatus,
             slaBreached = effectiveThread.slaBreached,
             showZnsCta = false,
-            onSendZnsClick = {}
+            onSendZnsClick = {},
+            edgeToEdge = false
         )
 
         val recentMessages = effectiveThread.messages.takeLast(5)

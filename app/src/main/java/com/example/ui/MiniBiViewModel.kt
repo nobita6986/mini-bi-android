@@ -45,6 +45,7 @@ import com.example.data.CrmFilterPreset
 import com.example.data.CrmInboxContract
 import com.example.data.CrmInboxConversationsFilter
 import com.example.data.CrmInboxConversationsPage
+import com.example.data.CrmInboxLocalReadStore
 import com.example.data.CrmInboxQuickReplySnippet
 import com.example.data.CrmInboxThreadDetail
 import com.example.data.CrmInboxZnsInviteInput
@@ -727,6 +728,15 @@ class MiniBiViewModel internal constructor(
 
     private val _crmLeadEmbeddedThreadLoading = MutableStateFlow(false)
     val crmLeadEmbeddedThreadLoading: StateFlow<Boolean> = _crmLeadEmbeddedThreadLoading.asStateFlow()
+
+    private val _crmInboxReadWatermarks = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val crmInboxReadWatermarks: StateFlow<Map<String, Long>> = _crmInboxReadWatermarks.asStateFlow()
+
+    @Volatile
+    private var crmInboxReadLoadedScopeKey: String? = null
+
+    @Volatile
+    private var lastResolvedInboxHostUrl: String? = null
 
     private var crmInboxListJob: Job? = null
     private var crmInboxListToken: Long = 0L
@@ -11465,6 +11475,9 @@ class MiniBiViewModel internal constructor(
         _crmInboxQuickRepliesLoading.value = false
         _crmLeadEmbeddedThread.value = null
         _crmLeadEmbeddedThreadLoading.value = false
+        crmInboxReadLoadedScopeKey = null
+        lastResolvedInboxHostUrl = null
+        _crmInboxReadWatermarks.value = emptyMap()
     }
 
     internal fun resolveStickyCrmIdempotencyKey(
@@ -11514,6 +11527,7 @@ class MiniBiViewModel internal constructor(
                 val storedQl = repository.loadQuickLaunchState(expectedActorId)
                 if (isSessionValid(expectedGen, expectedActorId)) {
                     _quickLaunchState.value = storedQl
+                    syncCrmInboxReadWatermarksScope(currentHost, expectedActorId)
                 }
                 val summary = repository.homeAndProfileService.fetchHomeSummary(
                     fresh = fresh,
@@ -13184,6 +13198,52 @@ class MiniBiViewModel internal constructor(
         loadCrmInboxConversations(actorOverride = actor, silent = false)
     }
 
+    private fun resolveImmediateInboxHostUrl(): String {
+        return lastResolvedInboxHostUrl?.takeIf { it.isNotBlank() }
+            ?: serverUrl.value.trim().trimEnd('/').takeIf {
+                it.isNotEmpty() && it != BuildConfig.DEFAULT_SERVER_URL
+            }
+            ?: repository.defaultServerBaseUrlSnapshot
+    }
+
+    private fun syncCrmInboxReadWatermarksScope(hostUrl: String, actorAppUserId: String) {
+        val cleanHost = hostUrl.trim().trimEnd('/')
+        if (cleanHost.isNotEmpty()) {
+            lastResolvedInboxHostUrl = cleanHost
+        }
+        val scopeKey = CrmInboxLocalReadStore.buildScopeStorageKey(cleanHost, actorAppUserId)
+        if (scopeKey == null) {
+            crmInboxReadLoadedScopeKey = null
+            _crmInboxReadWatermarks.value = emptyMap()
+            return
+        }
+        if (crmInboxReadLoadedScopeKey != scopeKey) {
+            crmInboxReadLoadedScopeKey = scopeKey
+            _crmInboxReadWatermarks.value = repository.crmInboxLocalReadStore.loadWatermarks(
+                serverBaseUrl = cleanHost,
+                actorAppUserId = actorAppUserId
+            )
+        }
+    }
+
+    private fun markCrmInboxConversationReadWatermark(
+        hostUrl: String,
+        actorAppUserId: String,
+        conversationId: String,
+        serverTimestampMs: Long?
+    ) {
+        val ts = serverTimestampMs ?: return
+        if (ts <= 0L) return
+        val cleanHost = hostUrl.trim().trimEnd('/')
+        syncCrmInboxReadWatermarksScope(cleanHost, actorAppUserId)
+        _crmInboxReadWatermarks.value = repository.crmInboxLocalReadStore.recordWatermark(
+            serverBaseUrl = cleanHost,
+            actorAppUserId = actorAppUserId,
+            conversationId = conversationId,
+            serverTimestampMs = ts
+        )
+    }
+
     fun loadCrmInboxConversations(
         actorOverride: AppActor? = null,
         silent: Boolean = false
@@ -13192,6 +13252,7 @@ class MiniBiViewModel internal constructor(
         ensureDefaultInboxBucketForRole(access.canManageCrm)
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
+        syncCrmInboxReadWatermarksScope(resolveImmediateInboxHostUrl(), expectedActorId)
         val filterSnapshot = _crmInboxFilter.value
         val token = ++crmInboxListToken
         crmInboxListJob?.cancel()
@@ -13201,12 +13262,15 @@ class MiniBiViewModel internal constructor(
                 _crmInboxError.value = null
             }
             try {
+                val hostUrl = runCatching { repository.resolveEffectiveServerUrl() }
+                    .getOrElse { repository.defaultServerBaseUrlSnapshot }
                 val page = repository.crmInboxService.fetchConversations(
                     filter = filterSnapshot,
                     canManageCrm = access.canManageCrm,
                     clearSessionOn401 = !silent
                 )
                 if (crmInboxListToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    syncCrmInboxReadWatermarksScope(hostUrl, expectedActorId)
                     _crmInboxPage.value = page
                     _crmInboxError.value = null
                 }
@@ -13228,6 +13292,24 @@ class MiniBiViewModel internal constructor(
         val cleanId = conversationId.trim()
         if (cleanId.isEmpty()) return
         val (actor, _) = requireCrmInboxOperatorAccess() ?: return
+        val hostUrl = resolveImmediateInboxHostUrl()
+        syncCrmInboxReadWatermarksScope(hostUrl, actor.appUserId)
+        val knownServerMs = listOfNotNull(
+            _crmInboxPage.value?.items
+                ?.firstOrNull { it.conversationId == cleanId }
+                ?.let(CrmInboxContract::resolveConversationMessageServerMs),
+            _homeSummary.value?.cardCrmOperate?.inboxItems
+                ?.firstOrNull { it.conversationId == cleanId }
+                ?.let {
+                    CrmInboxContract.parseServerTimestampMillisOrNull(it.lastMessageAt)
+                        ?: CrmInboxContract.parseServerTimestampMillisOrNull(it.waitingAgentReplySince)
+                },
+            _crmLeadEmbeddedThread.value
+                ?.takeIf { it.conversation?.conversationId == cleanId }
+                ?.let(CrmInboxContract::resolveThreadServerWatermarkMs)
+        ).maxOrNull()
+        markCrmInboxConversationReadWatermark(hostUrl, actor.appUserId, cleanId, knownServerMs)
+
         val previousId = _crmInboxActiveConversationId.value
         _crmInboxActiveConversationId.value = cleanId
         _crmInboxWindowExpiredAlert.value = null
@@ -13268,6 +13350,8 @@ class MiniBiViewModel internal constructor(
                 _crmInboxThreadError.value = null
             }
             try {
+                val hostUrl = runCatching { repository.resolveEffectiveServerUrl() }
+                    .getOrElse { repository.defaultServerBaseUrlSnapshot }
                 val detail = repository.crmInboxService.fetchConversationThread(
                     conversationId = cleanId,
                     limit = 60,
@@ -13282,6 +13366,13 @@ class MiniBiViewModel internal constructor(
                     if (detail.freeWindowOpen || detail.apiWindowOpen) {
                         _crmInboxWindowExpiredAlert.value = null
                     }
+                    val latestServerMs = listOfNotNull(
+                        CrmInboxContract.resolveThreadServerWatermarkMs(detail),
+                        _crmInboxPage.value?.items
+                            ?.firstOrNull { it.conversationId == cleanId }
+                            ?.let(CrmInboxContract::resolveConversationMessageServerMs)
+                    ).maxOrNull()
+                    markCrmInboxConversationReadWatermark(hostUrl, expectedActorId, cleanId, latestServerMs)
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
@@ -13377,13 +13468,21 @@ class MiniBiViewModel internal constructor(
         viewModelScope.launch {
             _crmInboxSendingMessage.value = true
             try {
-                repository.crmInboxService.sendMessage(
+                val sendRes = repository.crmInboxService.sendMessage(
                     conversationId = cleanConvId,
                     rawBodyText = sanitized,
                     idempotencyKey = idemKey
                 )
                 clearStickyCrmIdempotencyKey(slot)
                 if (isSessionValid(expectedGen, expectedActorId)) {
+                    val hostUrl = runCatching { repository.resolveEffectiveServerUrl() }
+                        .getOrElse { repository.defaultServerBaseUrlSnapshot }
+                    markCrmInboxConversationReadWatermark(
+                        hostUrl = hostUrl,
+                        actorAppUserId = expectedActorId,
+                        conversationId = cleanConvId,
+                        serverTimestampMs = CrmInboxContract.parseServerTimestampMillisOrNull(sendRes.message?.createdAt)
+                    )
                     _crmInboxWindowExpiredAlert.value = null
                     onSuccess()
                     loadCrmInboxThread(conversationId = cleanConvId, actorOverride = actor, silent = true)
