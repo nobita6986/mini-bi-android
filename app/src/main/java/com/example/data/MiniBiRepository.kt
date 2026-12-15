@@ -1430,16 +1430,17 @@ class MiniBiRepository(
 
     suspend fun clearLocalSessionAndCache() {
         authSessionEpoch.incrementAndGet()
-        _activeActor.value = null
-        // Best-effort unregister on 401/session clear while cookies still exist, then always clear local CRM notifications & shortcuts
+        // Best-effort unregister on 401/session clear while cookies still exist — BEFORE clearing cookies
+        // and BEFORE publishing `_activeActor = null` so observers never see null actor with stale cookies.
         runCatching {
             pushDeviceSyncManager.unregisterCurrentDeviceBestEffort()
         }.onFailure { err ->
             if (err is CancellationException) throw err
         }
+        cookieJar.clearAll()
         attendanceTimeAnchorManager.clearAnchor()
         directEntryDraftStore.clearAll()
-        cookieJar.clearAll()
+        _activeActor.value = null
         runCatching {
             dao.clearWorkReportsCache()
             dao.clearAllCachedWorkers()
