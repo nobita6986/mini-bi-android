@@ -1069,4 +1069,187 @@ class HomeAndCrmBatch1ContractTest {
             repo.closeForTest()
         }
     }
+
+    @Test
+    fun `priorityOffboardingVendorPm formats active and expired badges and decodes CRM lead and Home operate JSON`() {
+        val nowMs = HomeContract.parseIsoInstantMillisOrNull("2026-12-15T06:00:00Z")!!
+        val dueActiveDaysHours = "2026-12-16T08:00:00Z" // +1d 2h
+        val dueActiveHours = "2026-12-15T09:00:00Z"     // +3h
+        val dueActiveMinutes = "2026-12-15T06:25:00Z"   // +25m
+        val dueExpired = "2026-12-15T05:00:00Z"         // -1h
+        val dueExactBoundary = "2026-12-15T06:00:00Z"   // 0ms -> expired
+
+        // 1. PRIORITY_OFFBOARDING_VENDOR_PM active (còn hạn) and expired (quá hạn)
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · còn 1 ngày 2 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", dueActiveDaysHours, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · còn 3 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", dueActiveHours, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · còn 25 phút" to false,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", dueActiveMinutes, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · Quá hạn ưu tiên" to true,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", dueExpired, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · Quá hạn ưu tiên" to true,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", dueExactBoundary, nowMs)
+        )
+        assertNull(CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_VENDOR_PM", null, nowMs))
+
+        // 2. Existing origins and fallback branch stay untouched
+        assertEquals(
+            "Bảo hộ NLĐ nghỉ · còn 3 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_OFFBOARDING_RECRUITER", dueActiveHours, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ đơn Web · còn 3 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi("PRIORITY_WEB_PROJECT_PM", dueActiveHours, nowMs)
+        )
+        assertEquals(
+            "Ưu tiên xử lý · Quá hạn ưu tiên" to true,
+            CrmContract.formatPriorityProtectionBadgeVi("UNKNOWN_ORIGIN", dueExpired, nowMs)
+        )
+        assertEquals(
+            "Ưu tiên xử lý · còn 3 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi(null, dueActiveHours, nowMs)
+        )
+
+        // 3. Decoding CRM lead JSON with assignment_origin = PRIORITY_OFFBOARDING_VENDOR_PM
+        val rawLeadsJson = JSONObject(
+            """
+            {
+              "ok": true,
+              "data": {
+                "items": [{
+                  "care_cycle_id": "cc-vendor-pm-1",
+                  "contact_id": "ct-vendor-pm-1",
+                  "full_name": "Trần Văn Vendor",
+                  "primary_phone": "0912345678",
+                  "phone_masked": false,
+                  "queue_state": "ASSIGNED",
+                  "stage": "NEW",
+                  "assignment_origin": "PRIORITY_OFFBOARDING_VENDOR_PM",
+                  "priority_reclaim_due_at": "$dueActiveDaysHours",
+                  "version": 2
+                }],
+                "pagination": { "page": 1, "page_size": 20, "total_count": 1, "total_pages": 1 }
+              }
+            }
+            """.trimIndent()
+        )
+        val parsedLeads = CrmContract.parseLeadsPage(rawLeadsJson, canManageCrm = false)
+        assertEquals(1, parsedLeads.items.size)
+        val lead = parsedLeads.items.single()
+        assertEquals("PRIORITY_OFFBOARDING_VENDOR_PM", lead.assignmentOrigin)
+        assertEquals(dueActiveDaysHours, lead.priorityReclaimDueAt)
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · còn 1 ngày 2 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi(lead.assignmentOrigin, lead.priorityReclaimDueAt, nowMs)
+        )
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · Quá hạn ưu tiên" to true,
+            CrmContract.formatPriorityProtectionBadgeVi(
+                lead.assignmentOrigin,
+                lead.priorityReclaimDueAt,
+                HomeContract.parseIsoInstantMillisOrNull("2026-12-16T09:00:00Z")!!
+            )
+        )
+
+        // 4. Decoding Home summary card_crm_operate items with assignment_origin = PRIORITY_OFFBOARDING_VENDOR_PM
+        val rawHomeSummaryJson = JSONObject(
+            """
+            {
+              "ok": true,
+              "data": {
+                "generated_at": "2026-12-15T06:00:00.000Z",
+                "today_vn": "2026-12-15",
+                "actor": {
+                  "app_user_id": "11111111-2222-4333-8444-555555555555",
+                  "display_name": "QLDA Dự Án A",
+                  "person_id": "22222222-2222-4333-8444-555555555555",
+                  "recruiter_id": null,
+                  "employee_code": "HRP099"
+                },
+                "capabilities": {
+                  "can_operate_crm": true,
+                  "is_project_manager": true
+                },
+                "cards_status": {
+                  "card_crm_operate": "ok"
+                },
+                "card_crm_operate": {
+                  "scope_mode": "MINE",
+                  "overdue_count": 0,
+                  "due_today_count": 2,
+                  "today_appointments_count": 0,
+                  "sla_breached_count": 0,
+                  "total_active_count": 2,
+                  "items": [
+                    {
+                      "care_cycle_id": "cc-home-vendor-pm-1",
+                      "contact_id": "ct-home-vendor-pm-1",
+                      "full_name": "Nguyễn Thị Vendor A",
+                      "primary_phone": "0988111222",
+                      "stage": "NEW",
+                      "latest_source_channel": "OFFBOARDING",
+                      "assignment_origin": "PRIORITY_OFFBOARDING_VENDOR_PM",
+                      "protection_kind": "OFFBOARDING",
+                      "protection_expires_at": "$dueActiveDaysHours",
+                      "stop_care_proposed": false,
+                      "has_new_inbound_touch": false,
+                      "version": 1
+                    },
+                    {
+                      "care_cycle_id": "cc-home-vendor-pm-2",
+                      "contact_id": "ct-home-vendor-pm-2",
+                      "full_name": "Lê Văn Vendor B",
+                      "primary_phone": "0988333444",
+                      "stage": "CONTACTING",
+                      "latest_source_channel": "OFFBOARDING",
+                      "assignment_origin": "PRIORITY_OFFBOARDING_VENDOR_PM",
+                      "protection_kind": null,
+                      "protection_expires_at": "$dueExpired",
+                      "stop_care_proposed": false,
+                      "has_new_inbound_touch": false,
+                      "version": 3
+                    }
+                  ],
+                  "inbox_items": [],
+                  "managed_project_appointments": []
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val parsedHome = HomeContract.parseHomeSummaryOrNull(rawHomeSummaryJson)
+        assertNotNull(parsedHome)
+        val operateItems = parsedHome!!.cardCrmOperate!!.items
+        assertEquals(2, operateItems.size)
+        assertEquals("PRIORITY_OFFBOARDING_VENDOR_PM", operateItems[0].assignmentOrigin)
+        assertEquals("OFFBOARDING", operateItems[0].protectionKind)
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · còn 1 ngày 2 giờ" to false,
+            CrmContract.formatPriorityProtectionBadgeVi(
+                operateItems[0].assignmentOrigin,
+                operateItems[0].protectionExpiresAt,
+                nowMs
+            )
+        )
+        assertEquals("PRIORITY_OFFBOARDING_VENDOR_PM", operateItems[1].assignmentOrigin)
+        assertNull(operateItems[1].protectionKind)
+        assertEquals(
+            "Bảo hộ QLDA (NLĐ Vendor nghỉ) · Quá hạn ưu tiên" to true,
+            CrmContract.formatPriorityProtectionBadgeVi(
+                operateItems[1].assignmentOrigin,
+                operateItems[1].protectionExpiresAt,
+                nowMs
+            )
+        )
+    }
 }

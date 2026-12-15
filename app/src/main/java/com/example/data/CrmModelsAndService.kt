@@ -908,6 +908,7 @@ object CrmContract {
         val dueMs = HomeContract.parseIsoInstantMillisOrNull(dueIso) ?: return null
         val originLabel = when (assignmentOrigin) {
             "PRIORITY_OFFBOARDING_RECRUITER" -> "Bảo hộ NLĐ nghỉ"
+            "PRIORITY_OFFBOARDING_VENDOR_PM" -> "Bảo hộ QLDA (NLĐ Vendor nghỉ)"
             "PRIORITY_WEB_PROJECT_PM" -> "Bảo hộ đơn Web"
             else -> "Ưu tiên xử lý"
         }

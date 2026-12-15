@@ -1475,12 +1475,14 @@ private fun HomeCrmOperateCardView(
                         color = SemanticColors.TextMuted
                     )
                 }
-                if (item.protectionKind == "OFFBOARDING" || item.protectionKind == "WEB" || item.stopCareProposed || item.hasNewInboundTouch) {
+                if (item.assignmentOrigin == "PRIORITY_OFFBOARDING_VENDOR_PM" || item.protectionKind == "OFFBOARDING" || item.protectionKind == "WEB" || item.stopCareProposed || item.hasNewInboundTouch) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (item.protectionKind == "OFFBOARDING") {
+                        if (item.assignmentOrigin == "PRIORITY_OFFBOARDING_VENDOR_PM") {
+                            HrpStatusBadge("Bảo hộ QLDA (NLĐ Vendor nghỉ)", SemanticColors.InfoBg, SemanticColors.InfoText)
+                        } else if (item.protectionKind == "OFFBOARDING") {
                             HrpStatusBadge("Bảo hộ NLĐ nghỉ", SemanticColors.InfoBg, SemanticColors.InfoText)
                         } else if (item.protectionKind == "WEB") {
                             HrpStatusBadge("Bảo hộ đơn Web", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
