@@ -3,9 +3,12 @@ package com.example
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -570,12 +573,17 @@ class CrmPushAndBubblesContractTest {
         assertEquals(MainActivity::class.java.name, contentShadowPi.savedIntent.component?.className)
         assertEquals(convQuickId, contentShadowPi.savedIntent.getStringExtra(CrmPushContract.EXTRA_CONVERSATION_ID))
 
-        // Quick Reply action with RemoteInput("key_crm_quick_reply") MUST exist when can_quick_reply == true
+        // Quick Reply action with RemoteInput("key_crm_quick_reply") + EXTRA_SERVER_HOST MUST exist when can_quick_reply == true
         assertEquals(1, notif1.actions?.size ?: 0)
         val replyAction = notif1.actions!!.single()
         assertEquals(1, replyAction.remoteInputs?.size ?: 0)
         assertEquals(CrmPushContract.KEY_CRM_QUICK_REPLY, replyAction.remoteInputs!![0].resultKey)
         assertEquals("Trả lời nhanh...", replyAction.remoteInputs!![0].label.toString())
+        val replyShadowPi = Shadows.shadowOf(replyAction.actionIntent)
+        assertEquals(
+            "${server.hostName}:${server.port}",
+            replyShadowPi.savedIntent.getStringExtra(CrmPushContract.EXTRA_SERVER_HOST)
+        )
 
         // Summary notification exists
         assertNotNull(shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID))
@@ -899,5 +907,377 @@ class CrmPushAndBubblesContractTest {
         // PA 2B local read store also persisted immediately!
         val expectedTs = CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T03:05:00Z")
         assertEquals(expectedTs, vm.crmInboxReadWatermarks.value[convId])
+    }
+
+    @Test
+    fun `staleStaffRegistration thenPartnerOrBodLogoutAnd401 makeZeroDeletePushDeviceCalls andFailClosedBeforeCrmAccessResolves`() = runBlocking {
+        val pushRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/push")) {
+                    pushRequests.add("${request.method} $path")
+                }
+                return when {
+                    path == "/api/auth/logout" -> MockResponse().setResponseCode(204)
+                    path == "/api/test-401" -> MockResponse().setResponseCode(401).setBody("""{"ok":false,"code":"AUTH_UNAUTHENTICATED"}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { "fcm_tok_stale_1" })
+        MiniBiRepository.testSharedInstanceOverride = repo
+        val staffActor = sampleHrpActor("11111111-2222-4333-8444-555555555511")
+        val agentAccess = CrmAccess(canAccess = true, roles = listOf("CRM_AGENT"), canOperateLeads = true)
+
+        // 1. Seed active staff registration + notification on device
+        assertTrue(repo.pushDeviceSyncManager.syncDeviceRegistration(staffActor, agentAccess))
+        assertEquals(1, pushRequests.size)
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to "conv_stale_1",
+                    "sender_name" to "Khách Cũ",
+                    "message_preview" to "Tin cũ",
+                    "unread_count" to "1",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+        assertNotNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv_stale_1")))
+
+        // 2. Partner session takes over with stale staff registration on disk -> logout & 401 make ZERO /api/push/devices calls!
+        val partnerActor = sampleHrpActor("99999999-2222-4333-8444-555555555599").copy(
+            partnerAccount = PartnerAccount("VENDOR", "V01", "ACTIVE", false)
+        )
+        repo.seedLegacyPartnerActorForTest(partnerActor)
+        pushRequests.clear()
+        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(partnerActor, null))
+        assertNull("Ineligible sync must clear stale notifications", shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv_stale_1")))
+        repo.logout()
+        assertTrue("Partner logout with stale registration MUST make 0 calls to /api/push/devices", pushRequests.isEmpty())
+
+        // Re-seed cookie + stale staff registration, then seed Partner directly (without calling syncDeviceRegistration first) and trigger 401!
+        repo.cookieJar.saveFromResponse(
+            server.url("/api/auth/session"),
+            listOf(
+                Cookie.Builder()
+                    .name("mini_bi_sid")
+                    .value("sid_partner_stale")
+                    .hostOnlyDomain(server.hostName)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            )
+        )
+        repo.pushDeviceStateStore.recordRegistered(server.url("/").toString().trimEnd('/'), staffActor.appUserId, "fcm_tok_stale_1")
+        repo.seedLegacyPartnerActorForTest(partnerActor)
+        pushRequests.clear()
+        runCatching { repo.httpClient.getJson("/api/test-401", clearSessionOn401 = true) }
+        assertTrue("Partner 401 with stale registration MUST make 0 DELETE /api/push/devices calls", pushRequests.isEmpty())
+
+        // 3. Stale staff registration + CRM_BOD_VIEWER -> sync clears local stale registration with 0 HTTP calls; logout & 401 make 0 DELETE calls!
+        repo.cookieJar.saveFromResponse(
+            server.url("/api/auth/session"),
+            listOf(
+                Cookie.Builder()
+                    .name("mini_bi_sid")
+                    .value("sid_bod_stale")
+                    .hostOnlyDomain(server.hostName)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            )
+        )
+        repo.pushDeviceStateStore.recordRegistered(server.url("/").toString().trimEnd('/'), staffActor.appUserId, "fcm_tok_stale_1")
+        val bodActor = sampleHrpActor("77777777-2222-4333-8444-555555555577")
+        val bodAccess = CrmAccess(
+            canAccess = true,
+            roles = listOf("CRM_BOD_VIEWER"),
+            canOperateLeads = false,
+            canManageCrm = false,
+            canResolveDisputes = false,
+            canViewBodAnalytics = true
+        )
+        repo.seedLegacyPartnerActorForTest(bodActor)
+        pushRequests.clear()
+
+        // Fail-closed BEFORE /api/crm/access resolves for bodActor: 0 FCM notifications & 0 quick-reply calls!
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to "conv_before_access_resolved",
+                "sender_name" to "Khách Trước Access",
+                "message_preview" to "Không được hiện trước khi xác định quyền CRM",
+                "unread_count" to "1",
+                "can_quick_reply" to "true"
+            )
+        )
+        assertNull(
+            "FCM must fail-closed before /api/crm/access resolves for active actor",
+            shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv_before_access_resolved"))
+        )
+        assertFalse(
+            CrmPushReplyReceiver.executeQuickReply(
+                context = context,
+                conversationId = "conv_before_access_resolved",
+                rawReplyText = "Không được gửi trước khi xác định quyền CRM"
+            )
+        )
+
+        // Now syncDeviceRegistration resolves CRM_BOD_VIEWER -> clears stale registration with 0 HTTP calls
+        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
+        repo.logout()
+        assertTrue("CRM_BOD_VIEWER sync + logout with stale registration MUST make 0 /api/push/devices calls", pushRequests.isEmpty())
+    }
+
+    @Test
+    fun `serverReadSync5xx retriesOnNextOpenOrLoad andDeduplicatesAfterSuccess`() = runBlocking {
+        val agentId = "11111111-2222-4333-8444-555555555533"
+        val convId = "conv-read-retry-5xx"
+        val readAttemptCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/crm/inbox/conversations/$convId/read" && request.method == "POST" -> {
+                        val attempt = readAttemptCount.incrementAndGet()
+                        if (attempt == 1) {
+                            MockResponse().setResponseCode(500).setBody("""{"ok":false,"code":"CRM_UNAVAILABLE"}""")
+                        } else {
+                            MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0}}""")
+                        }
+                    }
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$agentId","display_name":"Tư vấn viên An","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_view_bod_analytics":false}}"""
+                        )
+                    path.startsWith("/api/crm/inbox/conversations/$convId?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"conversation":{"conversation_id":"$convId","channel_kind":"ZALO_OA","contact_full_name":"Khách Retry","last_message_at":"2026-12-15T04:00:00Z","unread_count":1},"messages":[{"message_id":"m_r1","direction":"INBOUND_CUSTOMER","content_type":"TEXT","body_text":"Em cần hỗ trợ","created_at":"2026-12-15T04:00:00Z"}],"free_window_open":true,"phone_masked":false}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { null })
+        val vm = MiniBiViewModel(context.applicationContext as Application, repo)
+        activeViewModels.add(vm)
+
+        var attempts = 0
+        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        ShadowLooper.idleMainLooper()
+
+        // 1. First open -> POST .../read returns 500 -> watermark must roll back so next load retries!
+        vm.selectCrmInboxConversation(convId)
+        attempts = 0
+        while ((vm.crmInboxActiveThread.value == null || readAttemptCount.get() < 1) && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        // Let the 500 failure handler remove the failed timestamp entry
+        Thread.sleep(80)
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, readAttemptCount.get())
+
+        // 2. Subsequent thread reload -> retries POST .../read and succeeds (HTTP 200)
+        vm.loadCrmInboxThread(conversationId = convId, silent = true)
+        attempts = 0
+        while (readAttemptCount.get() < 2 && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        Thread.sleep(80)
+        ShadowLooper.idleMainLooper()
+        assertEquals("Failed 5xx POST .../read MUST retry on next load", 2, readAttemptCount.get())
+
+        // 3. Third reload with identical timestamp -> deduplicated, stays at 2!
+        vm.loadCrmInboxThread(conversationId = convId, silent = true)
+        Thread.sleep(120)
+        ShadowLooper.idleMainLooper()
+        assertEquals("Succeeded POST .../read for same watermark must dedupe", 2, readAttemptCount.get())
+    }
+
+    @Test
+    fun `crmPushReplyReceiverOnReceive handlesRemoteInputGoAsyncFinish hostMismatch bodViewer whitespaceAndProcessDeathSummary`() = runBlocking {
+        val convId = "conv-onreceive-1"
+        val postCalls = java.util.Collections.synchronizedList(mutableListOf<Pair<RecordedRequest, String>>())
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                if (request.method == "POST") {
+                    postCalls.add(request to body)
+                }
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/crm/inbox/conversations/$convId/messages" ->
+                        MockResponse().setResponseCode(201).setBody(
+                            """{"ok":true,"data":{"conversation_id":"$convId","replayed":false,"message":{"message_id":"m_rx_1","direction":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Chào bạn nhé","delivery_status":"SENT","created_at":"2026-12-15T04:10:00Z"}}}"""
+                        )
+                    path == "/api/crm/inbox/conversations/$convId/read" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":3}}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { "fcm_tok_rx" })
+        MiniBiRepository.testSharedInstanceOverride = repo
+        val staffActor = sampleHrpActor()
+        val agentAccess = CrmAccess(canAccess = true, roles = listOf("CRM_AGENT"), canOperateLeads = true)
+        repo.pushDeviceSyncManager.recordSessionEligibility(staffActor, agentAccess)
+
+        val currentHostPort = "${server.hostName}:${server.port}"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+
+        fun buildReplyBroadcastIntent(replyText: String, serverHostExtra: String?): Intent {
+            val intent = Intent(context, CrmPushReplyReceiver::class.java).apply {
+                action = CrmPushContract.ACTION_CRM_QUICK_REPLY
+                putExtra(CrmPushContract.EXTRA_CONVERSATION_ID, convId)
+                putExtra(CrmPushContract.EXTRA_SENDER_NAME, "Nguyễn Văn B")
+                putExtra(CrmPushContract.EXTRA_CHANNEL_KIND, "ZALO_OA")
+                if (serverHostExtra != null) {
+                    putExtra(CrmPushContract.EXTRA_SERVER_HOST, serverHostExtra)
+                }
+            }
+            val remoteInput = RemoteInput.Builder(CrmPushContract.KEY_CRM_QUICK_REPLY).build()
+            RemoteInput.addResultsToIntent(
+                arrayOf(remoteInput),
+                intent,
+                Bundle().apply { putCharSequence(CrmPushContract.KEY_CRM_QUICK_REPLY, replyText) }
+            )
+            return intent
+        }
+
+        // 1. Real onReceive() with valid RemoteInput + matching server_host -> goAsync() + finish() + POST /messages + POST /read
+        val validReceiver = CrmPushReplyReceiver()
+        validReceiver.onReceive(context, buildReplyBroadcastIntent("Chào bạn nhé", currentHostPort))
+        val shadowValidReceiver = Shadows.shadowOf(validReceiver)
+        assertTrue("onReceive MUST call goAsync()", shadowValidReceiver.wentAsync())
+        val pendingResult = shadowValidReceiver.originalPendingResult
+        if (pendingResult != null) {
+            Shadows.shadowOf(pendingResult).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } else {
+            var wait = 0
+            while (postCalls.size < 2 && wait < 200) {
+                Thread.sleep(15)
+                wait++
+            }
+        }
+        assertTrue(postCalls.any { it.first.path == "/api/crm/inbox/conversations/$convId/messages" })
+        assertTrue(postCalls.any { it.first.path == "/api/crm/inbox/conversations/$convId/read" })
+        val msgReq = postCalls.first { it.first.path == "/api/crm/inbox/conversations/$convId/messages" }
+        assertNotNull(msgReq.first.getHeader("Idempotency-Key"))
+        assertFalse(JSONObject(msgReq.second).has("idempotency_key"))
+        assertZeroDisallowedHeaders(msgReq.first)
+
+        // 2. Whitespace-only RemoteInput -> 0 HTTP calls + re-posts notification so spinner stops cleanly
+        postCalls.clear()
+        val blankReceiver = CrmPushReplyReceiver()
+        blankReceiver.onReceive(context, buildReplyBroadcastIntent("   \n\t  ", currentHostPort))
+        assertFalse("Whitespace-only reply should not start goAsync network work", Shadows.shadowOf(blankReceiver).wentAsync())
+        assertTrue("Whitespace-only reply must make 0 HTTP calls", postCalls.isEmpty())
+        val blankNotif = shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId))
+        assertNotNull(blankNotif)
+        val blankStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(blankNotif!!)
+        assertTrue(blankStyle!!.messages.last().text.toString().contains("Vui lòng nhập nội dung"))
+
+        // 3. Mismatched server_host in EXTRA_SERVER_HOST -> 0 HTTP calls + error shown on notification
+        postCalls.clear()
+        val wrongHostReceiver = CrmPushReplyReceiver()
+        wrongHostReceiver.onReceive(context, buildReplyBroadcastIntent("Gửi nhầm host", "other-bi-host.invalid"))
+        val wrongHostPr = Shadows.shadowOf(wrongHostReceiver).originalPendingResult
+        if (wrongHostPr != null) {
+            Shadows.shadowOf(wrongHostPr).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } else {
+            Thread.sleep(150)
+        }
+        assertTrue("Mismatched EXTRA_SERVER_HOST MUST make 0 HTTP calls", postCalls.isEmpty())
+        val wrongHostNotif = shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId))
+        val wrongHostStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(wrongHostNotif!!)
+        assertTrue(wrongHostStyle!!.messages.last().text.toString().contains("không khớp"))
+
+        // 4. CRM_BOD_VIEWER blocked in onReceive -> 0 HTTP calls + error shown on notification
+        val bodAccess = CrmAccess(
+            canAccess = true,
+            roles = listOf("CRM_BOD_VIEWER"),
+            canOperateLeads = false,
+            canManageCrm = false,
+            canResolveDisputes = false,
+            canViewBodAnalytics = true
+        )
+        repo.pushDeviceSyncManager.recordSessionEligibility(staffActor, bodAccess)
+        postCalls.clear()
+        val bodReceiver = CrmPushReplyReceiver()
+        bodReceiver.onReceive(context, buildReplyBroadcastIntent("BoD không được trả lời", currentHostPort))
+        val bodPr = Shadows.shadowOf(bodReceiver).originalPendingResult
+        if (bodPr != null) {
+            Shadows.shadowOf(bodPr).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } else {
+            Thread.sleep(150)
+        }
+        assertTrue("CRM_BOD_VIEWER quick reply MUST make 0 HTTP calls", postCalls.isEmpty())
+
+        // 5. Process-death SUMMARY_NOTIFICATION_ID tracking via nm.activeNotifications
+        CrmPushNotificationManager.cancelAllCrmNotificationsAndShortcuts(context)
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to "conv_pd_1",
+                    "sender_name" to "Khách PD 1",
+                    "message_preview" to "Tin 1",
+                    "unread_count" to "2",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to "conv_pd_2",
+                    "sender_name" to "Khách PD 2",
+                    "message_preview" to "Tin 2",
+                    "unread_count" to "2",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+        // Simulate process death: wipe RAM maps while OS NotificationManager retains activeNotifications!
+        CrmPushNotificationManager.clearStateForTest()
+        assertEquals(2, CrmPushNotificationManager.countActiveCrmChildNotifications(context))
+        CrmPushNotificationManager.cancelConversationNotification(context, "conv_pd_1")
+        assertNotNull(
+            "Summary must remain while 1 child notification still exists after process death",
+            shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID)
+        )
+        CrmPushNotificationManager.cancelConversationNotification(context, "conv_pd_2")
+        assertNull(
+            "Summary must cancel once last child notification is cancelled after process death",
+            shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID)
+        )
     }
 }

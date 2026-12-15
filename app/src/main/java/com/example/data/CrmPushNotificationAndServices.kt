@@ -14,7 +14,6 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
@@ -36,6 +35,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -376,6 +377,7 @@ object CrmPushNotificationManager {
                 putExtra(CrmPushContract.EXTRA_NOTIFICATION_ID, notificationId)
                 putExtra(CrmPushContract.EXTRA_SHORTCUT_ID, shortcutId)
                 payload.careCycleId?.let { putExtra(CrmPushContract.EXTRA_CARE_CYCLE_ID, it) }
+                payload.serverHost?.let { putExtra(CrmPushContract.EXTRA_SERVER_HOST, it) }
             }
             val replyPendingIntent = PendingIntent.getBroadcast(
                 appContext,
@@ -454,7 +456,13 @@ object CrmPushNotificationManager {
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return notification
             nm.notify(CrmPushContract.notificationIdForConversation(cleanConvId), notification)
-            postOrUpdateSummaryNotification(appContext, nm, totalUnreadCount = badgeCount, activeConvCount = activeCount)
+            val effectiveActiveCount = maxOf(countActiveCrmChildNotifications(nm), activeCount, 1)
+            postOrUpdateSummaryNotification(
+                appContext,
+                nm,
+                totalUnreadCount = badgeCount,
+                activeConvCount = effectiveActiveCount
+            )
         }
         return notification
     }
@@ -467,7 +475,8 @@ object CrmPushNotificationManager {
         careCycleId: String?,
         replyText: String,
         sentAtMs: Long,
-        messageId: String? = null
+        messageId: String? = null,
+        serverHost: String? = null
     ) {
         val cleanConvId = conversationId.trim()
         if (cleanConvId.isEmpty()) return
@@ -490,7 +499,7 @@ object CrmPushNotificationManager {
                 unreadCount = 0,
                 conversationUnreadCount = 0,
                 canQuickReply = true,
-                serverHost = null
+                serverHost = serverHost
             )
             activeConversations[cleanConvId] = payload
             val list = messageHistories.getOrPut(cleanConvId) { mutableListOf() }
@@ -526,7 +535,8 @@ object CrmPushNotificationManager {
         senderName: String,
         channelKind: String,
         careCycleId: String?,
-        errorMessage: String
+        errorMessage: String,
+        serverHost: String? = null
     ) {
         val cleanConvId = conversationId.trim()
         if (cleanConvId.isEmpty()) return
@@ -548,7 +558,7 @@ object CrmPushNotificationManager {
                 unreadCount = 1,
                 conversationUnreadCount = 1,
                 canQuickReply = false,
-                serverHost = null
+                serverHost = serverHost
             )
             val list = messageHistories.getOrPut(cleanConvId) { mutableListOf() }
             list.add(
@@ -576,6 +586,24 @@ object CrmPushNotificationManager {
         }
     }
 
+    fun countActiveCrmChildNotifications(context: Context): Int {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return 0
+        return countActiveCrmChildNotifications(nm)
+    }
+
+    internal fun countActiveCrmChildNotifications(nm: NotificationManager): Int {
+        return runCatching {
+            nm.activeNotifications.orEmpty().count { sbn ->
+                if (sbn.id == CrmPushContract.SUMMARY_NOTIFICATION_ID) return@count false
+                val isCrmGroup = sbn.notification?.group == CrmPushContract.GROUP_KEY_CRM_INBOX
+                val isCrmChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_CRM_INBOX
+                isCrmGroup || isCrmChannel
+            }
+        }.getOrDefault(0)
+    }
+
     fun handleInboxSyncEvent(context: Context, payload: CrmPushPayload) {
         val appContext = context.applicationContext
         val cleanConvId = payload.conversationId.trim()
@@ -587,11 +615,17 @@ object CrmPushNotificationManager {
         if (cleanConvId.isNotEmpty()) {
             cancelConversationNotification(appContext, cleanConvId)
         }
-        val remainingCount = synchronized(lock) { activeConversations.size }
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return@runCatching
+            // Use OS activeNotifications (survives process death even when in-memory map is empty)
+            val remainingCount = countActiveCrmChildNotifications(nm)
             if (remainingCount > 0) {
-                postOrUpdateSummaryNotification(appContext, nm, totalUnreadCount = payload.unreadCount, activeConvCount = remainingCount)
+                postOrUpdateSummaryNotification(
+                    appContext,
+                    nm,
+                    totalUnreadCount = payload.unreadCount,
+                    activeConvCount = remainingCount
+                )
             } else {
                 nm.cancel(CrmPushContract.SUMMARY_NOTIFICATION_ID)
             }
@@ -603,16 +637,14 @@ object CrmPushNotificationManager {
         val cleanConvId = conversationId.trim()
         if (cleanConvId.isEmpty()) return
         val appContext = context.applicationContext
-        val remainingEmpty: Boolean
         synchronized(lock) {
             activeConversations.remove(cleanConvId)
             messageHistories.remove(cleanConvId)
-            remainingEmpty = activeConversations.isEmpty()
         }
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             nm.cancel(CrmPushContract.notificationIdForConversation(cleanConvId))
-            if (remainingEmpty) {
+            if (countActiveCrmChildNotifications(nm) == 0) {
                 nm.cancel(CrmPushContract.SUMMARY_NOTIFICATION_ID)
             }
         }
@@ -712,66 +744,7 @@ object CrmPushNotificationManager {
         unreadCount: Int,
         notification: Notification? = null
     ) {
-        val safeCount = unreadCount.coerceAtLeast(0)
-        val appContext = context.applicationContext
-
-        if (notification != null) {
-            runCatching {
-                val extraNotifField = notification.javaClass.getDeclaredField("extraNotification")
-                extraNotifField.isAccessible = true
-                val extraNotif = extraNotifField.get(notification)
-                val setCountMethod = extraNotif?.javaClass?.getDeclaredMethod(
-                    "setMessageCount",
-                    Int::class.javaPrimitiveType
-                )
-                setCountMethod?.invoke(extraNotif, safeCount)
-            }
-        }
-
-        val pkgName = appContext.packageName
-        val launcherClassName = runCatching {
-            appContext.packageManager.getLaunchIntentForPackage(pkgName)?.component?.className
-        }.getOrNull().orEmpty().ifBlank { MainActivity::class.java.name }
-
-        runCatching {
-            appContext.sendBroadcast(
-                Intent("android.intent.action.BADGE_COUNT_UPDATE").apply {
-                    putExtra("badge_count", safeCount)
-                    putExtra("badge_count_package_name", pkgName)
-                    putExtra("badge_count_class_name", launcherClassName)
-                }
-            )
-        }
-        runCatching {
-            appContext.sendBroadcast(
-                Intent("com.oppo.unsettledevent").apply {
-                    putExtra("pakeageName", pkgName)
-                    putExtra("packageName", pkgName)
-                    putExtra("number", safeCount)
-                    putExtra("upgradeNumber", safeCount)
-                }
-            )
-        }
-        runCatching {
-            appContext.contentResolver.call(
-                Uri.parse("content://com.android.badge/badge"),
-                "setAppBadgeCount",
-                null,
-                Bundle().apply { putInt("app_badge_count", safeCount) }
-            )
-        }
-        runCatching {
-            appContext.contentResolver.call(
-                Uri.parse("content://com.huawei.android.launcher.settings/badge/"),
-                "change_badge",
-                null,
-                Bundle().apply {
-                    putString("package", pkgName)
-                    putString("class", launcherClassName)
-                    putInt("badgenumber", safeCount)
-                }
-            )
-        }
+        HrpBulletinManager.applyVendorLauncherBadgeCount(context, unreadCount, notification)
     }
 
     internal fun clearStateForTest() {
@@ -785,26 +758,16 @@ object CrmPushNotificationManager {
 
 class CrmFirebaseMessagingService : FirebaseMessagingService() {
 
-    private val serviceScope = CoroutineScope(
-        Dispatchers.IO + SupervisorJob() + CoroutineExceptionHandler { _, _ -> }
-    )
-
+    // Run synchronously on FCM's @WorkerThread so the FCM WakeLock is NOT released prematurely in Doze (MIUI/HyperOS/OneUI)
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        dispatchNewToken(token)
-    }
-
-    override fun onRegistered(token: String) {
-        super.onRegistered(token)
-        dispatchNewToken(token)
-    }
-
-    private fun dispatchNewToken(token: String) {
         val appContext = applicationContext
-        serviceScope.launch {
-            runCatching {
-                MiniBiRepository.getSharedInstance(appContext).pushDeviceSyncManager.onNewFcmToken(token)
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(10_000L) {
+                runCatching {
+                    MiniBiRepository.getSharedInstance(appContext).pushDeviceSyncManager.onNewFcmToken(token)
+                }
             }
         }
     }
@@ -814,8 +777,12 @@ class CrmFirebaseMessagingService : FirebaseMessagingService() {
         val appContext = applicationContext
         val dataSnapshot = HashMap(remoteMessage.data)
         if (dataSnapshot.isEmpty()) return
-        serviceScope.launch {
-            handleFcmDataMessage(appContext, dataSnapshot)
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(12_000L) {
+                runCatching {
+                    handleFcmDataMessage(appContext, dataSnapshot)
+                }
+            }
         }
     }
 
@@ -830,15 +797,10 @@ class CrmFirebaseMessagingService : FirebaseMessagingService() {
             val currentServerUrl = runCatching { repo.resolveEffectiveServerUrl() }
                 .getOrElse { repo.defaultServerBaseUrlSnapshot }
 
-            // Guard 1: verify active or persisted HRP staff session (NEVER Partner or CRM_BOD_VIEWER)
-            val liveActor = repo.currentActorFlow.value
-            val sessionEligible = if (liveActor != null) {
-                !liveActor.isPartner && !repo.pushDeviceSyncManager.isActiveSessionPureBodViewer()
-            } else {
-                repo.pushDeviceSyncManager.hasEligiblePersistedHrpSession() &&
-                    repo.hasStoredSessionCookies(currentServerUrl)
+            // Guard 1: fail-closed HRP staff session gate (blocks Partner, CRM_BOD_VIEWER, and unresolved /api/crm/access)
+            if (!repo.pushDeviceSyncManager.isCurrentSessionEligibleForCrmPush(currentServerUrl)) {
+                return
             }
-            if (!sessionEligible) return
 
             // Guard 2: verify `server_host` matches current configured BI host (when provided)
             if (!CrmPushContract.doesServerHostMatch(payload.serverHost, currentServerUrl)) {
@@ -902,12 +864,6 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
         if (intent?.action != CrmPushContract.ACTION_CRM_QUICK_REPLY) return
         val conversationId = intent.getStringExtra(CrmPushContract.EXTRA_CONVERSATION_ID)?.trim().orEmpty()
         if (conversationId.isEmpty()) return
-        val rawReply = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(CrmPushContract.KEY_CRM_QUICK_REPLY)
-            ?.toString()
-            .orEmpty()
-        val sanitizedReply = CrmInboxContract.sanitizeMessageBody(rawReply)
-        if (sanitizedReply.isEmpty()) return
 
         val senderName = intent.getStringExtra(CrmPushContract.EXTRA_SENDER_NAME)?.trim().orEmpty()
             .ifEmpty { "Khách hàng" }
@@ -915,6 +871,27 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
             .ifEmpty { "ZALO_OA" }
         val careCycleId = intent.getStringExtra(CrmPushContract.EXTRA_CARE_CYCLE_ID)?.trim()
             ?.takeIf { it.isNotEmpty() }
+        val expectedServerHost = intent.getStringExtra(CrmPushContract.EXTRA_SERVER_HOST)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        val rawReply = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(CrmPushContract.KEY_CRM_QUICK_REPLY)
+            ?.toString()
+            .orEmpty()
+        val sanitizedReply = CrmInboxContract.sanitizeMessageBody(rawReply)
+        if (sanitizedReply.isEmpty()) {
+            // Re-post notification so Android clears the RemoteInput inline spinner instead of spinning indefinitely
+            CrmPushNotificationManager.showQuickReplyErrorOnNotification(
+                context = context.applicationContext,
+                conversationId = conversationId,
+                senderName = senderName,
+                channelKind = channelKind,
+                careCycleId = careCycleId,
+                errorMessage = "Vui lòng nhập nội dung tin nhắn trước khi gửi.",
+                serverHost = expectedServerHost
+            )
+            return
+        }
 
         val pendingResult = goAsync()
         val appContext = context.applicationContext
@@ -926,10 +903,11 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
                     rawReplyText = sanitizedReply,
                     senderName = senderName,
                     channelKind = channelKind,
-                    careCycleId = careCycleId
+                    careCycleId = careCycleId,
+                    expectedServerHost = expectedServerHost
                 )
             } finally {
-                runCatching { pendingResult.finish() }
+                runCatching { pendingResult?.finish() }
             }
         }
     }
@@ -946,6 +924,7 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
             senderName: String = "Khách hàng",
             channelKind: String = "ZALO_OA",
             careCycleId: String? = null,
+            expectedServerHost: String? = null,
             idempotencyKey: String = "crm_qreply_${UUID.randomUUID()}"
         ): Boolean {
             val cleanConvId = conversationId.trim()
@@ -957,21 +936,28 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
             val currentServerUrl = runCatching { repo.resolveEffectiveServerUrl() }
                 .getOrElse { repo.defaultServerBaseUrlSnapshot }
 
-            val liveActor = repo.currentActorFlow.value
-            val sessionEligible = if (liveActor != null) {
-                !liveActor.isPartner && !repo.pushDeviceSyncManager.isActiveSessionPureBodViewer()
-            } else {
-                repo.pushDeviceSyncManager.hasEligiblePersistedHrpSession() &&
-                    repo.hasStoredSessionCookies(currentServerUrl)
-            }
-            if (!sessionEligible) {
+            if (!CrmPushContract.doesServerHostMatch(expectedServerHost, currentServerUrl)) {
                 CrmPushNotificationManager.showQuickReplyErrorOnNotification(
                     context = appContext,
                     conversationId = cleanConvId,
                     senderName = senderName,
                     channelKind = channelKind,
                     careCycleId = careCycleId,
-                    errorMessage = "Phiên đăng nhập không khả dụng hoặc đã hết hạn."
+                    errorMessage = "Máy chủ hiện tại không khớp với thông báo này.",
+                    serverHost = expectedServerHost
+                )
+                return false
+            }
+
+            if (!repo.pushDeviceSyncManager.isCurrentSessionEligibleForCrmPush(currentServerUrl)) {
+                CrmPushNotificationManager.showQuickReplyErrorOnNotification(
+                    context = appContext,
+                    conversationId = cleanConvId,
+                    senderName = senderName,
+                    channelKind = channelKind,
+                    careCycleId = careCycleId,
+                    errorMessage = "Phiên đăng nhập không khả dụng hoặc đã hết hạn.",
+                    serverHost = expectedServerHost
                 )
                 return false
             }
@@ -994,10 +980,13 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
                 }
                 val readIso = sendRes.message?.createdAt?.trim()?.takeIf { it.isNotEmpty() }
                     ?: CrmPushContract.formatUtcIso8601(System.currentTimeMillis())
-                runCatching {
+                val serverUnread = runCatching {
                     repo.crmInboxService.markConversationRead(cleanConvId, readIso)
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
+                }.getOrNull()
+                if (serverUnread != null) {
+                    CrmPushNotificationManager.syncLauncherAppBadgeForCrm(appContext, serverUnread, null)
                 }
                 CrmPushNotificationManager.appendQuickReplyAndRefreshNotification(
                     context = appContext,
@@ -1007,7 +996,8 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
                     careCycleId = careCycleId,
                     replyText = sanitized,
                     sentAtMs = serverTsMs ?: System.currentTimeMillis(),
-                    messageId = sendRes.message?.messageId
+                    messageId = sendRes.message?.messageId,
+                    serverHost = expectedServerHost
                 )
                 CrmPushRuntimeBridge.emit(
                     CrmPushForegroundEvent.RefreshConversation(
@@ -1024,7 +1014,8 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
                     senderName = senderName,
                     channelKind = channelKind,
                     careCycleId = careCycleId,
-                    errorMessage = e.message
+                    errorMessage = e.message,
+                    serverHost = expectedServerHost
                 )
                 false
             } catch (e: Exception) {
@@ -1035,7 +1026,8 @@ class CrmPushReplyReceiver : BroadcastReceiver() {
                     senderName = senderName,
                     channelKind = channelKind,
                     careCycleId = careCycleId,
-                    errorMessage = "Không thể gửi tin nhắn. Vui lòng mở ứng dụng và thử lại."
+                    errorMessage = "Không thể gửi tin nhắn. Vui lòng mở ứng dụng và thử lại.",
+                    serverHost = expectedServerHost
                 )
                 false
             }

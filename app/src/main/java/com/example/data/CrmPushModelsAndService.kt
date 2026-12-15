@@ -68,6 +68,7 @@ object CrmPushContract {
     const val EXTRA_NOTIFICATION_ID = "extra_crm_notification_id"
     const val EXTRA_SHORTCUT_ID = "extra_crm_shortcut_id"
     const val EXTRA_FROM_BUBBLE = "extra_crm_from_bubble"
+    const val EXTRA_SERVER_HOST = "extra_crm_server_host"
 
     fun isEligibleForPush(actor: AppActor?, crmAccess: CrmAccess?): Boolean {
         if (actor == null || actor.isPartner) return false
@@ -356,6 +357,21 @@ class PushDeviceStateStore(
         }
     }
 
+    fun clearRegistrationKeepDeviceIdAndEligibility() {
+        synchronized(lock) {
+            val cur = ensureLoadedLocked()
+            val next = cur.copy(
+                registeredHost = null,
+                registeredAppUserId = null,
+                registeredPushToken = null
+            )
+            if (next != cur) {
+                state = next
+                persistLocked(next)
+            }
+        }
+    }
+
     fun clearRegistrationAndSessionKeepDeviceId(): Boolean {
         synchronized(lock) {
             val cur = ensureLoadedLocked()
@@ -471,6 +487,27 @@ class PushDeviceSyncManager(
             !snap.activeSessionIsPureBodViewer
     }
 
+    /**
+     * Fail-closed CRM push/quick-reply session gate shared by `CrmFirebaseMessagingService` and `CrmPushReplyReceiver`.
+     * When `liveActor != null`, requires `/api/crm/access` eligibility to be resolved for that exact `appUserId`
+     * so `CRM_BOD_VIEWER` is blocked even before `/api/crm/access` returns.
+     */
+    fun isCurrentSessionEligibleForCrmPush(currentServerUrl: String): Boolean {
+        val snap = stateStore.snapshot()
+        val liveActor = activeActorProvider()
+        return if (liveActor != null) {
+            !liveActor.isPartner &&
+                snap.activeSessionUserId.equals(liveActor.appUserId, ignoreCase = true) &&
+                !snap.activeSessionIsPartner &&
+                !snap.activeSessionIsPureBodViewer
+        } else {
+            !snap.activeSessionUserId.isNullOrBlank() &&
+                !snap.activeSessionIsPartner &&
+                !snap.activeSessionIsPureBodViewer &&
+                hasStoredCookiesProvider(currentServerUrl)
+        }
+    }
+
     fun recordSessionEligibility(actor: AppActor?, crmAccess: CrmAccess?) {
         val isPureBod = crmAccess?.isPureBodViewer == true || (
             crmAccess != null &&
@@ -498,6 +535,10 @@ class PushDeviceSyncManager(
     ): Boolean = withContext(Dispatchers.IO) {
         recordSessionEligibility(actor, crmAccess)
         if (!CrmPushContract.isEligibleForPush(actor, crmAccess)) {
+            syncMutex.withLock {
+                stateStore.clearRegistrationKeepDeviceIdAndEligibility()
+                runCatching { onClearCrmNotificationsAndShortcuts() }
+            }
             return@withContext false
         }
         val cleanActorId = actor!!.appUserId.trim()
@@ -619,11 +660,27 @@ class PushDeviceSyncManager(
      * Always clears local registration dedupe state (preserving stable `device_id`) and cancels all
      * CRM notifications + dynamic shortcuts on the device.
      */
-    suspend fun unregisterCurrentDeviceBestEffort(forceCall: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun unregisterCurrentDeviceBestEffort(
+        forceCall: Boolean = false,
+        skipRemoteCall: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         syncMutex.withLock {
-            val deviceId = stateStore.getOrCreateDeviceId()
+            val snap = stateStore.snapshot()
+            val liveActor = activeActorProvider()
+            val deviceId = snap.deviceId
             val hadRegistration = stateStore.clearRegistrationAndSessionKeepDeviceId()
-            if (hadRegistration || forceCall) {
+            val currentHost = runCatching { serverUrlProvider() }.getOrNull()?.trim()?.trimEnd('/').orEmpty()
+            val shouldCallRemote = !skipRemoteCall &&
+                (hadRegistration || forceCall) &&
+                liveActor?.isPartner != true &&
+                !snap.activeSessionIsPartner &&
+                !snap.activeSessionIsPureBodViewer &&
+                (liveActor == null ||
+                    snap.registeredAppUserId == null ||
+                    snap.registeredAppUserId.equals(liveActor.appUserId, ignoreCase = true)) &&
+                currentHost.isNotEmpty() &&
+                hasStoredCookiesProvider(currentHost)
+            if (shouldCallRemote) {
                 try {
                     pushDeviceService.unregisterDevice(deviceId)
                 } catch (e: Exception) {

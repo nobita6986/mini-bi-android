@@ -596,6 +596,9 @@ class MiniBiViewModel internal constructor(
     private val _crmAccess = MutableStateFlow<CrmAccess?>(null)
     val crmAccess: StateFlow<CrmAccess?> = _crmAccess.asStateFlow()
 
+    private val _crmAccessError = MutableStateFlow<String?>(null)
+    val crmAccessError: StateFlow<String?> = _crmAccessError.asStateFlow()
+
     private val _crmUnavailable = MutableStateFlow(false)
     val crmUnavailable: StateFlow<Boolean> = _crmUnavailable.asStateFlow()
 
@@ -11478,6 +11481,7 @@ class MiniBiViewModel internal constructor(
         _hrpProfileSaveSuccess.value = null
         pendingHrpProfilePatchIdemKey = null
         _crmAccess.value = null
+        _crmAccessError.value = null
         _crmNotifications.value = emptyList()
         _crmNotificationUnreadCount.value = 0
         _crmActiveHubTab.value = "leads"
@@ -11889,9 +11893,13 @@ class MiniBiViewModel internal constructor(
     fun loadCrmAccess(actorOverride: AppActor? = null, force: Boolean = false) {
         val actor = resolveSessionActor(actorOverride) ?: return
         if (actor.isPartner) return
+        if (!force && crmAccessJob?.isActive == true && lastBoundActorId.equals(actor.appUserId, ignoreCase = true)) {
+            return
+        }
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         crmAccessJob?.cancel()
+        _crmAccessError.value = null
         crmAccessJob = viewModelScope.launch {
             val currentHost = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
             if (force && crmUnavailableForHost == currentHost) {
@@ -11907,6 +11915,7 @@ class MiniBiViewModel internal constructor(
                 if (!isSessionValid(expectedGen, expectedActorId)) return@launch
                 crmUnavailableForHost = null
                 _crmUnavailable.value = false
+                _crmAccessError.value = null
                 _crmAccess.value = access
                 if (access.isPureBodViewer) {
                     _crmActiveHubTab.value = "management"
@@ -11919,15 +11928,22 @@ class MiniBiViewModel internal constructor(
                 if (e.isEndpointUnavailable404()) {
                     crmUnavailableForHost = currentHost
                     _crmUnavailable.value = true
+                    _crmAccessError.value = null
                     _crmAccess.value = null
                     syncPushDeviceRegistrationForSession(actor = actor, access = null, expectedGen = expectedGen)
                 } else if (e.statusCode == 403) {
                     val deniedAccess = CrmAccess(canAccess = false)
+                    _crmAccessError.value = null
                     _crmAccess.value = deniedAccess
                     syncPushDeviceRegistrationForSession(actor = actor, access = deniedAccess, expectedGen = expectedGen)
+                } else {
+                    _crmAccessError.value = e.message.ifBlank { "Không thể kiểm tra quyền CRM. Vui lòng thử lại." }
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
+                if (isSessionValid(expectedGen, expectedActorId)) {
+                    _crmAccessError.value = "Mất kết nối máy chủ khi tải quyền CRM. Vui lòng thử lại."
+                }
             }
         }
     }
@@ -13392,7 +13408,8 @@ class MiniBiViewModel internal constructor(
                     readThroughAtIso = readIso
                 )
                 if (serverUnread != null && isSessionValid(expectedGen, expectedActorId)) {
-                    CrmPushNotificationManager.syncLauncherAppBadgeForCrm(getApplication(), serverUnread, null)
+                    val combinedUnread = serverUnread + _bulletinUnreadCount.value.coerceAtLeast(0)
+                    CrmPushNotificationManager.syncLauncherAppBadgeForCrm(getApplication(), combinedUnread, null)
                 }
             }.onFailure { err ->
                 err.rethrowIfCancelled()

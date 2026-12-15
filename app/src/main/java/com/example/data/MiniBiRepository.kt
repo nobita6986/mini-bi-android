@@ -1232,7 +1232,7 @@ class MiniBiRepository(
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayHint)
             if (parsedActor.isPartner) {
                 runCatching { httpClient.postNoContent("/api/auth/logout") }
-                clearLocalSessionAndCache()
+                clearLocalSessionAndCache(skipRemotePushUnregister = true)
                 return Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
             }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
@@ -1321,7 +1321,7 @@ class MiniBiRepository(
             val parsedActor = ActorContractParser.parseEnvelopeActor(json, displayId)
             if (parsedActor.isPartner) {
                 runCatching { httpClient.postNoContent("/api/auth/logout") }
-                clearLocalSessionAndCache()
+                clearLocalSessionAndCache(skipRemotePushUnregister = true)
                 return@withContext Result.failure(BackendHttpClient.mapHttpError(403, "AUTH_LOGIN_MODE_MISMATCH"))
             }
             val actor = upgradeActorDisplayNameFromLocalCache(parsedActor)
@@ -1428,12 +1428,13 @@ class MiniBiRepository(
         _savedAccounts.value = savedCredentialsStore.loadAll()
     }
 
-    suspend fun clearLocalSessionAndCache() {
+    suspend fun clearLocalSessionAndCache(skipRemotePushUnregister: Boolean = false) {
         authSessionEpoch.incrementAndGet()
+        val shouldSkipRemotePush = skipRemotePushUnregister || _activeActor.value?.isPartner == true
         // Best-effort unregister on 401/session clear while cookies still exist — BEFORE clearing cookies
         // and BEFORE publishing `_activeActor = null` so observers never see null actor with stale cookies.
         runCatching {
-            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort()
+            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort(skipRemoteCall = shouldSkipRemotePush)
         }.onFailure { err ->
             if (err is CancellationException) throw err
         }
@@ -1474,10 +1475,11 @@ class MiniBiRepository(
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
+        val isPartnerSession = _activeActor.value?.isPartner == true
         authSessionEpoch.incrementAndGet()
         try {
-            // Unregister push device BEFORE /api/auth/logout clears server session cookie
-            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort()
+            // Unregister push device BEFORE /api/auth/logout clears server session cookie (never for Partner)
+            pushDeviceSyncManager.unregisterCurrentDeviceBestEffort(skipRemoteCall = isPartnerSession)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         }
@@ -1486,7 +1488,7 @@ class MiniBiRepository(
         } catch (_: Exception) {
             // Even if server logout call fails due to network, always clear local sensitive state afterwards
         } finally {
-            clearLocalSessionAndCache()
+            clearLocalSessionAndCache(skipRemotePushUnregister = isPartnerSession)
         }
     }
 

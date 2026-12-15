@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,6 +131,7 @@ internal fun CrmBubbleChatRoot(
     val sessionBootstrapping by viewModel.sessionBootstrapping.collectAsStateWithLifecycle()
     val actor by viewModel.currentActor.collectAsStateWithLifecycle()
     val crmAccess by viewModel.crmAccess.collectAsStateWithLifecycle()
+    val crmAccessError by viewModel.crmAccessError.collectAsStateWithLifecycle()
     val crmUnavailable by viewModel.crmUnavailable.collectAsStateWithLifecycle()
     val catalogs by viewModel.crmCatalogs.collectAsStateWithLifecycle()
     val activeConvId by viewModel.crmInboxActiveConversationId.collectAsStateWithLifecycle()
@@ -144,11 +146,12 @@ internal fun CrmBubbleChatRoot(
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val bannerIsError by viewModel.statusBannerIsError.collectAsStateWithLifecycle()
 
-    LaunchedEffect(actor?.appUserId, crmAccess, conversationId) {
+    LaunchedEffect(sessionBootstrapping, actor?.appUserId, crmAccess, crmAccessError, conversationId) {
+        if (sessionBootstrapping) return@LaunchedEffect
         val currentActor = actor ?: return@LaunchedEffect
         if (currentActor.isPartner) return@LaunchedEffect
         val access = crmAccess
-        if (access == null && !crmUnavailable) {
+        if (access == null && !crmUnavailable && crmAccessError.isNullOrBlank()) {
             viewModel.loadCrmAccess(actorOverride = currentActor)
             return@LaunchedEffect
         }
@@ -176,7 +179,7 @@ internal fun CrmBubbleChatRoot(
             val currentActor = actor
             val access = crmAccess
             when {
-                sessionBootstrapping || (currentActor != null && !currentActor.isPartner && access == null && !crmUnavailable) -> {
+                sessionBootstrapping || (currentActor != null && !currentActor.isPartner && access == null && !crmUnavailable && crmAccessError.isNullOrBlank()) -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -196,6 +199,15 @@ internal fun CrmBubbleChatRoot(
                     CrmBubbleFallbackCard(
                         title = "Phiên đăng nhập chưa sẵn sàng",
                         subtitle = "Mở ứng dụng HRP BI để đăng nhập và tiếp tục trả lời khách hàng.",
+                        onOpenFullApp = { onOpenFullApp(null) }
+                    )
+                }
+
+                access == null && !crmUnavailable && !crmAccessError.isNullOrBlank() -> {
+                    CrmBubbleFallbackCard(
+                        title = "Không thể tải hội thoại",
+                        subtitle = crmAccessError ?: "Mất kết nối máy chủ. Vui lòng thử lại.",
+                        onRetry = { viewModel.loadCrmAccess(actorOverride = currentActor, force = true) },
                         onOpenFullApp = { onOpenFullApp(null) }
                     )
                 }
@@ -243,6 +255,7 @@ internal fun CrmBubbleChatRoot(
 private fun CrmBubbleFallbackCard(
     title: String,
     subtitle: String,
+    onRetry: (() -> Unit)? = null,
     onOpenFullApp: () -> Unit
 ) {
     Box(
@@ -271,11 +284,28 @@ private fun CrmBubbleFallbackCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Button(
-                onClick = onOpenFullApp,
-                modifier = Modifier.testTag("crm_bubble_fallback_open_app_button")
-            ) {
-                Text("Mở ứng dụng HRP BI")
+            if (onRetry != null) {
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("crm_bubble_retry_access_button")
+                ) {
+                    Text("Thử lại")
+                }
+            }
+            if (onRetry != null) {
+                OutlinedButton(
+                    onClick = onOpenFullApp,
+                    modifier = Modifier.testTag("crm_bubble_fallback_open_app_button")
+                ) {
+                    Text("Mở ứng dụng HRP BI")
+                }
+            } else {
+                Button(
+                    onClick = onOpenFullApp,
+                    modifier = Modifier.testTag("crm_bubble_fallback_open_app_button")
+                ) {
+                    Text("Mở ứng dụng HRP BI")
+                }
             }
         }
     }

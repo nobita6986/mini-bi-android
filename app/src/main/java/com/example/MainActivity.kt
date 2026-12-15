@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -498,15 +499,25 @@ fun MiniBiAppRoot(
         }
     }
 
-    LaunchedEffect(unreadBulletinCount, crmInboxEffectiveUnreadCount) {
-        val totalBadgeCount = unreadBulletinCount + crmInboxEffectiveUnreadCount
+    LaunchedEffect(unreadBulletinCount, crmInboxPage, crmInboxEffectiveUnreadCount) {
+        val hasActiveCrmPush = CrmPushNotificationManager.countActiveCrmChildNotifications(context) > 0
         if (unreadBulletinCount <= 0) {
-            HrpBulletinManager.syncLauncherAppBadge(context, 0)
-            if (totalBadgeCount > 0) {
-                CrmPushNotificationManager.syncLauncherAppBadgeForCrm(context, totalBadgeCount, null)
+            runCatching {
+                val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(HrpBulletinManager.NOTIFICATION_ID_NEW_BULLETIN)
             }
+        }
+        // Do not clobber active CRM push badge to 0 before CRM Inbox page has been loaded on default tab
+        if (crmInboxPage == null && hasActiveCrmPush && unreadBulletinCount <= 0) {
+            return@LaunchedEffect
+        }
+        val totalBadgeCount = if (crmInboxPage != null) {
+            unreadBulletinCount + crmInboxEffectiveUnreadCount
         } else {
-            HrpBulletinManager.syncLauncherAppBadge(context, totalBadgeCount)
+            unreadBulletinCount
+        }
+        if (totalBadgeCount > 0 || !hasActiveCrmPush) {
+            HrpBulletinManager.applyVendorLauncherBadgeCount(context, totalBadgeCount, null)
         }
     }
 
