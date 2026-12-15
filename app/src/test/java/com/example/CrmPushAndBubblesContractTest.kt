@@ -383,12 +383,14 @@ class CrmPushAndBubblesContractTest {
         val vm = MiniBiViewModel(context.applicationContext as Application, repo)
         activeViewModels.add(vm)
         var attempts = 0
-        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+        while ((vm.sessionBootstrapping.value || vm.currentActor.value == null || vm.crmAccess.value == null) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
         }
         ShadowLooper.idleMainLooper()
+        assertNotNull(vm.currentActor.value)
+        assertNotNull(vm.crmAccess.value)
         Thread.sleep(60)
         assertTrue(vm.crmAccess.value?.isPureBodViewer == true)
         assertTrue("CRM_BOD_VIEWER must make ZERO calls to /api/push/devices", pushPaths.isEmpty())
@@ -857,12 +859,14 @@ class CrmPushAndBubblesContractTest {
         activeViewModels.add(vm)
 
         var attempts = 0
-        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+        while ((vm.sessionBootstrapping.value || vm.currentActor.value == null || vm.crmAccess.value == null) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
         }
         ShadowLooper.idleMainLooper()
+        assertNotNull(vm.currentActor.value)
+        assertNotNull(vm.crmAccess.value)
 
         // Pre-post active notification for this conversation
         CrmPushNotificationManager.showCrmInboxNotification(
@@ -890,7 +894,7 @@ class CrmPushAndBubblesContractTest {
         )
 
         attempts = 0
-        while ((vm.crmInboxActiveThread.value == null || readCalls.isEmpty()) && attempts < 200) {
+        while ((vm.crmInboxActiveThread.value == null || readCalls.isEmpty()) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
@@ -1077,17 +1081,19 @@ class CrmPushAndBubblesContractTest {
         activeViewModels.add(vm)
 
         var attempts = 0
-        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+        while ((vm.sessionBootstrapping.value || vm.currentActor.value == null || vm.crmAccess.value == null) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
         }
         ShadowLooper.idleMainLooper()
+        assertNotNull(vm.currentActor.value)
+        assertNotNull(vm.crmAccess.value)
 
         // 1. First open -> POST .../read returns 500 -> watermark must roll back so next load retries!
         vm.selectCrmInboxConversation(convId)
         attempts = 0
-        while ((vm.crmInboxActiveThread.value == null || readAttemptCount.get() < 1) && attempts < 200) {
+        while ((vm.crmInboxActiveThread.value == null || readAttemptCount.get() < 1) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
@@ -1100,7 +1106,7 @@ class CrmPushAndBubblesContractTest {
         // 2. Subsequent thread reload -> retries POST .../read and succeeds (HTTP 200)
         vm.loadCrmInboxThread(conversationId = convId, silent = true)
         attempts = 0
-        while (readAttemptCount.get() < 2 && attempts < 200) {
+        while (readAttemptCount.get() < 2 && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
@@ -1169,21 +1175,30 @@ class CrmPushAndBubblesContractTest {
             return intent
         }
 
-        // 1. Real onReceive() with valid RemoteInput + matching server_host -> goAsync() + finish() + POST /messages + POST /read
-        val validReceiver = CrmPushReplyReceiver()
-        validReceiver.onReceive(context, buildReplyBroadcastIntent("Chào bạn nhé", currentHostPort))
-        val shadowValidReceiver = Shadows.shadowOf(validReceiver)
-        assertTrue("onReceive MUST call goAsync()", shadowValidReceiver.wentAsync())
-        val pendingResult = shadowValidReceiver.originalPendingResult
-        if (pendingResult != null) {
+        fun invokeReceiverAndAwaitFinish(intent: Intent): CrmPushReplyReceiver {
+            val receiver = CrmPushReplyReceiver()
+            val pendingResult = org.robolectric.util.ReflectionHelpers.callStaticMethod<BroadcastReceiver.PendingResult>(
+                org.robolectric.shadows.ShadowBroadcastPendingResult::class.java,
+                "create",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(String::class.java, null),
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(Bundle::class.java, null),
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, true)
+            )
+            org.robolectric.util.ReflectionHelpers.setField(
+                BroadcastReceiver::class.java,
+                receiver,
+                "mPendingResult",
+                pendingResult
+            )
+            receiver.onReceive(context, intent)
+            assertTrue("onReceive MUST call goAsync()", Shadows.shadowOf(receiver).wentAsync())
             Shadows.shadowOf(pendingResult).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
-        } else {
-            var wait = 0
-            while (postCalls.size < 2 && wait < 200) {
-                Thread.sleep(15)
-                wait++
-            }
+            return receiver
         }
+
+        // 1. Real onReceive() with valid RemoteInput + matching server_host -> goAsync() + finish() + POST /messages + POST /read
+        invokeReceiverAndAwaitFinish(buildReplyBroadcastIntent("Chào bạn nhé", currentHostPort))
         assertTrue(postCalls.any { it.first.path == "/api/crm/inbox/conversations/$convId/messages" })
         assertTrue(postCalls.any { it.first.path == "/api/crm/inbox/conversations/$convId/read" })
         val msgReq = postCalls.first { it.first.path == "/api/crm/inbox/conversations/$convId/messages" }
@@ -1202,22 +1217,15 @@ class CrmPushAndBubblesContractTest {
         val blankStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(blankNotif!!)
         assertTrue(blankStyle!!.messages.last().text.toString().contains("Vui lòng nhập nội dung"))
 
-        // 3. Mismatched server_host in EXTRA_SERVER_HOST -> 0 HTTP calls + error shown on notification
+        // 3. Mismatched server_host in EXTRA_SERVER_HOST -> goAsync() + finish() + 0 HTTP calls + error shown on notification
         postCalls.clear()
-        val wrongHostReceiver = CrmPushReplyReceiver()
-        wrongHostReceiver.onReceive(context, buildReplyBroadcastIntent("Gửi nhầm host", "other-bi-host.invalid"))
-        val wrongHostPr = Shadows.shadowOf(wrongHostReceiver).originalPendingResult
-        if (wrongHostPr != null) {
-            Shadows.shadowOf(wrongHostPr).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
-        } else {
-            Thread.sleep(150)
-        }
+        invokeReceiverAndAwaitFinish(buildReplyBroadcastIntent("Gửi nhầm host", "other-bi-host.invalid"))
         assertTrue("Mismatched EXTRA_SERVER_HOST MUST make 0 HTTP calls", postCalls.isEmpty())
         val wrongHostNotif = shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId))
         val wrongHostStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(wrongHostNotif!!)
         assertTrue(wrongHostStyle!!.messages.last().text.toString().contains("không khớp"))
 
-        // 4. CRM_BOD_VIEWER blocked in onReceive -> 0 HTTP calls + error shown on notification
+        // 4. CRM_BOD_VIEWER blocked in onReceive -> goAsync() + finish() + 0 HTTP calls + error shown on notification
         val bodAccess = CrmAccess(
             canAccess = true,
             roles = listOf("CRM_BOD_VIEWER"),
@@ -1228,15 +1236,11 @@ class CrmPushAndBubblesContractTest {
         )
         repo.pushDeviceSyncManager.recordSessionEligibility(staffActor, bodAccess)
         postCalls.clear()
-        val bodReceiver = CrmPushReplyReceiver()
-        bodReceiver.onReceive(context, buildReplyBroadcastIntent("BoD không được trả lời", currentHostPort))
-        val bodPr = Shadows.shadowOf(bodReceiver).originalPendingResult
-        if (bodPr != null) {
-            Shadows.shadowOf(bodPr).future.get(5, java.util.concurrent.TimeUnit.SECONDS)
-        } else {
-            Thread.sleep(150)
-        }
+        invokeReceiverAndAwaitFinish(buildReplyBroadcastIntent("BoD không được trả lời", currentHostPort))
         assertTrue("CRM_BOD_VIEWER quick reply MUST make 0 HTTP calls", postCalls.isEmpty())
+        val bodNotif = shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId))
+        val bodStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(bodNotif!!)
+        assertTrue(bodStyle!!.messages.last().text.toString().contains("Phiên đăng nhập"))
 
         // 5. Process-death SUMMARY_NOTIFICATION_ID tracking via nm.activeNotifications
         CrmPushNotificationManager.cancelAllCrmNotificationsAndShortcuts(context)
