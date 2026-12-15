@@ -1,0 +1,903 @@
+package com.example
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.ActorScope
+import com.example.data.AppActor
+import com.example.data.BackendHttpClient
+import com.example.data.CrmAccess
+import com.example.data.CrmFirebaseMessagingService
+import com.example.data.CrmInboxContract
+import com.example.data.CrmPushContract
+import com.example.data.CrmPushForegroundEvent
+import com.example.data.CrmPushNotificationManager
+import com.example.data.CrmPushReplyReceiver
+import com.example.data.CrmPushRuntimeBridge
+import com.example.data.MiniBiDatabase
+import com.example.data.MiniBiRepository
+import com.example.data.PartnerAccount
+import com.example.data.PushDeviceStateStore
+import com.example.data.PushDeviceSyncManager
+import com.example.ui.MiniBiViewModel
+import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Cookie
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class CrmPushAndBubblesContractTest {
+
+    private lateinit var context: Context
+    private lateinit var database: MiniBiDatabase
+    private lateinit var server: MockWebServer
+    private val tempFiles = mutableListOf<File>()
+    private val activeRepos = mutableListOf<MiniBiRepository>()
+    private val activeViewModels = mutableListOf<MiniBiViewModel>()
+
+    private val disallowedAuthorityHeaders = listOf(
+        "x-app-user-id",
+        "x-actor-id",
+        "x-auth-subject",
+        "x-user-id",
+        "x-capabilities",
+        "x-scope",
+        "x-authority-source",
+        "x-department-id",
+        "x-department-key",
+        "x-approver-id"
+    )
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        CrmPushRuntimeBridge.clearForTest()
+        CrmPushNotificationManager.clearStateForTest()
+        CrmPushNotificationManager.cancelAllCrmNotificationsAndShortcuts(context)
+        database = Room.inMemoryDatabaseBuilder(context, MiniBiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        activeViewModels.asReversed().forEach { runCatching { it.cancelScopeForTest() } }
+        activeViewModels.clear()
+        activeRepos.asReversed().forEach { runCatching { it.closeForTest() } }
+        activeRepos.clear()
+        MiniBiRepository.testSharedInstanceOverride = null
+        CrmPushRuntimeBridge.clearForTest()
+        CrmPushNotificationManager.cancelAllCrmNotificationsAndShortcuts(context)
+        CrmPushNotificationManager.clearStateForTest()
+        runCatching { server.shutdown() }
+        runCatching { database.close() }
+        tempFiles.forEach { runCatching { it.delete() } }
+        tempFiles.clear()
+    }
+
+    private fun newTempFile(prefix: String, suffix: String): File {
+        val f = File(context.cacheDir, "${prefix}_${System.nanoTime()}$suffix")
+        tempFiles.add(f)
+        return f
+    }
+
+    private fun createRepository(
+        fcmTokenProvider: suspend () -> String? = { PushDeviceSyncManager.fetchFirebaseMessagingTokenSafely(context) },
+        pushStateFile: File = newTempFile("push_state", ".enc"),
+        seedCookie: Boolean = true
+    ): MiniBiRepository {
+        val repo = MiniBiRepository(
+            context = context,
+            database = database,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = newTempFile("push_cookie", ".enc"),
+            timeAnchorStorageFile = newTempFile("push_anchor", ".enc"),
+            savedCredentialsStorageFile = newTempFile("push_saved", ".enc"),
+            directEntryDraftsStorageFile = newTempFile("push_drafts", ".enc"),
+            preferencesStorageFile = newTempFile("push_prefs", ".preferences_pb"),
+            cookieCipher = JvmAes256GcmCookieCipher(),
+            pushDeviceStateStorageFile = pushStateFile,
+            fcmTokenProvider = fcmTokenProvider
+        )
+        if (seedCookie) {
+            repo.cookieJar.saveFromResponse(
+                server.url("/api/auth/session"),
+                listOf(
+                    Cookie.Builder()
+                        .name("mini_bi_sid")
+                        .value("sid_push_test_1")
+                        .hostOnlyDomain(server.hostName)
+                        .path("/")
+                        .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                        .build()
+                )
+            )
+        }
+        activeRepos.add(repo)
+        return repo
+    }
+
+    private fun assertZeroDisallowedHeaders(request: RecordedRequest) {
+        disallowedAuthorityHeaders.forEach { header ->
+            assertNull("Disallowed authority header '$header' must NEVER be sent", request.getHeader(header))
+        }
+    }
+
+    private fun sampleHrpActor(id: String = "11111111-2222-4333-8444-555555555501"): AppActor = AppActor(
+        appUserId = id,
+        displayName = "Tư vấn viên An",
+        capabilities = listOf("entry_own"),
+        scopes = listOf(ActorScope("own", "self", "2026-01-01", null)),
+        selfRecruiterSuggestion = null
+    )
+
+    @Test
+    fun `pushDevices register dedupe tokenRotation logoutBeforeCookieClear serverSwitch and 401Cleanup matchPR112Contract`() = runBlocking {
+        val recorded = java.util.Collections.synchronizedList(mutableListOf<Triple<String, RecordedRequest, String>>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                recorded.add(Triple(request.method.orEmpty(), request, body))
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/push/devices" && request.method == "POST" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"registered":true}}""")
+                    path.startsWith("/api/push/devices?") && request.method == "DELETE" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    path == "/api/auth/logout" && request.method == "POST" ->
+                        MockResponse().setResponseCode(204)
+                    path == "/api/test-401" ->
+                        MockResponse().setResponseCode(401).setBody("""{"ok":false,"code":"AUTH_UNAUTHENTICATED"}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+
+        val pushStateFile = newTempFile("push_persist", ".enc")
+        val cipher = JvmAes256GcmCookieCipher()
+        var currentToken = "fcm_token_alpha_001"
+        val repo = createRepository(
+            fcmTokenProvider = { currentToken },
+            pushStateFile = pushStateFile
+        )
+        val expectedOrigin = BackendHttpClient.extractOrigin(server.url("/"))
+        val actor = sampleHrpActor()
+        val agentAccess = CrmAccess(canAccess = true, roles = listOf("CRM_AGENT"), canOperateLeads = true)
+
+        // 1. Register device -> exact PR #112 JSON payload + Origin + Cookie + X-App-* + 0 disallowed headers
+        val firstSynced = repo.pushDeviceSyncManager.syncDeviceRegistration(actor = actor, crmAccess = agentAccess)
+        assertTrue(firstSynced)
+        val deviceId = repo.pushDeviceSyncManager.getDeviceId()
+        assertTrue(deviceId.length >= 32)
+
+        val postCall1 = recorded.single { it.first == "POST" && it.second.path == "/api/push/devices" }
+        assertEquals(expectedOrigin, postCall1.second.getHeader("Origin"))
+        assertEquals("mini_bi_sid=sid_push_test_1", postCall1.second.getHeader("Cookie"))
+        assertEquals(BuildConfig.VERSION_NAME, postCall1.second.getHeader("X-App-Version"))
+        assertEquals(BuildConfig.VERSION_CODE.toString(), postCall1.second.getHeader("X-App-Build"))
+        assertEquals("vn.hrpartner.bi", postCall1.second.getHeader("X-App-Id"))
+        assertZeroDisallowedHeaders(postCall1.second)
+
+        val postJson = JSONObject(postCall1.third)
+        assertEquals("android_fcm", postJson.getString("platform"))
+        assertEquals(deviceId, postJson.getString("device_id"))
+        assertEquals("fcm_token_alpha_001", postJson.getString("push_token"))
+        assertEquals("vn.hrpartner.bi", postJson.getString("app_bundle_id"))
+        assertEquals(BuildConfig.VERSION_NAME, postJson.getString("app_version"))
+
+        // Verify encrypted persistence on disk (plaintext UUID/token must NOT leak on disk)
+        val rawEncryptedBytes = pushStateFile.readBytes().toString(Charsets.UTF_8)
+        assertFalse(rawEncryptedBytes.contains(deviceId))
+        assertFalse(rawEncryptedBytes.contains("fcm_token_alpha_001"))
+        val reloadedStore = PushDeviceStateStore(storageFile = pushStateFile, cipher = cipher)
+        assertEquals(deviceId, reloadedStore.getOrCreateDeviceId())
+
+        // 2. Dedupe by (serverHost, appUserId, pushToken) -> second identical sync makes 0 duplicate POSTs
+        val deduped = repo.pushDeviceSyncManager.syncDeviceRegistration(actor = actor, crmAccess = agentAccess)
+        assertFalse(deduped)
+        assertEquals(1, recorded.count { it.first == "POST" && it.second.path == "/api/push/devices" })
+
+        // 3. Token rotation via onNewFcmToken -> sends new POST with rotated token
+        currentToken = "fcm_token_beta_002"
+        val rotated = repo.pushDeviceSyncManager.onNewFcmToken(currentToken, crmAccessOverride = agentAccess)
+        assertTrue(rotated)
+        assertEquals(2, recorded.count { it.first == "POST" && it.second.path == "/api/push/devices" })
+        val postJson2 = JSONObject(recorded.last { it.first == "POST" && it.second.path == "/api/push/devices" }.third)
+        assertEquals("fcm_token_beta_002", postJson2.getString("push_token"))
+        assertEquals(deviceId, postJson2.getString("device_id"))
+
+        // 4. Logout MUST call DELETE /api/push/devices BEFORE POST /api/auth/logout while cookie is STILL present,
+        //    and MUST cancel all CRM notifications & dynamic shortcuts while preserving stable device_id!
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to "conv_logout_clear_1",
+                    "channel_kind" to "ZALO_OA",
+                    "sender_name" to "Nguyễn Văn A",
+                    "message_preview" to "Chào shop",
+                    "unread_count" to "2",
+                    "conversation_unread_count" to "2",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+        assertNotNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv_logout_clear_1")))
+
+        recorded.clear()
+        repo.logout()
+
+        val deleteIdx = recorded.indexOfFirst { it.first == "DELETE" && it.second.path.orEmpty().startsWith("/api/push/devices?") }
+        val logoutIdx = recorded.indexOfFirst { it.first == "POST" && it.second.path == "/api/auth/logout" }
+        assertTrue("DELETE /api/push/devices must be called on logout", deleteIdx >= 0)
+        assertTrue("POST /api/auth/logout must be called on logout", logoutIdx >= 0)
+        assertTrue("DELETE /api/push/devices MUST run BEFORE POST /api/auth/logout", deleteIdx < logoutIdx)
+
+        val deleteReq = recorded[deleteIdx].second
+        assertEquals("/api/push/devices?platform=android_fcm&device_id=$deviceId", deleteReq.path)
+        assertEquals(expectedOrigin, deleteReq.getHeader("Origin"))
+        assertEquals("mini_bi_sid=sid_push_test_1", deleteReq.getHeader("Cookie"))
+        assertZeroDisallowedHeaders(deleteReq)
+
+        // Notifications & dynamic CRM shortcuts cleared; device_id preserved across logout!
+        assertNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv_logout_clear_1")))
+        assertNull(shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID))
+        assertTrue(
+            ShortcutManagerCompat.getDynamicShortcuts(context).none {
+                it.id.startsWith(CrmPushContract.SHORTCUT_ID_PREFIX)
+            }
+        )
+        assertEquals("Stable device_id must survive logout", deviceId, repo.pushDeviceSyncManager.getDeviceId())
+
+        // 5. 401 session invalidation triggers best-effort DELETE /api/push/devices before cookie wipe
+        repo.cookieJar.saveFromResponse(
+            server.url("/api/auth/session"),
+            listOf(
+                Cookie.Builder()
+                    .name("mini_bi_sid")
+                    .value("sid_before_401")
+                    .hostOnlyDomain(server.hostName)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            )
+        )
+        assertTrue(repo.pushDeviceSyncManager.syncDeviceRegistration(actor = actor, crmAccess = agentAccess))
+        recorded.clear()
+        runCatching { repo.httpClient.getJson("/api/test-401", clearSessionOn401 = true) }
+        val deleteOn401 = recorded.firstOrNull { it.first == "DELETE" && it.second.path.orEmpty().startsWith("/api/push/devices?") }
+        assertNotNull("401 session clear must best-effort unregister active push device", deleteOn401)
+        assertEquals("mini_bi_sid=sid_before_401", deleteOn401!!.second.getHeader("Cookie"))
+
+        // 6. Server URL switch triggers best-effort DELETE /api/push/devices against OLD server
+        repo.cookieJar.saveFromResponse(
+            server.url("/api/auth/session"),
+            listOf(
+                Cookie.Builder()
+                    .name("mini_bi_sid")
+                    .value("sid_before_switch")
+                    .hostOnlyDomain(server.hostName)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            )
+        )
+        assertTrue(repo.pushDeviceSyncManager.syncDeviceRegistration(actor = actor, crmAccess = agentAccess))
+        recorded.clear()
+        val switchRes = repo.setServerUrl("https://bi2.hrpartner.vn")
+        assertTrue(switchRes.isSuccess)
+        assertTrue(
+            "Server URL change must unregister push device from old host",
+            recorded.any { it.first == "DELETE" && it.second.path == "/api/push/devices?platform=android_fcm&device_id=$deviceId" }
+        )
+    }
+
+    @Test
+    fun `partnerAndCrmBodViewer makeZeroCallsToPushDevices andReceiveZeroFcmNotifications`() = runBlocking {
+        val pushPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bodUserId = "77777777-2222-4333-8444-555555555577"
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/push")) {
+                    pushPaths.add("${request.method} $path")
+                }
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$bodUserId","display_name":"Ban Giám Đốc","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_BOD_VIEWER"],"can_operate_leads":false,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_resolve_disputes":false,"can_view_bod_analytics":true}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { "fcm_token_should_never_register" })
+        MiniBiRepository.testSharedInstanceOverride = repo
+
+        // 1. Direct Partner check -> 0 calls
+        val partnerActor = sampleHrpActor("88888888-2222-4333-8444-555555555588").copy(
+            partnerAccount = PartnerAccount("VENDOR", "V01", "ACTIVE", false)
+        )
+        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(partnerActor, null))
+        assertTrue(pushPaths.isEmpty())
+
+        // 2. Direct CRM_BOD_VIEWER check -> 0 calls
+        val bodActor = sampleHrpActor(bodUserId)
+        val bodAccess = CrmAccess(
+            canAccess = true,
+            roles = listOf("CRM_BOD_VIEWER"),
+            canOperateLeads = false,
+            canManageCrm = false,
+            canResolveDisputes = false,
+            canViewBodAnalytics = true
+        )
+        assertTrue(bodAccess.isPureBodViewer)
+        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
+        assertFalse(repo.pushDeviceSyncManager.onNewFcmToken("fcm_token_rotated", crmAccessOverride = bodAccess))
+        assertTrue(pushPaths.isEmpty())
+
+        // 3. Full MiniBiViewModel bootstrapSession -> loadCrmAccess (CRM_BOD_VIEWER) -> 0 calls to /api/push/devices
+        val vm = MiniBiViewModel(context.applicationContext as Application, repo)
+        activeViewModels.add(vm)
+        var attempts = 0
+        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        ShadowLooper.idleMainLooper()
+        Thread.sleep(60)
+        assertTrue(vm.crmAccess.value?.isPureBodViewer == true)
+        assertTrue("CRM_BOD_VIEWER must make ZERO calls to /api/push/devices", pushPaths.isEmpty())
+
+        // 4. Incoming FCM message while CRM_BOD_VIEWER is active -> 0 notifications shown!
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to "conv_bod_blocked",
+                "channel_kind" to "ZALO_OA",
+                "sender_name" to "Khách Hàng Bí Mật",
+                "message_preview" to "SĐT 0912345678",
+                "unread_count" to "1",
+                "can_quick_reply" to "true"
+            )
+        )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertNull(Shadows.shadowOf(nm).getNotification(CrmPushContract.notificationIdForConversation("conv_bod_blocked")))
+    }
+
+    @Test
+    fun `fcmPayloadParser serverHostMatch andNoGoogleServicesJsonSafety workWithoutCrash`() = runBlocking {
+        // 1. Safe when google-services.json is absent in CI / Robolectric
+        assertTrue("CI & Robolectric run without google-services.json", FirebaseApp.getApps(context).isEmpty())
+        val safeToken = PushDeviceSyncManager.fetchFirebaseMessagingTokenSafely(context)
+        assertNull("Missing google-services.json must cleanly return null instead of crashing", safeToken)
+
+        // 2. Parse all 3 FCM data-only event types + forward-compat unknown fields
+        val msgPayload = CrmPushContract.parseFcmDataPayload(
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to "conv-101",
+                "care_cycle_id" to "cycle-101",
+                "channel_kind" to "ZALO_OA",
+                "sender_name" to "Nguyễn Thị Hoa",
+                "message_preview" to "Em muốn hỏi việc làm Samsung ạ",
+                "message_id" to "msg-9001",
+                "sent_at" to "2026-12-15T03:20:00Z",
+                "unread_count" to "4",
+                "conversation_unread_count" to "2",
+                "can_quick_reply" to "true",
+                "server_host" to "bi.hrpartner.vn",
+                "future_backend_field" to "ignored_safely"
+            )
+        )
+        assertNotNull(msgPayload)
+        assertEquals("crm_inbox_message", msgPayload!!.eventType)
+        assertEquals("conv-101", msgPayload.conversationId)
+        assertEquals("cycle-101", msgPayload.careCycleId)
+        assertEquals("ZALO_OA", msgPayload.channelKind)
+        assertEquals("Nguyễn Thị Hoa", msgPayload.senderName)
+        assertEquals("Em muốn hỏi việc làm Samsung ạ", msgPayload.messagePreview)
+        assertEquals("msg-9001", msgPayload.messageId)
+        assertEquals(4, msgPayload.unreadCount)
+        assertEquals(2, msgPayload.conversationUnreadCount)
+        assertTrue(msgPayload.canQuickReply)
+        assertEquals("bi.hrpartner.vn", msgPayload.serverHost)
+
+        val assignedPayload = CrmPushContract.parseFcmDataPayload(
+            mapOf(
+                "event_type" to "crm_inbox_assigned",
+                "conversation_id" to "conv-102",
+                "channel_kind" to "FACEBOOK_PAGE",
+                "sender_name" to "Trần Văn Minh",
+                "message_preview" to "Anh tư vấn giúp em",
+                "unread_count" to "1",
+                "conversation_unread_count" to "1",
+                "can_quick_reply" to "false"
+            )
+        )
+        assertNotNull(assignedPayload)
+        assertEquals("crm_inbox_assigned", assignedPayload!!.eventType)
+        assertEquals("FACEBOOK_PAGE", assignedPayload.channelKind)
+        assertFalse(assignedPayload.canQuickReply)
+
+        val syncPayload = CrmPushContract.parseFcmDataPayload(
+            mapOf(
+                "event_type" to "crm_inbox_sync",
+                "conversation_id" to "conv-101",
+                "unread_count" to "0",
+                "conversation_unread_count" to "0",
+                "sent_at" to "2026-12-15T03:25:00Z"
+            )
+        )
+        assertNotNull(syncPayload)
+        assertEquals("crm_inbox_sync", syncPayload!!.eventType)
+        assertEquals(0, syncPayload.unreadCount)
+
+        assertNull(CrmPushContract.parseFcmDataPayload(mapOf("event_type" to "unknown_event", "conversation_id" to "c1")))
+        assertNull(CrmPushContract.parseFcmDataPayload(mapOf("event_type" to "crm_inbox_message")))
+
+        // 3. Server host matching
+        assertTrue(CrmPushContract.doesServerHostMatch("bi.hrpartner.vn", "https://bi.hrpartner.vn"))
+        assertTrue(CrmPushContract.doesServerHostMatch("https://bi.hrpartner.vn:443", "https://bi.hrpartner.vn"))
+        assertTrue(CrmPushContract.doesServerHostMatch(null, "https://bi.hrpartner.vn"))
+        assertFalse(CrmPushContract.doesServerHostMatch("bi2.hrpartner.vn", "https://bi.hrpartner.vn"))
+        assertFalse(CrmPushContract.doesServerHostMatch("127.0.0.1:9999", "http://127.0.0.1:8080"))
+        assertTrue(CrmPushContract.doesServerHostMatch("127.0.0.1:8080", "http://127.0.0.1:8080"))
+    }
+
+    @Test
+    fun `messagingStyle shortcut bubbleMetadata conditionalQuickReply syncClear andForegroundSuppression`() = runBlocking {
+        val readCalls = java.util.Collections.synchronizedList(mutableListOf<Pair<RecordedRequest, String>>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                if (request.path.orEmpty().endsWith("/read")) {
+                    readCalls.add(request to body)
+                }
+                return MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0}}""")
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { "fcm_tok_ui_1" })
+        MiniBiRepository.testSharedInstanceOverride = repo
+        val actor = sampleHrpActor()
+        val access = CrmAccess(canAccess = true, roles = listOf("CRM_AGENT"), canOperateLeads = true)
+        repo.pushDeviceSyncManager.recordSessionEligibility(actor, access)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+
+        // 1. Message with can_quick_reply = "true" -> MessagingStyle + Shortcut + BubbleMetadata + RemoteInput + Badge
+        val convQuickId = "conv-bubble-qr-1"
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to convQuickId,
+                "care_cycle_id" to "cycle-qr-1",
+                "channel_kind" to "ZALO_OA",
+                "sender_name" to "Lê Thị Lan",
+                "message_preview" to "Em muốn đi làm ngay tuần này ạ",
+                "message_id" to "m_1",
+                "sent_at" to "2026-12-15T03:10:00Z",
+                "unread_count" to "5",
+                "conversation_unread_count" to "2",
+                "can_quick_reply" to "true",
+                "server_host" to "${server.hostName}:${server.port}"
+            )
+        )
+
+        // Verify notification channel configuration (IMPORTANCE_HIGH, badge enabled, bubbles allowed)
+        val channel = nm.getNotificationChannel(CrmPushContract.CHANNEL_ID_CRM_INBOX)
+        assertNotNull(channel)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+        assertTrue(channel.canShowBadge())
+        assertTrue(channel.canBubble())
+
+        // Verify Dynamic long-lived ShortcutInfoCompat
+        val expectedShortcutId = "crm_conv_$convQuickId"
+        val dynamicShortcuts = ShortcutManagerCompat.getDynamicShortcuts(context)
+        val shortcut = dynamicShortcuts.firstOrNull { it.id == expectedShortcutId }
+        assertNotNull("Dynamic shortcut '$expectedShortcutId' must be published for Android 11+ Bubbles", shortcut)
+        assertEquals("Lê Thị Lan", shortcut!!.shortLabel.toString())
+
+        // Verify Notification MessagingStyle, BubbleMetadata, Badge, Group, Deep-link, AND RemoteInput
+        val notifId1 = CrmPushContract.notificationIdForConversation(convQuickId)
+        val notif1 = shadowNm.getNotification(notifId1)
+        assertNotNull(notif1)
+        assertEquals(expectedShortcutId, notif1!!.shortcutId)
+        assertEquals(5, notif1.number)
+        assertEquals(NotificationCompat.BADGE_ICON_SMALL, notif1.badgeIconType)
+        assertEquals(CrmPushContract.GROUP_KEY_CRM_INBOX, notif1.group)
+
+        val extractedStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif1)
+        assertNotNull("Notification must use NotificationCompat.MessagingStyle", extractedStyle)
+        assertEquals(1, extractedStyle!!.messages.size)
+        assertEquals("Em muốn đi làm ngay tuần này ạ", extractedStyle.messages.single().text.toString())
+
+        val bubbleMeta = NotificationCompat.getBubbleMetadata(notif1)
+        assertNotNull("Notification must attach BubbleMetadata for Android 11+ Chat Bubbles", bubbleMeta)
+        assertEquals(640, bubbleMeta!!.desiredHeight)
+        assertFalse(bubbleMeta.autoExpandBubble)
+        assertFalse(bubbleMeta.isNotificationSuppressed)
+        val bubbleShadowPi = Shadows.shadowOf(bubbleMeta.intent)
+        assertEquals(CrmBubbleChatActivity::class.java.name, bubbleShadowPi.savedIntent.component?.className)
+        assertEquals(convQuickId, bubbleShadowPi.savedIntent.getStringExtra(CrmPushContract.EXTRA_CONVERSATION_ID))
+
+        val contentShadowPi = Shadows.shadowOf(notif1.contentIntent)
+        assertEquals(MainActivity::class.java.name, contentShadowPi.savedIntent.component?.className)
+        assertEquals(convQuickId, contentShadowPi.savedIntent.getStringExtra(CrmPushContract.EXTRA_CONVERSATION_ID))
+
+        // Quick Reply action with RemoteInput("key_crm_quick_reply") MUST exist when can_quick_reply == true
+        assertEquals(1, notif1.actions?.size ?: 0)
+        val replyAction = notif1.actions!!.single()
+        assertEquals(1, replyAction.remoteInputs?.size ?: 0)
+        assertEquals(CrmPushContract.KEY_CRM_QUICK_REPLY, replyAction.remoteInputs!![0].resultKey)
+        assertEquals("Trả lời nhanh...", replyAction.remoteInputs!![0].label.toString())
+
+        // Summary notification exists
+        assertNotNull(shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID))
+
+        // 2. Message with can_quick_reply = "false" -> NO RemoteInput / Quick Reply action attached!
+        val convNoQrId = "conv-no-qr-2"
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_assigned",
+                "conversation_id" to convNoQrId,
+                "channel_kind" to "FACEBOOK_PAGE",
+                "sender_name" to "Phạm Văn Tùng",
+                "message_preview" to "Hội thoại mới được giao",
+                "unread_count" to "6",
+                "conversation_unread_count" to "1",
+                "can_quick_reply" to "false",
+                "server_host" to "${server.hostName}:${server.port}"
+            )
+        )
+        val notif2 = shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convNoQrId))
+        assertNotNull(notif2)
+        assertTrue(
+            "can_quick_reply=false must NOT attach any RemoteInput / Quick Reply action",
+            notif2!!.actions.isNullOrEmpty()
+        )
+        assertNotNull("BubbleMetadata still attached when can_quick_reply=false", NotificationCompat.getBubbleMetadata(notif2))
+
+        // 3. Mismatched server_host -> ignored completely (0 notifications)
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to "conv-wrong-host",
+                "sender_name" to "Wrong Host",
+                "message_preview" to "Should ignore",
+                "unread_count" to "1",
+                "server_host" to "other-host.invalid"
+            )
+        )
+        assertNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation("conv-wrong-host")))
+
+        // 4. crm_inbox_sync with unread_count > 0 cancels ONLY that conversation; unread_count == 0 clears entire CRM group!
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_sync",
+                "conversation_id" to convQuickId,
+                "unread_count" to "1",
+                "sent_at" to "2026-12-15T03:12:00Z",
+                "server_host" to "${server.hostName}:${server.port}"
+            )
+        )
+        assertNull(shadowNm.getNotification(notifId1))
+        assertNotNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convNoQrId)))
+
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_sync",
+                "conversation_id" to convNoQrId,
+                "unread_count" to "0",
+                "sent_at" to "2026-12-15T03:15:00Z",
+                "server_host" to "${server.hostName}:${server.port}"
+            )
+        )
+        assertNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convNoQrId)))
+        assertNull("unread_count == 0 MUST clear CRM summary notification", shadowNm.getNotification(CrmPushContract.SUMMARY_NOTIFICATION_ID))
+
+        // 5. Foreground suppression: when conversation is open in foreground -> 0 banner + emits RefreshConversation + calls POST .../read
+        val fgConvId = "conv-fg-active-3"
+        CrmPushRuntimeBridge.registerForegroundConversation("test_owner_fg", fgConvId)
+        val eventDeferred = async {
+            withTimeout(3_000) {
+                CrmPushRuntimeBridge.events.first { it is CrmPushForegroundEvent.RefreshConversation }
+            }
+        }
+        CrmFirebaseMessagingService.handleFcmDataMessage(
+            context,
+            mapOf(
+                "event_type" to "crm_inbox_message",
+                "conversation_id" to fgConvId,
+                "sender_name" to "Đang Mở Chat",
+                "message_preview" to "Tin mới khi đang xem",
+                "sent_at" to "2026-12-15T03:18:00Z",
+                "unread_count" to "1",
+                "can_quick_reply" to "true",
+                "server_host" to "${server.hostName}:${server.port}"
+            )
+        )
+        assertNull(
+            "Foreground active conversation MUST NOT post a redundant notification banner",
+            shadowNm.getNotification(CrmPushContract.notificationIdForConversation(fgConvId))
+        )
+        val emitted = eventDeferred.await() as CrmPushForegroundEvent.RefreshConversation
+        assertEquals(fgConvId, emitted.conversationId)
+        assertTrue(readCalls.any { it.first.path == "/api/crm/inbox/conversations/$fgConvId/read" })
+        val readBody = JSONObject(readCalls.last().second)
+        assertEquals("2026-12-15T03:18:00Z", readBody.getString("read_through_at"))
+        assertZeroDisallowedHeaders(readCalls.last().first)
+    }
+
+    @Test
+    fun `crmPushReplyReceiver sendsHeaderOnlyIdempotencyKey updatesLocalReadStore andUpdatesMessagingStyle`() = runBlocking {
+        val convId = "conv-reply-receiver-1"
+        val recorded = java.util.Collections.synchronizedList(mutableListOf<Pair<RecordedRequest, String>>())
+        var failWithWindowExpired = false
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                recorded.add(request to body)
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/crm/inbox/conversations/$convId/messages" && request.method == "POST" -> {
+                        if (failWithWindowExpired) {
+                            MockResponse().setResponseCode(400).setBody(
+                                """{"ok":false,"code":"CRM_WINDOW_EXPIRED","message":"Window expired"}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(201).setBody(
+                                """{"ok":true,"data":{"conversation_id":"$convId","replayed":false,"message":{"message_id":"m_qr_out_1","direction":"OUTBOUND_AGENT","content_type":"TEXT","body_text":"Dạ em hỗ trợ anh ngay ạ","delivery_status":"SENT","created_at":"2026-12-15T03:22:00Z"}}}"""
+                            )
+                        }
+                    }
+                    path == "/api/crm/inbox/conversations/$convId/read" && request.method == "POST" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0}}""")
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { "fcm_tok_qr" })
+        MiniBiRepository.testSharedInstanceOverride = repo
+        val actor = sampleHrpActor()
+        val access = CrmAccess(canAccess = true, roles = listOf("CRM_AGENT"), canOperateLeads = true)
+        repo.pushDeviceSyncManager.recordSessionEligibility(actor, access)
+
+        // Post initial customer notification
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to convId,
+                    "channel_kind" to "ZALO_OA",
+                    "sender_name" to "Nguyễn Văn Hùng",
+                    "message_preview" to "Bên mình còn tuyển không ạ?",
+                    "sent_at" to "2026-12-15T03:20:00Z",
+                    "unread_count" to "1",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+
+        val ok = CrmPushReplyReceiver.executeQuickReply(
+            context = context,
+            conversationId = convId,
+            rawReplyText = "Dạ em hỗ trợ anh ngay ạ",
+            senderName = "Nguyễn Văn Hùng",
+            channelKind = "ZALO_OA"
+        )
+        assertTrue(ok)
+
+        val expectedOrigin = BackendHttpClient.extractOrigin(server.url("/"))
+        val msgCall = recorded.single { it.first.path == "/api/crm/inbox/conversations/$convId/messages" }
+        assertEquals(expectedOrigin, msgCall.first.getHeader("Origin"))
+        assertEquals("mini_bi_sid=sid_push_test_1", msgCall.first.getHeader("Cookie"))
+        val idemHeader = msgCall.first.getHeader("Idempotency-Key")
+        assertNotNull("Quick reply MUST send Idempotency-Key in HTTP header", idemHeader)
+        assertTrue(idemHeader!!.startsWith("crm_qreply_"))
+        assertZeroDisallowedHeaders(msgCall.first)
+
+        val msgBodyJson = JSONObject(msgCall.second)
+        assertEquals("Dạ em hỗ trợ anh ngay ạ", msgBodyJson.getString("body_text"))
+        assertEquals("TEXT", msgBodyJson.getString("content_type"))
+        assertFalse("JSON body MUST NEVER contain idempotency_key", msgBodyJson.has("idempotency_key"))
+
+        // Read sync called & PA 2B local read store updated
+        assertTrue(recorded.any { it.first.path == "/api/crm/inbox/conversations/$convId/read" })
+        val watermarks = repo.crmInboxLocalReadStore.loadWatermarks(
+            serverBaseUrl = server.url("/").toString().trimEnd('/'),
+            actorAppUserId = actor.appUserId
+        )
+        assertEquals(
+            CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T03:22:00Z"),
+            watermarks[convId]
+        )
+
+        // Notification MessagingStyle updated with agent reply!
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val updatedNotif = Shadows.shadowOf(nm).getNotification(CrmPushContract.notificationIdForConversation(convId))
+        assertNotNull(updatedNotif)
+        val styleAfterReply = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(updatedNotif!!)
+        assertEquals(2, styleAfterReply!!.messages.size)
+        assertEquals("Dạ em hỗ trợ anh ngay ạ", styleAfterReply.messages.last().text.toString())
+
+        // Error case (CRM_WINDOW_EXPIRED) updates notification with clear error line
+        failWithWindowExpired = true
+        val failedRes = CrmPushReplyReceiver.executeQuickReply(
+            context = context,
+            conversationId = convId,
+            rawReplyText = "Tin sau khi hết cửa sổ",
+            senderName = "Nguyễn Văn Hùng",
+            channelKind = "ZALO_OA"
+        )
+        assertFalse(failedRes)
+        val errorNotif = Shadows.shadowOf(nm).getNotification(CrmPushContract.notificationIdForConversation(convId))
+        val styleAfterError = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(errorNotif!!)
+        assertTrue(styleAfterError!!.messages.last().text.toString().contains("Không gửi được"))
+    }
+
+    @Test
+    fun `openingConversationInViewModel cancelsNotification updatesLocalReadStore andCallsServerReadEndpoint`() = runBlocking {
+        val agentId = "11111111-2222-4333-8444-555555555522"
+        val convId = "conv-read-sync-vm-1"
+        val readCalls = java.util.Collections.synchronizedList(mutableListOf<Pair<RecordedRequest, String>>())
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                val body = request.body.readUtf8()
+                if (path == "/api/crm/inbox/conversations/$convId/read" && request.method == "POST") {
+                    readCalls.add(request to body)
+                    return MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"unread_count":0}}""")
+                }
+                return when {
+                    path.startsWith("/api/auth/session") || path.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$agentId","display_name":"Tư vấn viên Mai","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    path == "/api/crm/access" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"can_access":true,"is_full_admin":false,"roles":["CRM_AGENT"],"can_operate_leads":true,"can_self_claim_queue":false,"can_manage_crm":false,"can_admin_crm":false,"can_view_bod_analytics":false}}"""
+                        )
+                    path.startsWith("/api/crm/inbox/conversations/$convId?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "conversation": {
+                                  "conversation_id": "$convId",
+                                  "channel_kind": "ZALO_OA",
+                                  "contact_full_name": "Vũ Thị Lan",
+                                  "last_message_at": "2026-12-15T03:05:00Z",
+                                  "unread_count": 2
+                                },
+                                "messages": [
+                                  {
+                                    "message_id": "m_1",
+                                    "direction": "INBOUND_CUSTOMER",
+                                    "content_type": "TEXT",
+                                    "body_text": "Alo cho em hỏi lương ạ",
+                                    "created_at": "2026-12-15T03:05:00Z"
+                                  }
+                                ],
+                                "free_window_open": true,
+                                "phone_masked": false
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+
+        val repo = createRepository(fcmTokenProvider = { null })
+        val vm = MiniBiViewModel(context.applicationContext as Application, repo)
+        activeViewModels.add(vm)
+
+        var attempts = 0
+        while ((vm.sessionBootstrapping.value || vm.crmAccess.value == null) && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        ShadowLooper.idleMainLooper()
+
+        // Pre-post active notification for this conversation
+        CrmPushNotificationManager.showCrmInboxNotification(
+            context,
+            CrmPushContract.parseFcmDataPayload(
+                mapOf(
+                    "event_type" to "crm_inbox_message",
+                    "conversation_id" to convId,
+                    "sender_name" to "Vũ Thị Lan",
+                    "message_preview" to "Alo cho em hỏi lương ạ",
+                    "unread_count" to "2",
+                    "can_quick_reply" to "true"
+                )
+            )!!
+        )
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+        assertNotNull(shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId)))
+
+        // Opening the conversation cancels notification immediately, updates PA 2B local read store, AND calls POST .../read
+        vm.selectCrmInboxConversation(convId)
+        assertNull(
+            "Opening conversation MUST immediately cancel its notification",
+            shadowNm.getNotification(CrmPushContract.notificationIdForConversation(convId))
+        )
+
+        attempts = 0
+        while ((vm.crmInboxActiveThread.value == null || readCalls.isEmpty()) && attempts < 200) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+            attempts++
+        }
+        ShadowLooper.idleMainLooper()
+
+        assertTrue("Opening thread must call POST /api/crm/inbox/conversations/$convId/read", readCalls.isNotEmpty())
+        val (readReq, readBodyStr) = readCalls.last()
+        assertEquals(BackendHttpClient.extractOrigin(server.url("/")), readReq.getHeader("Origin"))
+        assertZeroDisallowedHeaders(readReq)
+        val readJson = JSONObject(readBodyStr)
+        assertEquals("2026-12-15T03:05:00.000Z", readJson.getString("read_through_at"))
+
+        // PA 2B local read store also persisted immediately!
+        val expectedTs = CrmInboxContract.parseServerTimestampMillisOrNull("2026-12-15T03:05:00Z")
+        assertEquals(expectedTs, vm.crmInboxReadWatermarks.value[convId])
+    }
+}

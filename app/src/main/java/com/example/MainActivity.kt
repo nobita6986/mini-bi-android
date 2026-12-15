@@ -1,11 +1,18 @@
 package com.example
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -88,6 +95,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
+import com.example.data.CrmInboxContract
+import com.example.data.CrmPushContract
+import com.example.data.CrmPushNotificationManager
 import com.example.data.HrpBulletinManager
 import com.example.data.PublicJobsPortalService
 import com.example.data.TaskReminderManager
@@ -132,6 +142,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingBulletinDeepLinkId = MutableStateFlow<String?>(null)
+    private val pendingCrmInboxConversationId = MutableStateFlow<String?>(null)
+    private val pendingCrmInboxCareCycleId = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -145,11 +157,13 @@ class MainActivity : ComponentActivity() {
             )
         )
         super.onCreate(savedInstanceState)
-        extractBulletinDeepLink(intent)
+        extractNotificationDeepLinks(intent)
         setContent {
             val viewModel: MiniBiViewModel = viewModel()
             val themeId by viewModel.themeId.collectAsStateWithLifecycle()
             val pendingBulletinId by pendingBulletinDeepLinkId.collectAsStateWithLifecycle()
+            val pendingCrmConvId by pendingCrmInboxConversationId.collectAsStateWithLifecycle()
+            val pendingCrmCycleId by pendingCrmInboxCareCycleId.collectAsStateWithLifecycle()
 
             LaunchedEffect(viewModel) {
                 Coil.setImageLoader(viewModel.imageLoader)
@@ -159,7 +173,13 @@ class MainActivity : ComponentActivity() {
                 MiniBiAppRoot(
                     viewModel = viewModel,
                     pendingBulletinId = pendingBulletinId,
-                    onConsumePendingBulletinId = { pendingBulletinDeepLinkId.value = null }
+                    onConsumePendingBulletinId = { pendingBulletinDeepLinkId.value = null },
+                    pendingCrmInboxConversationId = pendingCrmConvId,
+                    pendingCrmInboxCareCycleId = pendingCrmCycleId,
+                    onConsumePendingCrmInboxDeepLink = {
+                        pendingCrmInboxConversationId.value = null
+                        pendingCrmInboxCareCycleId.value = null
+                    }
                 )
             }
         }
@@ -168,14 +188,23 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractBulletinDeepLink(intent)
+        extractNotificationDeepLinks(intent)
     }
 
-    private fun extractBulletinDeepLink(intent: Intent?) {
+    private fun extractNotificationDeepLinks(intent: Intent?) {
         val bulletinId = intent?.getStringExtra(HrpBulletinManager.EXTRA_BULLETIN_ID)?.trim().orEmpty()
         if (bulletinId.isNotEmpty()) {
             pendingBulletinDeepLinkId.value = bulletinId
             intent?.removeExtra(HrpBulletinManager.EXTRA_BULLETIN_ID)
+        }
+        val crmConvId = intent?.getStringExtra(CrmPushContract.EXTRA_CONVERSATION_ID)?.trim().orEmpty()
+        if (crmConvId.isNotEmpty()) {
+            pendingCrmInboxConversationId.value = crmConvId
+            pendingCrmInboxCareCycleId.value = intent?.getStringExtra(CrmPushContract.EXTRA_CARE_CYCLE_ID)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            intent?.removeExtra(CrmPushContract.EXTRA_CONVERSATION_ID)
+            intent?.removeExtra(CrmPushContract.EXTRA_CARE_CYCLE_ID)
         }
     }
 }
@@ -200,6 +229,9 @@ fun MiniBiAppRoot(
     viewModel: MiniBiViewModel,
     pendingBulletinId: String? = null,
     onConsumePendingBulletinId: () -> Unit = {},
+    pendingCrmInboxConversationId: String? = null,
+    pendingCrmInboxCareCycleId: String? = null,
+    onConsumePendingCrmInboxDeepLink: () -> Unit = {},
     publicJobsService: PublicJobsPortalService? = null
 ) {
     val sessionBootstrapping by viewModel.sessionBootstrapping.collectAsStateWithLifecycle()
@@ -427,8 +459,70 @@ fun MiniBiAppRoot(
         }
     }
 
-    LaunchedEffect(unreadBulletinCount) {
-        HrpBulletinManager.syncLauncherAppBadge(context, unreadBulletinCount)
+    val crmInboxPage by viewModel.crmInboxPage.collectAsStateWithLifecycle()
+    val crmInboxReadWatermarks by viewModel.crmInboxReadWatermarks.collectAsStateWithLifecycle()
+    val crmInboxEffectiveUnreadCount = remember(crmInboxPage, crmInboxReadWatermarks, crmAccess) {
+        if (crmAccess?.isPureBodViewer == true || crmAccess?.canOperateLeads != true) {
+            0
+        } else {
+            CrmInboxContract.totalEffectiveUnreadCount(
+                items = crmInboxPage?.items.orEmpty(),
+                readWatermarks = crmInboxReadWatermarks
+            )
+        }
+    }
+    val postNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(authenticatedActor.appUserId, crmAccess) {
+        val access = crmAccess ?: return@LaunchedEffect
+        if (access.isPureBodViewer) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                val promptPrefs = context.applicationContext.getSharedPreferences(
+                    "hrp_push_permission_prefs",
+                    Context.MODE_PRIVATE
+                )
+                if (!promptPrefs.getBoolean("prompted_post_notifications_v1", false)) {
+                    promptPrefs.edit().putBoolean("prompted_post_notifications_v1", true).apply()
+                    runCatching {
+                        postNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(unreadBulletinCount, crmInboxEffectiveUnreadCount) {
+        val totalBadgeCount = unreadBulletinCount + crmInboxEffectiveUnreadCount
+        if (unreadBulletinCount <= 0) {
+            HrpBulletinManager.syncLauncherAppBadge(context, 0)
+            if (totalBadgeCount > 0) {
+                CrmPushNotificationManager.syncLauncherAppBadgeForCrm(context, totalBadgeCount, null)
+            }
+        } else {
+            HrpBulletinManager.syncLauncherAppBadge(context, totalBadgeCount)
+        }
+    }
+
+    LaunchedEffect(pendingCrmInboxConversationId, authenticatedActor.appUserId, crmAccess, crmUnavailable) {
+        val targetConvId = pendingCrmInboxConversationId?.trim().orEmpty()
+        if (targetConvId.isEmpty()) return@LaunchedEffect
+        val access = crmAccess
+        if (access == null && !crmUnavailable) return@LaunchedEffect
+        if (access != null && access.canAccess && access.canOperateLeads && !access.isPureBodViewer) {
+            viewModel.openCrmHub(
+                tab = "inbox",
+                conversationId = targetConvId,
+                inboxCareCycleId = pendingCrmInboxCareCycleId
+            )
+        }
+        onConsumePendingCrmInboxDeepLink()
     }
 
     LaunchedEffect(pendingBulletinId, authenticatedActor.appUserId) {
