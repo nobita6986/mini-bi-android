@@ -77,11 +77,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.AppActor
 import com.example.data.AttendanceAreaTab
 import com.example.data.BackendHttpClient
 import com.example.data.CrmContract
+import com.example.data.CrmInboxContract
 import com.example.data.CrmNotificationItem
 import com.example.data.CrmPendingHandoffItem
 import com.example.data.CrmQldaPendingDisputeItem
@@ -208,7 +210,15 @@ internal fun executeHomeRouteAction(
             }
         }
         pathOnly == "/crm/leads" -> viewModel.openCrmHub(tab = "leads")
-        pathOnly == "/crm/inbox" -> viewModel.openCrmHub(tab = "inbox")
+        pathOnly == "/crm/inbox" || pathOnly.startsWith("/crm/inbox/") -> {
+            val route = CrmInboxContract.parseInboxDeepLinkRoute(clean)
+            viewModel.openCrmHub(
+                tab = "inbox",
+                conversationId = route.conversationId,
+                inboxBucket = route.bucket,
+                inboxCareCycleId = route.careCycleId
+            )
+        }
         pathOnly == "/crm/management" -> viewModel.openCrmHub(tab = "management")
         pathOnly == "/direct-entry" -> {
             if (actor.canAccessNewEntryScreen()) {
@@ -1346,7 +1356,19 @@ private fun HomeCrmOperateCardView(
                 add(HomeKpiMetric("Quá hạn", data.overdueCount.toString(), highlightDanger = data.overdueCount > 0))
                 add(HomeKpiMetric("Đến hạn hôm nay", data.dueTodayCount.toString()))
                 add(HomeKpiMetric("Hẹn hôm nay", data.todayAppointmentsCount.toString()))
-                add(HomeKpiMetric("Quá hạn 10 phút", data.slaBreachedCount.toString(), highlightDanger = data.slaBreachedCount > 0))
+                add(
+                    HomeKpiMetric(
+                        label = "Quá hạn 10 phút",
+                        value = data.slaBreachedCount.toString(),
+                        highlightDanger = data.slaBreachedCount > 0,
+                        onClick = {
+                            viewModel.openCrmHub(
+                                tab = "inbox",
+                                onlySlaBreached = if (data.slaBreachedCount > 0) true else null
+                            )
+                        }
+                    )
+                )
                 add(HomeKpiMetric("Hồ sơ mở", data.totalActiveCount.toString()))
                 if (data.mismatchOrDisputeCount > 0) {
                     add(HomeKpiMetric("Lệch / Khiếu nại", data.mismatchOrDisputeCount.toString(), highlightDanger = true))
@@ -1512,19 +1534,35 @@ private fun HomeCrmOperateCardView(
                 }
             }
         }
+        val inboxReadWatermarks by viewModel.crmInboxReadWatermarks.collectAsStateWithLifecycle()
         data.inboxItems.take(4).forEach { conv ->
-            val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Facebook" else "Zalo OA"
+            val effUnread = CrmInboxContract.effectiveUnreadCount(
+                rawUnreadCount = conv.unreadCount,
+                watermarkMs = inboxReadWatermarks[conv.conversationId],
+                latestServerMsgMs = CrmInboxContract.parseServerTimestampMillisOrNull(conv.lastMessageAt)
+                    ?: CrmInboxContract.parseServerTimestampMillisOrNull(conv.waitingAgentReplySince)
+            )
+            val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Fanpage" else "Zalo OA"
             val subText = when {
-                conv.slaBreached -> "Quá hạn 10 phút"
-                conv.unreadCount > 0 -> "${conv.unreadCount} chưa đọc"
-                else -> "Hộp thư đa kênh"
+                conv.slaBreached -> "Quá hạn 10 phút · Trả lời"
+                effUnread > 0 -> "$effUnread chưa đọc · Trả lời"
+                else -> "Hộp thư · Trả lời"
             }
             HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             HomeTappableRowItem(
                 title = "$channelLabel · ${conv.contactFullName ?: conv.externalDisplayName ?: "Khách hàng"}",
                 subtitle = subText,
-                subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else if (conv.unreadCount > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
-                onClick = { viewModel.openCrmHub(tab = "inbox") }
+                subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else if (effUnread > 0) SemanticColors.WarningText else SemanticColors.TextMuted,
+                testTag = "home_crm_operate_inbox_${conv.conversationId}",
+                onClick = {
+                    executeHomeRouteAction(
+                        context = context,
+                        actor = actor,
+                        viewModel = viewModel,
+                        serverUrl = serverUrl,
+                        routeOrPath = "/crm/inbox?conversation_id=${Uri.encode(conv.conversationId)}"
+                    )
+                }
             )
         }
         data.managedProjectAppointments.take(4).forEach { appt ->
@@ -1573,7 +1611,20 @@ private fun HomeCrmManageCardView(
             } else {
                 listOf(
                     HomeKpiMetric("Kho chung", data.commonPoolQueued.toString()),
-                    HomeKpiMetric("Chờ gán thư", data.inboxNeedsAssignmentCount.toString(), highlightDanger = data.inboxNeedsAssignmentCount > 0),
+                    HomeKpiMetric(
+                        label = "Chờ gán thư",
+                        value = data.inboxNeedsAssignmentCount.toString(),
+                        highlightDanger = data.inboxNeedsAssignmentCount > 0,
+                        onClick = {
+                            executeHomeRouteAction(
+                                context = context,
+                                actor = actor,
+                                viewModel = viewModel,
+                                serverUrl = serverUrl,
+                                routeOrPath = "/crm/inbox?bucket=NEEDS_ASSIGNMENT"
+                            )
+                        }
+                    ),
                     HomeKpiMetric("Chờ đối soát", data.pendingReconcileCount.toString(), highlightDanger = data.pendingReconcileCount > 0),
                     HomeKpiMetric("Khiếu nại mở", data.openDisputesCount.toString(), highlightDanger = data.openDisputesCount > 0),
                     HomeKpiMetric("Ngừng CS", data.stopCareProposedCount.toString())
@@ -1633,6 +1684,25 @@ private fun HomeCrmManageCardView(
             }
         }
         if (!data.resolverOnlyMode) {
+            data.unassignedInboxItems.take(4).forEach { conv ->
+                val channelLabel = if (conv.channelKind == "FACEBOOK_PAGE") "Fanpage" else "Zalo OA"
+                HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+                HomeTappableRowItem(
+                    title = "$channelLabel · ${conv.contactFullName ?: conv.externalDisplayName ?: "Khách hàng"}",
+                    subtitle = if (conv.slaBreached) "Quá hạn 10 phút · Phân công" else "Chưa gán · Phân công",
+                    subtitleColor = if (conv.slaBreached) SemanticColors.ErrorText else SemanticColors.WarningText,
+                    testTag = "home_crm_manage_inbox_${conv.conversationId}",
+                    onClick = {
+                        executeHomeRouteAction(
+                            context = context,
+                            actor = actor,
+                            viewModel = viewModel,
+                            serverUrl = serverUrl,
+                            routeOrPath = "/crm/inbox?bucket=NEEDS_ASSIGNMENT&conversation_id=${Uri.encode(conv.conversationId)}"
+                        )
+                    }
+                )
+            }
             data.reconcileItems.take(4).forEach { item ->
                 HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
                 HomeTappableRowItem(
