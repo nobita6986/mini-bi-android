@@ -8197,6 +8197,9 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithText("8.500.000", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("9.500.000", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Phụ trách: Người Phụ Trách Tuyển Dụng").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recruitment_post_contact_phone_$briefId")
+            .assertIsDisplayed()
+            .assertTextContains("0912345678")
         composeTestRule.onNodeWithText("Quản Lý Nội Bộ Ẩn", substring = true).assertDoesNotExist()
 
         // Open detail dialog -> sections 1, 2, and 3 MUST be displayed simultaneously in the initial 800dp viewport without scrolling
@@ -12010,7 +12013,7 @@ class WorkerUiAuthorizationRobolectricTest {
             industrialParkName = "KCN Bá Thiện 2",
             salaryAdvanceAvailable = true,
             includeShiftRates = false
-        )
+        ).dropLast(1) + """, "contact_phone": "0988 123 456", "contact_name": "Nguyễn Văn A", "contact_role": "PROJECT_MANAGER" }"""
         val detailEnvelopeJson = """
             {
               "schema_version": 1,
@@ -12068,6 +12071,16 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("public_job_detail_btn_$slug")
             .assertIsDisplayed()
             .assertTextEquals("Xem chi tiết")
+        composeTestRule.onNodeWithText("QLDA · Nguyễn Văn A").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("public_job_contact_phone_$slug")
+            .assertIsDisplayed()
+            .assertTextContains("0988 123 456")
+            .performClick()
+        val cardDialIntent = org.robolectric.Shadows
+            .shadowOf(ApplicationProvider.getApplicationContext<Application>())
+            .nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_DIAL, cardDialIntent?.action)
+        assertEquals("tel:0988123456", cardDialIntent?.dataString)
 
         // Tap "Xem chi tiết" to open PublicJobDetailDialog
         composeTestRule.onNodeWithTag("public_job_detail_btn_$slug").performClick()
@@ -12084,8 +12097,12 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.waitForIdle()
 
         assertTrue(
-            "Expected GET /api/public/jobs/$slug request, got=$recordedPaths",
-            recordedPaths.any { it.startsWith("/api/public/jobs/$slug") }
+            "Expected GET /api/public/jobs/$slug?include_contact=true request, got=$recordedPaths",
+            recordedPaths.any { it == "/api/public/jobs/$slug?include_contact=true" }
+        )
+        assertTrue(
+            "Expected list request with include_contact=true, got=$recordedPaths",
+            recordedPaths.any { it.startsWith("/api/public/jobs?") && it.contains("include_contact=true") }
         )
 
         // Read-only dialog: no quick-apply CTA exists
@@ -12119,8 +12136,17 @@ class WorkerUiAuthorizationRobolectricTest {
             dialogBounds.bottom <= viewportHeightPx + 1f
         )
 
-        // Hero KPI tile displays concise label "Thu nhập"
+        // Hero KPI tile displays concise label "Thu nhập" and contact phone pill dials tel:
         composeTestRule.onNodeWithText("Thu nhập").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("public_job_detail_contact_phone")
+            .assertIsDisplayed()
+            .assertTextContains("0988 123 456")
+            .performClick()
+        val detailDialIntent = org.robolectric.Shadows
+            .shadowOf(ApplicationProvider.getApplicationContext<Application>())
+            .nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_DIAL, detailDialIntent?.action)
+        assertEquals("tel:0988123456", detailDialIntent?.dataString)
 
         // Hierarchical 4-section layout and 4 compensation sub-groups render cleanly
         composeTestRule.onNodeWithText("1. Thông tin chung").performScrollTo().assertIsDisplayed()

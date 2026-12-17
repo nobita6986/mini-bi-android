@@ -761,6 +761,14 @@ private fun PublicJobSummaryCard(
             }
         }
 
+        if (!card.contactPhone.isNullOrBlank()) {
+            PublicJobContactCallRow(
+                label = card.contactLabel ?: "Liên hệ",
+                phone = card.contactPhone,
+                pillTestTag = "public_job_contact_phone_${card.publicSlug}"
+            )
+        }
+
         HorizontalDivider(color = SemanticColors.SurfaceBorder.copy(alpha = 0.7f))
 
         OutlinedButton(
@@ -784,6 +792,34 @@ private fun PublicJobSummaryCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+private fun PublicJobContactCallRow(
+    label: String,
+    phone: String,
+    pillTestTag: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = SemanticColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        ContactPhonePill(
+            phone = phone,
+            modifier = Modifier.testTag(pillTestTag)
+        )
     }
 }
 
@@ -1331,6 +1367,17 @@ private fun PublicJobDetailDialog(
                         comp = comp,
                         laborTypes = detail.item.general.laborTypes
                     )
+
+                    if (!detailViewModel.contactPhone.isNullOrBlank()) {
+                        PublicJobContactCallRow(
+                            label = detailViewModel.contactLabel ?: "Liên hệ",
+                            phone = detailViewModel.contactPhone,
+                            pillTestTag = "public_job_detail_contact_phone",
+                            modifier = Modifier
+                                .hrpCardSurface(cornerRadius = HrpDesignTokens.RadiusMD)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
 
                     // Level 2: Section 1 — General Information
                     PublicDetailSectionCard(title = "1. Thông tin chung") {

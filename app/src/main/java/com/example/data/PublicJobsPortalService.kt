@@ -75,7 +75,10 @@ data class PublicJobItem(
     val general: PublicJobGeneral,
     val candidate: PublicJobCandidate,
     val compensation: RecruitmentPostCompensationSection,
-    val documents: RecruitmentPostDocumentsSection
+    val documents: RecruitmentPostDocumentsSection,
+    val contactPhone: String? = null,
+    val contactName: String? = null,
+    val contactRole: String? = null
 )
 
 data class PublicJobsPagination(
@@ -148,7 +151,9 @@ data class PublicJobCardViewModel(
     val salaryAdvanceAvailable: Boolean,
     val publishedAtDisplay: String,
     val updatedAtDisplay: String,
-    val laborTypes: List<RecruitmentPostLaborTypeSummary>
+    val laborTypes: List<RecruitmentPostLaborTypeSummary>,
+    val contactPhone: String? = null,
+    val contactLabel: String? = null
 )
 
 data class PublicJobDetailGeneralViewModel(
@@ -180,7 +185,9 @@ data class PublicJobDetailViewModel(
     val general: PublicJobDetailGeneralViewModel,
     val candidate: RecruitmentPostDetailCandidateViewModel,
     val compensation: RecruitmentPostDetailCompensationViewModel,
-    val documents: RecruitmentPostDetailDocumentsViewModel
+    val documents: RecruitmentPostDetailDocumentsViewModel,
+    val contactPhone: String? = null,
+    val contactLabel: String? = null
 )
 
 class PublicJobsApiException(
@@ -348,6 +355,7 @@ object PublicJobsContract {
             .addQueryParameter("page", safePage.toString())
             .addQueryParameter("page_size", safePageSize.toString())
             .addQueryParameter("sort", safeSort)
+            .addQueryParameter("include_contact", "true")
 
         query.q?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_QUERY_LENGTH)?.let {
             builder.addQueryParameter("q", it)
@@ -380,6 +388,7 @@ object PublicJobsContract {
             .toHttpUrlOrNull()!!
             .newBuilder()
             .addPathSegment(cleanSlug)
+            .addQueryParameter("include_contact", "true")
             .build()
         return toRelativePath(built)
     }
@@ -509,7 +518,10 @@ object PublicJobsContract {
                 general = general,
                 candidate = candidate,
                 compensation = compensation,
-                documents = documents
+                documents = documents,
+                contactPhone = optNullableNonEmptyString(obj, "contact_phone"),
+                contactName = optNullableNonEmptyString(obj, "contact_name"),
+                contactRole = optNullableNonEmptyString(obj, "contact_role")
             )
         }
     }
@@ -825,6 +837,20 @@ object PublicJobsContract {
         }
     }
 
+    private fun optNullableNonEmptyString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return (obj.opt(key) as? String)?.trim()?.ifEmpty { null }
+    }
+
+    fun formatContactLabel(contactName: String?, contactRole: String?): String {
+        val name = contactName?.trim()?.ifEmpty { null }
+        return when (contactRole?.trim()?.uppercase(Locale.ROOT)) {
+            "PROJECT_MANAGER" -> if (name != null) "QLDA · $name" else "QLDA"
+            "POSTER" -> name ?: "Người đăng tin"
+            else -> name ?: "Liên hệ"
+        }
+    }
+
     private fun extractPositiveIntOrNull(obj: JSONObject?, key: String): Int? {
         if (obj == null || !obj.has(key) || obj.isNull(key)) return null
         return when (val raw = obj.opt(key)) {
@@ -872,7 +898,9 @@ object PublicJobsContract {
             salaryAdvanceAvailable = item.compensation.salaryAdvanceAvailable,
             publishedAtDisplay = RecruitmentPostContract.formatTimestampVi(item.publishedAt),
             updatedAtDisplay = RecruitmentPostContract.formatTimestampVi(item.updatedAt),
-            laborTypes = item.general.laborTypes
+            laborTypes = item.general.laborTypes,
+            contactPhone = item.contactPhone,
+            contactLabel = item.contactPhone?.let { formatContactLabel(item.contactName, item.contactRole) }
         )
     }
 
@@ -921,7 +949,9 @@ object PublicJobsContract {
                 genderLabelOverride = item.candidate.genderLabel
             ),
             compensation = RecruitmentPostContract.toDetailCompensationViewModel(item.compensation),
-            documents = RecruitmentPostContract.toDetailDocumentsViewModel(item.documents)
+            documents = RecruitmentPostContract.toDetailDocumentsViewModel(item.documents),
+            contactPhone = item.contactPhone,
+            contactLabel = item.contactPhone?.let { formatContactLabel(item.contactName, item.contactRole) }
         )
     }
 }
