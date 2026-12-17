@@ -193,8 +193,12 @@ class PublicJobsPortalContractTest {
     @Test
     fun buildListPath_formatsAllQueryParametersAndClampsBounds() {
         assertEquals(
-            "/api/public/jobs?page=1&page_size=12&sort=updated_desc",
+            "/api/public/jobs?page=1&page_size=12&sort=updated_desc&include_contact=true",
             PublicJobsContract.buildListPath()
+        )
+        assertEquals(
+            "/api/public/jobs/foxconn-bg?include_contact=true",
+            PublicJobsContract.buildDetailPath("foxconn-bg")
         )
 
         val longQuery = "a".repeat(150)
@@ -223,6 +227,7 @@ class PublicJobsPortalContractTest {
         assertTrue(fullPath.contains("shift_pattern=TWO_SHIFTS"))
         assertTrue(fullPath.contains("gender_requirement=ANY"))
         assertTrue(fullPath.contains("salary_advance_available=true"))
+        assertTrue(fullPath.contains("include_contact=true"))
     }
 
     @Test
@@ -265,6 +270,7 @@ class PublicJobsPortalContractTest {
         assertTrue(requestPath.contains("sort=published_desc"))
         assertTrue(requestPath.contains("page=2"))
         assertTrue(requestPath.contains("page_size=20"))
+        assertTrue(requestPath.contains("include_contact=true"))
 
         assertEquals(1, result.items.size)
         val item = result.items.single()
@@ -273,6 +279,9 @@ class PublicJobsPortalContractTest {
         assertEquals("BG", item.location.provinceCode)
         assertEquals("BG_QUANG_CHAU", item.location.industrialParkCode)
         assertEquals("Nam / Nữ", item.candidate.genderLabel)
+        assertNull(item.contactPhone)
+        assertNull(item.contactName)
+        assertNull(item.contactRole)
 
         assertEquals(1, result.pagination.page)
         assertEquals(12, result.pagination.pageSize)
@@ -294,6 +303,8 @@ class PublicJobsPortalContractTest {
         assertEquals("Nam / Nữ · Độ tuổi: 18 – 40 tuổi", card.genderAndAgeDisplay)
         assertEquals("LCB: 8.500.000 đ · Thu nhập: 9.500.000 đ – 14.500.000 đ", card.baseSalaryAndIncomeDisplay)
         assertTrue(card.salaryAdvanceAvailable)
+        assertNull(card.contactPhone)
+        assertNull(card.contactLabel)
     }
 
     @Test
@@ -491,7 +502,7 @@ class PublicJobsPortalContractTest {
 
         assertEquals("GET", listReq1.method)
         assertEquals("GET", detailReq.method)
-        assertEquals("/api/public/jobs/$slug", detailReq.path)
+        assertEquals("/api/public/jobs/$slug?include_contact=true", detailReq.path)
         assertEquals("GET", listReq2.method)
 
         listOf(listReq1, detailReq, listReq2).forEach { req ->
@@ -591,5 +602,53 @@ class PublicJobsPortalContractTest {
         assertEquals("RATE_LIMITED", headerFallback429.backendCode)
         assertEquals(25, headerFallback429.retryAfterSeconds)
         assertTrue(headerFallback429.message.contains("25"))
+    }
+
+    @Test
+    fun parseJobItem_parsesOptionalContactFieldsFormatsLabelsAndStillRejectsForbiddenKeys() {
+        val withContact = sampleJobJson().dropLast(1) + """
+            , "contact_phone": " 0988 123 456 ", "contact_name": " Nguyễn Văn A ", "contact_role": "PROJECT_MANAGER" }
+        """.trimIndent()
+        val parsed = PublicJobsContract.parseJobItem(JSONObject(withContact))
+        assertEquals("0988 123 456", parsed.contactPhone)
+        assertEquals("Nguyễn Văn A", parsed.contactName)
+        assertEquals("PROJECT_MANAGER", parsed.contactRole)
+
+        val card = PublicJobsContract.toCardViewModel(parsed)
+        assertEquals("0988 123 456", card.contactPhone)
+        assertEquals("QLDA · Nguyễn Văn A", card.contactLabel)
+
+        val detail = PublicJobsContract.toDetailViewModel(parsed)
+        assertEquals("0988 123 456", detail.contactPhone)
+        assertEquals("QLDA · Nguyễn Văn A", detail.contactLabel)
+
+        assertEquals("QLDA", PublicJobsContract.formatContactLabel(null, "PROJECT_MANAGER"))
+        assertEquals("Trần Thị B", PublicJobsContract.formatContactLabel("Trần Thị B", "POSTER"))
+        assertEquals("Người đăng tin", PublicJobsContract.formatContactLabel("  ", "POSTER"))
+        assertEquals("Lê Văn C", PublicJobsContract.formatContactLabel("Lê Văn C", "CONTACT"))
+        assertEquals("Liên hệ", PublicJobsContract.formatContactLabel(null, "CONTACT"))
+        assertEquals("Liên hệ", PublicJobsContract.formatContactLabel(null, null))
+        assertNull(com.example.ui.screens.extractDialablePhone("0988***456"))
+        assertEquals("+84988123456", com.example.ui.screens.extractDialablePhone("+84 988 123 456"))
+
+        val blankContact = sampleJobJson().dropLast(1) + """
+            , "contact_phone": "   ", "contact_name": null, "contact_role": "" }
+        """.trimIndent()
+        val parsedBlank = PublicJobsContract.parseJobItem(JSONObject(blankContact))
+        assertNull(parsedBlank.contactPhone)
+        assertNull(parsedBlank.contactName)
+        assertNull(parsedBlank.contactRole)
+
+        for ((key, value) in listOf("manager_phone" to "0900111222", "manager_name" to "Nội Bộ")) {
+            val leaked = sampleJobJson().dropLast(1) + """
+                , "contact_phone": "0988123456", "$key": "$value" }
+            """.trimIndent()
+            try {
+                PublicJobsContract.parseJobItem(JSONObject(leaked))
+                fail("Expected fail-closed rejection when '$key' is present alongside contact_phone")
+            } catch (e: PublicJobsApiException) {
+                assertEquals("PUBLIC_JOBS_FORBIDDEN_INTERNAL_FIELDS", e.backendCode)
+            }
+        }
     }
 }

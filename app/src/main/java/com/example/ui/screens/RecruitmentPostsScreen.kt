@@ -1436,15 +1436,25 @@ private fun RecruitmentPostSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Phụ trách: ${card.contactPersonDisplay}",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = SemanticColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Phụ trách: ${card.contactPersonDisplay}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = SemanticColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isProvidedValue(card.contactPhoneDisplay)) {
+                    ContactPhonePill(
+                        phone = card.contactPhoneDisplay,
+                        modifier = Modifier.testTag("recruitment_post_contact_phone_${card.briefId}")
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(8.dp))
             OutlinedButton(
                 onClick = {
@@ -1479,10 +1489,64 @@ private fun isProvidedValue(raw: String): Boolean {
         trimmed != "Chưa cập nhật"
 }
 
-private fun extractDialablePhone(rawPhone: String): String? {
-    if (!isProvidedValue(rawPhone)) return null
+internal fun extractDialablePhone(rawPhone: String): String? {
+    if (!isProvidedValue(rawPhone) || rawPhone.contains('*')) return null
     val cleaned = rawPhone.filter { it.isDigit() || it == '+' }
     return cleaned.takeIf { it.count { ch -> ch.isDigit() } >= 7 }
+}
+
+@Composable
+internal fun ContactPhonePill(
+    phone: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val dialablePhone = remember(phone) { extractDialablePhone(phone) }
+    val shape = RoundedCornerShape(999.dp)
+    Surface(
+        shape = shape,
+        color = SemanticColors.SurfaceLight,
+        border = BorderStroke(
+            1.dp,
+            if (dialablePhone != null) SemanticColors.SuccessBorder else SemanticColors.SurfaceBorder
+        ),
+        modifier = modifier
+            .clip(shape)
+            .then(
+                if (dialablePhone != null) {
+                    Modifier.clickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialablePhone"))
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Phone,
+                contentDescription = if (dialablePhone != null) "Gọi điện" else null,
+                tint = if (dialablePhone != null) SemanticColors.SuccessText else SemanticColors.TextMuted,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = phone,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                fontWeight = FontWeight.Bold,
+                color = if (dialablePhone != null) SemanticColors.SuccessText else SemanticColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 @Composable
