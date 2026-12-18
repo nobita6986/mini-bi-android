@@ -3601,7 +3601,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `salary advance worker picker - loads more without search, skips empty fallback on blank search, and reloads on clear and refresh`() {
-        val capturedWorkerPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val capturedWorkerPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -3758,8 +3758,8 @@ class WorkerUiAuthorizationRobolectricTest {
     @Test
     fun `salary advance create & history flow - filters OFF and vendor, locks ineligible worker, loads history period filters, and handles idempotency retry & conflict`() {
         val capturedCreateRequests = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
-        val capturedHistoryPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val capturedWorkerPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val capturedHistoryPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val capturedWorkerPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
         var nextCreateResponseMode = "SERVER_ERROR"
 
         val server = MockWebServer()
