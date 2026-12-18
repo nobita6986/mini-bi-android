@@ -3600,9 +3600,166 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
+    fun `salary advance worker picker - loads more without search, skips empty fallback on blank search, and reloads on clear and refresh`() {
+        val capturedWorkerPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/salary-advance/context" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "ok": true,
+                          "data": {
+                            "app_user_id": "pm-picker-01",
+                            "display_name": "QLDA Kiểm Thử",
+                            "authorization_date": "2026-12-18",
+                            "is_full_admin": false,
+                            "is_bod": false,
+                            "is_project_manager": true,
+                            "is_project_accountant": false,
+                            "is_supervisory_viewer": false,
+                            "managed_projects": [
+                              {"project_id": "PRJ_01", "display_name": "Dự án 1", "active": true, "has_active_accountant": true},
+                              {"project_id": "PRJ_EMPTY", "display_name": "Dự án Trống", "active": true, "has_active_accountant": true}
+                            ]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                    path.startsWith("/api/salary-advance/projects/PRJ_01/workers?") -> {
+                        capturedWorkerPaths.add(path)
+                        when {
+                            path.contains("cursor=c1") -> MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"data":{"project_id":"PRJ_01","has_more":false,"next_cursor":null,"workers":[{"worker_entry_id":"w-2","employee_code":"hrp-2","display_name":"Trần Văn Hai","employment_status":"ON","first_work_date":"2026-10-02","provider_type":"hrp","has_portrait":false,"is_eligible":true,"ineligible_reasons":[],"bank_transfer_eligible":false}]}}"""
+                            )
+                            path.contains("search=khongco") -> MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"data":{"project_id":"PRJ_01","has_more":false,"next_cursor":null,"workers":[]}}"""
+                            )
+                            else -> MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"data":{"project_id":"PRJ_01","has_more":true,"next_cursor":"c1","workers":[{"worker_entry_id":"w-1","employee_code":"hrp-1","display_name":"Nguyễn Văn Một","employment_status":"ON","first_work_date":"2026-10-01","provider_type":"hrp","has_portrait":true,"is_eligible":true,"ineligible_reasons":[],"bank_transfer_eligible":true}]}}"""
+                            )
+                        }
+                    }
+                    path.startsWith("/api/salary-advance/projects/PRJ_EMPTY/workers?") -> {
+                        capturedWorkerPaths.add(path)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"project_id":"PRJ_EMPTY","has_more":false,"next_cursor":null,"workers":[]}}"""
+                        )
+                    }
+                    path.startsWith("/api/salary-advance/requests?") -> MockResponse().setResponseCode(200).setBody(
+                        """{"ok":true,"data":{"queue":"PM","requests":[],"has_more":false,"next_cursor":null}}"""
+                    )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"effective_date":"2026-12-18","projects":[],"recruiters":[],"banks":[],"labor_types":[],"rows":[],"items":[],"has_more":false,"next_cursor":null,"summary":{"total_workers":0,"project_count":0,"recruiter_count":0}}""")
+                }
+            }
+        }
+        server.start()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "sa_picker_cookies_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "sa_picker_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, prefsFile)
+
+        val pmActor = AppActor(
+            appUserId = "pm-picker-01",
+            displayName = "QLDA Kiểm Thử",
+            capabilities = listOf("entry_read"),
+            scopes = listOf(ActorScope("project", "PRJ_01", "2026-01-01", null)),
+            selfRecruiterSuggestion = null,
+            allowedWorkerTabs = listOf("managed")
+        )
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                WorkersAndDirectEntryScreen(actor = pmActor, viewModel = vm, onBackToDashboard = {})
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.salaryAdvanceContext.value?.isProjectManager == true
+        }
+
+        // 1. Open dialog -> loads page 1 without search=
+        composeTestRule.runOnIdle { vm.openSalaryAdvanceDialog() }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.salaryAdvanceWorkersLoading.value && vm.salaryAdvanceWorkers.value.map { it.workerEntryId } == listOf("w-1")
+        }
+        assertEquals(1, capturedWorkerPaths.count { it.contains("/PRJ_01/workers") })
+        assertFalse(capturedWorkerPaths.first().contains("search="))
+
+        // 2. Load more without search=
+        composeTestRule.runOnIdle { vm.loadMoreSalaryAdvanceWorkers() }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.salaryAdvanceWorkersLoadingMore.value && vm.salaryAdvanceWorkers.value.map { it.workerEntryId } == listOf("w-1", "w-2")
+        }
+        val page2Path = capturedWorkerPaths.last()
+        assertTrue(page2Path.contains("cursor=c1"))
+        assertFalse(page2Path.contains("search="))
+
+        // 3. Switch to empty project -> strictly 1 call (no page_size=100 fallback)
+        capturedWorkerPaths.clear()
+        composeTestRule.runOnIdle { vm.selectSalaryAdvanceProject("PRJ_EMPTY") }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            capturedWorkerPaths.isNotEmpty() && !vm.salaryAdvanceWorkersLoading.value
+        }
+        assertEquals(1, capturedWorkerPaths.size)
+        assertTrue(capturedWorkerPaths.first().contains("/PRJ_EMPTY/workers"))
+        assertTrue(vm.salaryAdvanceWorkers.value.isEmpty())
+
+        // 4. Switch back & refresh with blank search -> reloads PRJ_01
+        composeTestRule.runOnIdle { vm.selectSalaryAdvanceProject("PRJ_01") }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.salaryAdvanceWorkersLoading.value && vm.salaryAdvanceWorkers.value.map { it.workerEntryId } == listOf("w-1")
+        }
+        capturedWorkerPaths.clear()
+        composeTestRule.runOnIdle { vm.refreshSalaryAdvanceCreateTab() }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            capturedWorkerPaths.isNotEmpty() && !vm.salaryAdvanceWorkersLoading.value
+        }
+        assertEquals(1, capturedWorkerPaths.size)
+        assertFalse(capturedWorkerPaths.first().contains("search="))
+
+        // 5. Non-empty miss triggers fallback (2 calls); clearing search reloads page 1
+        capturedWorkerPaths.clear()
+        composeTestRule.runOnIdle { vm.updateSalaryAdvanceWorkerSearch("khongco") }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            capturedWorkerPaths.size >= 2 && !vm.salaryAdvanceWorkersLoading.value
+        }
+        assertTrue(capturedWorkerPaths[0].contains("search=khongco"))
+        assertTrue(capturedWorkerPaths[1].contains("page_size=100"))
+
+        capturedWorkerPaths.clear()
+        composeTestRule.runOnIdle { vm.updateSalaryAdvanceWorkerSearch("") }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            capturedWorkerPaths.isNotEmpty() && !vm.salaryAdvanceWorkersLoading.value && vm.salaryAdvanceWorkers.value.map { it.workerEntryId } == listOf("w-1")
+        }
+        assertFalse(capturedWorkerPaths.first().contains("search="))
+    }
+
+    @Test
     fun `salary advance create & history flow - filters OFF and vendor, locks ineligible worker, loads history period filters, and handles idempotency retry & conflict`() {
         val capturedCreateRequests = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
-        val capturedHistoryPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val capturedHistoryPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val capturedWorkerPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
         var nextCreateResponseMode = "SERVER_ERROR"
 
         val server = MockWebServer()
@@ -3637,7 +3794,9 @@ class WorkerUiAuthorizationRobolectricTest {
                         }
                         """.trimIndent()
                     )
-                    path.startsWith("/api/salary-advance/projects/PRJ_01/workers?") -> MockResponse().setResponseCode(200).setBody(
+                    path.startsWith("/api/salary-advance/projects/PRJ_01/workers?") -> {
+                        capturedWorkerPaths.add(path)
+                        MockResponse().setResponseCode(200).setBody(
                         """
                         {
                           "ok": true,
@@ -3720,6 +3879,7 @@ class WorkerUiAuthorizationRobolectricTest {
                         }
                         """.trimIndent()
                     )
+                    }
                     path.startsWith("/api/salary-advance/projects/PRJ_01/workers/w-eligible/worker-history") -> {
                         capturedHistoryPaths.add(path)
                         MockResponse().setResponseCode(200).setBody(
@@ -3961,15 +4121,34 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("salary_advance_workspace_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("workers_lazy_column").assertDoesNotExist()
 
-        // Search-first UX: before typing a search query, worker cards must NOT be proactively rendered
-        composeTestRule.onNodeWithTag("salary_advance_worker_search_prompt").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible").assertDoesNotExist()
+        // Quick-pick UX: opening with a managed project proactively loads initial workers & filter chips (omitting search=)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.salaryAdvanceWorkersLoading.value && vm.salaryAdvanceWorkers.value.size == 2 && capturedWorkerPaths.isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+        assertFalse(
+            "Initial quick-pick request must omit search param, got: ${capturedWorkerPaths.first()}",
+            capturedWorkerPaths.first().contains("search=")
+        )
+        composeTestRule.onNodeWithTag("salary_advance_worker_search_prompt").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("salary_advance_worker_filter_ALL").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_filter_ELIGIBLE").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_filter_INELIGIBLE").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-off").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-vendor").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible")
+            .assertIsDisplayed()
+            .assertTextContains("Có TK chính chủ", substring = true)
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-ineligible-dup")
+            .assertIsDisplayed()
+            .assertTextContains("Chưa đủ TK chính chủ", substring = true)
 
         // Type search query to look up workers in the project
         composeTestRule.onNodeWithTag("salary_advance_worker_search_input").performTextReplacement("hrp-1026")
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            !vm.salaryAdvanceWorkersLoading.value && vm.salaryAdvanceWorkers.value.isNotEmpty()
+            capturedWorkerPaths.any { it.contains("search=hrp-1026") } && !vm.salaryAdvanceWorkersLoading.value
         }
         composeTestRule.waitForIdle()
 
