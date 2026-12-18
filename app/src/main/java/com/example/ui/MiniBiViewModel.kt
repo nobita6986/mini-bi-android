@@ -9076,8 +9076,14 @@ class MiniBiViewModel internal constructor(
         salaryAdvanceLastSubmittedFingerprint = null
         _salaryAdvanceDialogOpen.value = true
 
-        // Không tự động tải toàn bộ danh sách NLĐ khi mở màn hình (tránh loạn UI với dự án 100-1000 NLĐ).
-        // Chỉ tải danh sách yêu cầu dự án cho badge và chờ người dùng nhập từ khóa tìm kiếm NLĐ.
+        if (initialProjectId.isNotBlank()) {
+            loadSalaryAdvanceProjectWorkers(
+                projectId = initialProjectId,
+                search = "",
+                cursor = null,
+                append = false
+            )
+        }
         loadSalaryAdvanceRequests(append = false)
     }
 
@@ -9147,14 +9153,12 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceWorkersHasMore.value = false
         _salaryAdvanceWorkersNextCursor.value = null
         val currentQuery = _salaryAdvanceWorkerSearch.value.trim()
-        if (currentQuery.isNotEmpty()) {
-            loadSalaryAdvanceProjectWorkers(
-                projectId = projectId,
-                search = currentQuery,
-                cursor = null,
-                append = false
-            )
-        }
+        loadSalaryAdvanceProjectWorkers(
+            projectId = projectId,
+            search = currentQuery,
+            cursor = null,
+            append = false
+        )
     }
 
     fun refreshSalaryAdvanceCreateTab() {
@@ -9163,7 +9167,7 @@ class MiniBiViewModel internal constructor(
         loadSalaryAdvanceRequests(append = false)
         val projectId = _salaryAdvanceSelectedProjectId.value
         val currentQuery = _salaryAdvanceWorkerSearch.value.trim()
-        if (projectId.isNotBlank() && currentQuery.isNotEmpty()) {
+        if (projectId.isNotBlank()) {
             loadSalaryAdvanceProjectWorkers(
                 projectId = projectId,
                 search = currentQuery,
@@ -9175,12 +9179,13 @@ class MiniBiViewModel internal constructor(
 
     fun updateSalaryAdvanceWorkerSearch(search: String) {
         if (_salaryAdvanceCreateSubmitting.value) return
+        val previousTrimmed = _salaryAdvanceWorkerSearch.value.trim()
         val clean = search.replace("\n", " ").replace("\r", " ").take(120)
         _salaryAdvanceWorkerSearch.value = clean
         _salaryAdvanceWorkerPickerExpanded.value = true
         val projectId = _salaryAdvanceSelectedProjectId.value
         val trimmed = clean.trim()
-        if (trimmed.isEmpty()) {
+        if (projectId.isBlank()) {
             ++salaryAdvanceWorkersFetchToken
             salaryAdvanceWorkersFetchJob?.cancel()
             salaryAdvanceWorkersFetchJob = null
@@ -9198,14 +9203,15 @@ class MiniBiViewModel internal constructor(
             _salaryAdvanceWorkers.value = preserved
             return
         }
-        if (projectId.isNotBlank()) {
-            loadSalaryAdvanceProjectWorkers(
-                projectId = projectId,
-                search = trimmed,
-                cursor = null,
-                append = false
-            )
+        if (trimmed == previousTrimmed && (_salaryAdvanceWorkers.value.isNotEmpty() || _salaryAdvanceWorkersLoading.value)) {
+            return
         }
+        loadSalaryAdvanceProjectWorkers(
+            projectId = projectId,
+            search = trimmed,
+            cursor = null,
+            append = false
+        )
     }
 
     fun loadMoreSalaryAdvanceWorkers() {
@@ -9214,7 +9220,6 @@ class MiniBiViewModel internal constructor(
         val currentQuery = _salaryAdvanceWorkerSearch.value.trim()
         if (
             projectId.isBlank() ||
-            currentQuery.isEmpty() ||
             cursor.isNullOrBlank() ||
             !_salaryAdvanceWorkersHasMore.value ||
             _salaryAdvanceWorkersLoading.value ||
@@ -9237,7 +9242,6 @@ class MiniBiViewModel internal constructor(
         append: Boolean
     ) {
         val trimmedSearch = search.trim()
-        if (trimmedSearch.isEmpty()) return
         val token = ++salaryAdvanceWorkersFetchToken
         salaryAdvanceWorkersFetchJob?.cancel()
         val isAppend = append && !cursor.isNullOrBlank()
@@ -9252,7 +9256,7 @@ class MiniBiViewModel internal constructor(
             try {
                 var res = repository.salaryAdvanceService.listProjectWorkers(
                     projectId = projectId,
-                    search = trimmedSearch,
+                    search = trimmedSearch.ifEmpty { null },
                     cursor = if (isAppend) cursor else null,
                     pageSize = 30
                 )
@@ -9260,7 +9264,7 @@ class MiniBiViewModel internal constructor(
                 var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(res.workers)
 
                 // Hỗ trợ tìm không dấu tiếng Việt khi câu lệnh LIKE phía máy chủ phân biệt dấu
-                if (!isAppend && filtered.isEmpty()) {
+                if (!isAppend && trimmedSearch.isNotEmpty() && filtered.isEmpty()) {
                     val fallbackRes = repository.salaryAdvanceService.listProjectWorkers(
                         projectId = projectId,
                         search = null,

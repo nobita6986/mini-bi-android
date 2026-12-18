@@ -7482,7 +7482,7 @@ internal fun SalaryAdvanceCreateRequestDialog(
     }
     val searchMatchedWorkers = remember(selectableWorkers, workerSearch, hasActiveSearchQuery) {
         if (!hasActiveSearchQuery) {
-            emptyList()
+            selectableWorkers
         } else {
             selectableWorkers.filter { worker ->
                 SalaryAdvanceContract.matchesWorkerSearchQuery(
@@ -7649,10 +7649,11 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
-                                        text = if (hasActiveSearchQuery) {
-                                            "Kết quả tra cứu NLĐ (${filteredWorkers.size})"
-                                        } else {
-                                            "Người lao động ứng lương *"
+                                        text = when {
+                                            hasActiveSearchQuery -> "Kết quả tra cứu NLĐ (${filteredWorkers.size})"
+                                            selectedProjectId.isNotBlank() && searchMatchedWorkers.isNotEmpty() ->
+                                                "Người lao động ứng lương (${filteredWorkers.size}) *"
+                                            else -> "Người lao động ứng lương *"
                                         },
                                         style = MaterialTheme.typography.labelLarge.tabularNums(),
                                         fontWeight = FontWeight.SemiBold,
@@ -7759,9 +7760,9 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                         .testTag("salary_advance_worker_search_input")
                                 )
 
-                                if (!hasActiveSearchQuery) {
+                                if (selectedProjectId.isBlank()) {
                                     Text(
-                                        text = "Gõ tên hoặc mã để tra cứu NLĐ thuộc dự án.",
+                                        text = "Chọn dự án để xem danh sách NLĐ.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SemanticColors.TextMuted,
                                         modifier = Modifier.testTag("salary_advance_worker_search_prompt")
@@ -7805,7 +7806,11 @@ internal fun SalaryAdvanceCreateRequestDialog(
 
                                         filteredWorkers.isEmpty() -> {
                                             Text(
-                                                text = "Không có người lao động HRP đang làm việc hoặc chờ việc khớp từ khóa tìm kiếm.",
+                                                text = if (hasActiveSearchQuery) {
+                                                    "Không có người lao động HRP đang làm việc hoặc chờ việc khớp từ khóa tìm kiếm."
+                                                } else {
+                                                    "Chưa có người lao động HRP đang làm việc hoặc chờ việc thuộc dự án này."
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier
@@ -7898,11 +7903,25 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
 
+                                                            val bankStatusLabel = if (worker.bankTransferEligible) {
+                                                                "Có TK chính chủ"
+                                                            } else {
+                                                                "Chưa đủ TK chính chủ"
+                                                            }
+
                                                             Text(
-                                                                text = "Tuyển: ${SalaryAdvanceContract.formatWorkerRecruiterLabel(worker)} · ${itemEligibility.portraitStatusLabel}",
+                                                                text = "Tuyển: ${SalaryAdvanceContract.formatWorkerRecruiterLabel(worker)}",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                                 maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+
+                                                            Text(
+                                                                text = "${itemEligibility.portraitStatusLabel} · $bankStatusLabel",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 2,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
 
@@ -7928,7 +7947,13 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                         .fillMaxWidth()
                                                         .testTag("salary_advance_load_more_workers_button")
                                                 ) {
-                                                    Text(if (workersLoadingMore) "Đang tải thêm NLĐ…" else "Tải thêm kết quả")
+                                                    Text(
+                                                        when {
+                                                            workersLoadingMore -> "Đang tải thêm NLĐ…"
+                                                            hasActiveSearchQuery -> "Tải thêm kết quả"
+                                                            else -> "Tải thêm người lao động"
+                                                        }
+                                                    )
                                                 }
                                             }
                                         }
