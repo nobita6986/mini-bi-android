@@ -87,6 +87,8 @@ class BackendHttpClient(
             "WORKER_EDIT_REASON_REQUIRED" to "Vui lòng nhập lý do khi khôi phục hoặc chỉnh sửa trạng thái nghỉ việc.",
             "WORKER_CLOSED_EPISODE_OVERLAP" to "Khoảng thời gian làm việc bị trùng với một đợt đã nghỉ việc trước đó của người lao động.",
             "LOAN_ZERO_KPI_RECRUITER_LOCKED" to "Đợt điều động tăng cường không tính KPI (0 công) phải giữ nguyên người tuyển, nhóm và nguồn tuyển của hồ sơ dự án chính.",
+            "BORROWED_HOLDER_NAME_REQUIRED" to "Vui lòng nhập họ tên người cho mượn CCCD.",
+            "BORROWED_HOLDER_CCCD_INVALID" to "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu).",
             "INTAKE_PENDING_CANNOT_OFFBOARD" to "Hồ sơ đang chờ xác nhận tiếp nhận nên chưa thể chuyển sang trạng thái Đã nghỉ việc.",
             "WORKER_EXPORT_ROW_LIMIT_EXCEEDED" to "Số lượng hồ sơ vượt quá giới hạn xuất dữ liệu (tối đa 10.000 dòng). Vui lòng thu hẹp bộ lọc rồi thử lại.",
             "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" to "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.",

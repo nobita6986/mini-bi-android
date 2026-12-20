@@ -75,7 +75,10 @@ data class SalaryAdvanceWorkerOption(
     val bankTransferEligible: Boolean,
     val bankIneligibleReason: String?,
     val bankAccount: SalaryAdvanceWorkerBankAccountInfo?,
-    val advance30dSummary: SalaryAdvanceWorker30dSummary?
+    val advance30dSummary: SalaryAdvanceWorker30dSummary?,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null
 )
 
 data class SalaryAdvanceWorkerListResponse(
@@ -272,7 +275,10 @@ data class SalaryAdvanceRequestSummary(
     val allowedActions: SalaryAdvanceAllowedActions,
     val lastActivityAt: String,
     val createdAt: String,
-    val updatedAt: String
+    val updatedAt: String,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null
 )
 
 data class SalaryAdvanceRequestListResponse(
@@ -355,6 +361,7 @@ data class SalaryAdvanceRequestAttentionView(
 object SalaryAdvanceContract {
     val PAYMENT_METHODS = setOf("CASH", "BANK_TRANSFER")
     const val EVIDENCE_MAX_BYTES: Long = 10L * 1024L * 1024L // 10 MB
+    const val EVIDENCE_MAX_PHOTOS_PER_BATCH: Int = 5
     val EVIDENCE_MIME_TYPES = setOf("image/jpeg", "image/png")
 
     val REQUEST_STATE_FILTER_OPTIONS = listOf(
@@ -579,6 +586,58 @@ object SalaryAdvanceContract {
         )
     }
 
+    fun formatBorrowedIdBadge(
+        isBorrowedId: Boolean,
+        holderName: String?,
+        cccdMasked: String?
+    ): String? {
+        if (!isBorrowedId) return null
+        val safeHolder = holderName?.trim().orEmpty().ifBlank { "Chủ CCCD" }
+        val safeMasked = cccdMasked?.trim().orEmpty()
+        return if (safeMasked.isNotEmpty()) {
+            "Mượn CCCD: $safeHolder ($safeMasked)"
+        } else {
+            "Mượn CCCD: $safeHolder"
+        }
+    }
+
+    fun formatBorrowedIdBadge(worker: SalaryAdvanceWorkerOption): String? =
+        formatBorrowedIdBadge(
+            isBorrowedId = worker.isBorrowedId,
+            holderName = worker.borrowedHolderFullName,
+            cccdMasked = worker.borrowedHolderCccdMasked
+        )
+
+    fun formatBorrowedIdBadge(request: SalaryAdvanceRequestSummary): String? =
+        formatBorrowedIdBadge(
+            isBorrowedId = request.isBorrowedId,
+            holderName = request.borrowedHolderFullName,
+            cccdMasked = request.borrowedHolderCccdMasked
+        )
+
+    fun formatBorrowedIdReminder(
+        isBorrowedId: Boolean,
+        holderName: String?,
+        cccdMasked: String?
+    ): String? {
+        val badge = formatBorrowedIdBadge(isBorrowedId, holderName, cccdMasked) ?: return null
+        return "$badge — cho phép CK qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ (tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh)"
+    }
+
+    fun formatBorrowedIdReminder(worker: SalaryAdvanceWorkerOption): String? =
+        formatBorrowedIdReminder(
+            isBorrowedId = worker.isBorrowedId,
+            holderName = worker.borrowedHolderFullName,
+            cccdMasked = worker.borrowedHolderCccdMasked
+        )
+
+    fun formatBorrowedIdReminder(request: SalaryAdvanceRequestSummary): String? =
+        formatBorrowedIdReminder(
+            isBorrowedId = request.isBorrowedId,
+            holderName = request.borrowedHolderFullName,
+            cccdMasked = request.borrowedHolderCccdMasked
+        )
+
     /**
      * Uses backend-returned `bankTransferEligible`, `bankIneligibleReason`, and `bankAccount`
      * snapshot directly without performing client-side account-holder name verification.
@@ -594,14 +653,20 @@ object SalaryAdvanceContract {
         val accountHolderName = acct?.accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
         val bankId = acct?.bankId?.trim()?.takeIf { it.isNotEmpty() }
         val hasBankAccount = acct?.hasBankAccount ?: (accountNumber != null && accountHolderName != null)
-        val isSelfOwned = acct?.isSelfOwned ?: false
+        val isSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
 
         if (worker.bankTransferEligible) {
+            val effectiveSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
+            val isBorrowedNonSelf = worker.isBorrowedId && !effectiveSelfOwned
             return SalaryAdvanceWorkerBankTransferView(
                 canUseBankTransfer = true,
                 hasBankAccount = hasBankAccount,
-                isSelfOwned = true,
-                statusLabel = "Tài khoản chính chủ hợp lệ",
+                isSelfOwned = effectiveSelfOwned,
+                statusLabel = if (isBorrowedNonSelf) {
+                    "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)"
+                } else {
+                    "Tài khoản chính chủ hợp lệ"
+                },
                 reasonCode = null,
                 blockingMessage = null,
                 bankId = bankId,
@@ -614,7 +679,7 @@ object SalaryAdvanceContract {
         val reasonCode = when {
             worker.bankIneligibleReason == "BANK_ACCOUNT_NOT_SELF_OWNED" -> "BANK_ACCOUNT_NOT_SELF_OWNED"
             worker.bankIneligibleReason == "BANK_ACCOUNT_MISSING" -> "BANK_ACCOUNT_MISSING"
-            hasBankAccount && !isSelfOwned -> "BANK_ACCOUNT_NOT_SELF_OWNED"
+            hasBankAccount && !isSelfOwned && !worker.isBorrowedId -> "BANK_ACCOUNT_NOT_SELF_OWNED"
             else -> "BANK_ACCOUNT_MISSING"
         }
 
@@ -1053,7 +1118,10 @@ object SalaryAdvanceContract {
                         bankTransferEligible = bankTransferEligible,
                         bankIneligibleReason = obj.optNullableString("bank_ineligible_reason"),
                         bankAccount = bankAccount,
-                        advance30dSummary = parseWorker30dSummary(obj.optJSONObject("advance_30d_summary"))
+                        advance30dSummary = parseWorker30dSummary(obj.optJSONObject("advance_30d_summary")),
+                        isBorrowedId = obj.optBoolean("is_borrowed_id", false),
+                        borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name"),
+                        borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
                     )
                 )
             }
@@ -1188,8 +1256,23 @@ object SalaryAdvanceContract {
             append(normalizeVietnameseForSearch(worker.recruiterDisplayName))
             append(' ')
             append(normalizeVietnameseForSearch(worker.recruiterCode))
+            append(' ')
+            append(normalizeVietnameseForSearch(worker.borrowedHolderFullName))
+            append(' ')
+            append(normalizeVietnameseForSearch(worker.borrowedHolderCccdMasked))
         }
-        return tokens.all { token -> searchable.contains(token) }
+        val borrowedMaskedDigits = worker.borrowedHolderCccdMasked?.filter { it.isDigit() }.orEmpty()
+        return tokens.all { token ->
+            if (searchable.contains(token)) {
+                true
+            } else {
+                val tokenDigits = token.replace(Regex("[.-]"), "")
+                tokenDigits.length in 4..12 &&
+                    tokenDigits.all { it.isDigit() } &&
+                    borrowedMaskedDigits.length >= 4 &&
+                    borrowedMaskedDigits.endsWith(tokenDigits.takeLast(4))
+            }
+        }
     }
 
     fun eventTypeLabel(eventType: String?): String {
@@ -1472,7 +1555,10 @@ object SalaryAdvanceContract {
             allowedActions = parseAllowedActions(obj.optJSONObject("allowed_actions")),
             lastActivityAt = obj.optString("last_activity_at").trim(),
             createdAt = obj.optString("created_at").trim(),
-            updatedAt = obj.optString("updated_at").trim()
+            updatedAt = obj.optString("updated_at").trim(),
+            isBorrowedId = obj.optBoolean("is_borrowed_id", false),
+            borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 
@@ -1933,5 +2019,56 @@ class SalaryAdvanceService(
             message = SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_PAYLOAD_INVALID")
         )
         return SalaryAdvanceContract.parseRequestDetail(finalizeData)
+    }
+
+    data class EvidenceBatchPhotoInput(
+        val imageBytes: ByteArray,
+        val mimeType: String,
+        val captionNote: String? = null
+    )
+
+    suspend fun uploadEvidenceBatchSequential(
+        requestId: String,
+        initialExpectedVersion: Int,
+        photos: List<EvidenceBatchPhotoInput>,
+        keyPrefix: String = "sa-ev",
+        onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        onPhotoUploaded: ((SalaryAdvanceRequestDetail) -> Unit)? = null
+    ): SalaryAdvanceRequestDetail {
+        if (photos.isEmpty()) {
+            throw BackendApiException(
+                kind = BackendFailureKind.CONTRACT_INVALID,
+                statusCode = 422,
+                backendCode = "SALARY_ADVANCE_EVIDENCE_SIZE_INVALID",
+                message = "Vui lòng chọn ít nhất 1 ảnh chứng từ."
+            )
+        }
+        if (photos.size > SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH) {
+            throw BackendApiException(
+                kind = BackendFailureKind.CONTRACT_INVALID,
+                statusCode = 422,
+                backendCode = "SALARY_ADVANCE_PAYLOAD_INVALID",
+                message = "Chỉ được tải tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh chứng từ mỗi lần gửi."
+            )
+        }
+        var currentVersion = initialExpectedVersion
+        var latestDetail: SalaryAdvanceRequestDetail? = null
+        val total = photos.size
+        photos.forEachIndexed { index, photo ->
+            onProgress?.invoke(index + 1, total)
+            val updated = uploadEvidenceBytes(
+                requestId = requestId,
+                expectedVersion = currentVersion,
+                imageBytes = photo.imageBytes,
+                mimeType = photo.mimeType,
+                captionNote = photo.captionNote,
+                reserveIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("$keyPrefix-r${index + 1}"),
+                finalizeIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("$keyPrefix-f${index + 1}")
+            )
+            currentVersion = updated.request.version
+            latestDetail = updated
+            onPhotoUploaded?.invoke(updated)
+        }
+        return latestDetail!!
     }
 }

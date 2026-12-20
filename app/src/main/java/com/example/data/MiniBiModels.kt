@@ -444,7 +444,10 @@ data class WorkerEpisodeSummary(
     val version: Int = 1,
     val createdAt: String? = null,
     val assignmentKind: String = "STANDARD",
-    val loanHomeEntryId: String? = null
+    val loanHomeEntryId: String? = null,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null
 )
 
 data class WorkerProfileRevisionItem(
@@ -550,7 +553,10 @@ data class WorkerAttachProjectResult(
     val reconciliationHoldId: String? = null,
     val assignmentKind: String = "STANDARD",
     val loanHomeEntryId: String? = null,
-    val countsForRecruitmentKpi: Boolean = true
+    val countsForRecruitmentKpi: Boolean = true,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null
 )
 
 data class TemporaryLoanDecisionResult(
@@ -683,6 +689,10 @@ data class NewWorkerEntryDraft(
     val lookupLoanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList(),
     val assignmentKind: String = "STANDARD", // "STANDARD" | "TEMPORARY_LOAN"
     val loanHomeEntryId: String? = null,
+    val allowWithoutNationalId: Boolean = false,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String = "",
+    val borrowedHolderCccd: String = "",
     val createIdempotencyKey: String? = null,
     val patchIdempotencyKey: String? = null,
     val attachIdempotencyKey: String? = null,
@@ -711,6 +721,18 @@ data class NewWorkerEntryDraft(
     val isValid: Boolean
         get() {
             val resolvedMode = effectiveSourceMode
+            val ownCccdTrimmed = cccd.trim()
+            val ownCccdOk = if (isBorrowedId || allowWithoutNationalId) {
+                ownCccdTrimmed.isEmpty() || DirectEntryContract.isValidCccd12(ownCccdTrimmed)
+            } else {
+                DirectEntryContract.isValidCccd12(ownCccdTrimmed)
+            }
+            val borrowedOk = if (isBorrowedId) {
+                DirectEntryContract.isValidBorrowedHolderName(borrowedHolderFullName) &&
+                    DirectEntryContract.isValidCccd12(DirectEntryContract.cleanCccdDigits(borrowedHolderCccd))
+            } else {
+                true
+            }
             return projectId.isNotBlank() &&
                 resolvedMode != null &&
                 DirectEntryContract.isUuid(recruiterId) &&
@@ -720,7 +742,8 @@ data class NewWorkerEntryDraft(
                 fullName.length <= 256 &&
                 !DirectEntryContract.isFormulaLikeCell(fullName) &&
                 (genderUi.isBlank() || genderUi.trim() in setOf("Nam", "Nữ", "Khác", "MALE", "FEMALE", "OTHER")) &&
-                DirectEntryContract.isValidCccd12(cccd) &&
+                ownCccdOk &&
+                borrowedOk &&
                 DirectEntryContract.isValidFreeDateText(birthDateUi) &&
                 DirectEntryContract.isValidFreeDateText(cccdIssueDateUi) &&
                 phone.trim().length <= 64 &&
@@ -739,6 +762,13 @@ data class NewWorkerEntryDraft(
     fun isValidForIntake(workerIdentitySupported: Boolean): Boolean {
         if (!isValid) return false
         if (!workerIdentitySupported) return true
+        if (allowWithoutNationalId && cccd.trim().isEmpty() && workerId.isNullOrBlank()) {
+            return fullName.trim().isNotEmpty() &&
+                !DirectEntryContract.hasControlCharacter(fullName) &&
+                isBorrowedId &&
+                (birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
+                (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))
+        }
         return when (lookupState) {
             WorkerLookupState.IDLE,
             WorkerLookupState.LOADING,
@@ -790,7 +820,11 @@ data class NewWorkerEntryDraft(
             bankAccountNumber.isNotBlank() ||
             bankAccountHolder.isNotBlank() ||
             bankName.isNotBlank() ||
-            note.isNotBlank()
+            note.isNotBlank() ||
+            allowWithoutNationalId ||
+            isBorrowedId ||
+            borrowedHolderFullName.isNotBlank() ||
+            borrowedHolderCccd.isNotBlank()
 
     fun allStageIds(): List<String> = listOfNotNull(
         portraitStage?.stageId,
@@ -934,7 +968,11 @@ data class WorkerEntryDetail(
     val countsForRecruitmentKpi: Boolean = true,
     val activeLoanOutProjectName: String? = null,
     val pendingLoanTargetEntryId: String? = null,
-    val pendingLoanTargetProjectName: String? = null
+    val pendingLoanTargetProjectName: String? = null,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null,
+    val borrowedHolderCccd: String? = null
 ) {
     val isPhoneMasked: Boolean
         get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
@@ -1021,7 +1059,10 @@ data class DirectEditFormInput(
     val collaboratorDisplayName: String? = null,
     val phoneMasked: Boolean = false,
     val maskedPhoneDisplay: String? = null,
-    val assignmentKind: String = "STANDARD"
+    val assignmentKind: String = "STANDARD",
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String = "",
+    val borrowedHolderCccd: String = ""
 ) {
     val isTemporaryLoan: Boolean
         get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
@@ -1336,7 +1377,10 @@ data class WorkerProfileEntity(
     val countsForRecruitmentKpi: Boolean = true,
     val activeLoanOutProjectName: String? = null,
     val pendingLoanTargetEntryId: String? = null,
-    val pendingLoanTargetProjectName: String? = null
+    val pendingLoanTargetProjectName: String? = null,
+    val isBorrowedId: Boolean = false,
+    val borrowedHolderFullName: String? = null,
+    val borrowedHolderCccdMasked: String? = null
 ) {
     val isTemporaryLoan: Boolean
         get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
@@ -1418,7 +1462,7 @@ interface MiniBiDao {
         WorkReportObligationEntity::class,
         WorkerProfileEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class MiniBiDatabase : RoomDatabase() {
@@ -1476,6 +1520,14 @@ abstract class MiniBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN isBorrowedId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN borrowedHolderFullName TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN borrowedHolderCccdMasked TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniBiDatabase? = null
 
@@ -1486,7 +1538,7 @@ abstract class MiniBiDatabase : RoomDatabase() {
                     MiniBiDatabase::class.java,
                     "mini_bi_hrpartner.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

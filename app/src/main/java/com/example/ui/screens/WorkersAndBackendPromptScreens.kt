@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -75,6 +76,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1212,11 +1214,14 @@ private fun WorkerMultiEntryCard(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val rowValid = draft.isValidForIntake(enforceWorkerIdentity)
+    val isCreatingWithoutOwnCccd = draft.allowWithoutNationalId && draft.cccd.trim().isEmpty()
     val showStep2AndPersonalFlow = !enforceWorkerIdentity ||
         draft.lookupState == WorkerLookupState.NOT_FOUND ||
-        draft.lookupState == WorkerLookupState.EXISTING_PROFILE
+        draft.lookupState == WorkerLookupState.EXISTING_PROFILE ||
+        isCreatingWithoutOwnCccd
     val showPersonalInfoFields = !enforceWorkerIdentity ||
         draft.lookupState == WorkerLookupState.NOT_FOUND ||
+        isCreatingWithoutOwnCccd ||
         (draft.lookupState == WorkerLookupState.EXISTING_PROFILE && draft.editingExistingPersonalInfo)
 
     val statusText = when {
@@ -1436,13 +1441,25 @@ private fun WorkerMultiEntryCard(
                         readOnly = draft.cccdLocked,
                         label = {
                             Text(
-                                if (draft.cccdLocked) "Số CCCD (đã khóa theo hồ sơ gốc)" else "Số CCCD (12 chữ số) *"
+                                when {
+                                    draft.cccdLocked -> "Số CCCD (đã khóa theo hồ sơ gốc)"
+                                    draft.allowWithoutNationalId || draft.isBorrowedId -> "Số CCCD riêng (không bắt buộc khi mượn)"
+                                    else -> "Số CCCD (12 chữ số) *"
+                                }
                             )
                         },
-                        placeholder = { Text("Nhập đúng 12 chữ số CCCD") },
+                        placeholder = {
+                            Text(
+                                if (draft.allowWithoutNationalId || draft.isBorrowedId) {
+                                    "Để trống nếu NLĐ chưa có CCCD riêng"
+                                } else {
+                                    "Nhập đúng 12 chữ số CCCD"
+                                }
+                            )
+                        },
                         textStyle = LocalTextStyle.current.tabularNums(),
-                        isError = cccdInvalid,
-                        supportingText = if (cccdInvalid) {
+                        isError = cccdInvalid && !((draft.allowWithoutNationalId || draft.isBorrowedId) && draft.cccd.trim().isEmpty()),
+                        supportingText = if (cccdInvalid && !((draft.allowWithoutNationalId || draft.isBorrowedId) && draft.cccd.trim().isEmpty())) {
                             { Text("Số CCCD bắt buộc gồm đúng 12 chữ số (giữ nguyên số 0 ở đầu)") }
                         } else null,
                         trailingIcon = if (draft.cccdLocked) {
@@ -1462,6 +1479,42 @@ private fun WorkerMultiEntryCard(
                             .fillMaxWidth()
                             .testTag("row_${rowNumber}_cccd")
                     )
+
+                    if (!draft.cccdLocked) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val next = !draft.allowWithoutNationalId
+                                    onUpdate(
+                                        draft.copy(
+                                            allowWithoutNationalId = next,
+                                            isBorrowedId = if (next) true else draft.isBorrowedId
+                                        )
+                                    )
+                                }
+                                .testTag("row_${rowNumber}_allow_without_national_id"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = draft.allowWithoutNationalId,
+                                onCheckedChange = { checked ->
+                                    onUpdate(
+                                        draft.copy(
+                                            allowWithoutNationalId = checked,
+                                            isBorrowedId = if (checked) true else draft.isBorrowedId
+                                        )
+                                    )
+                                }
+                            )
+                            Text(
+                                text = "NLĐ chưa có CCCD riêng (Mượn CCCD)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = SemanticColors.TextPrimary
+                            )
+                        }
+                    }
 
                     when (draft.lookupState) {
                         WorkerLookupState.IDLE -> {
@@ -2107,6 +2160,103 @@ private fun WorkerMultiEntryCard(
                             onSelect = { opt -> onUpdate(draft.copy(employmentStatusUi = opt.id)) },
                             testTag = "row_${rowNumber}_status"
                         )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(cornerRadius = 10.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = !draft.isBorrowedId
+                                        onUpdate(
+                                            if (next) {
+                                                draft.copy(isBorrowedId = true)
+                                            } else {
+                                                draft.copy(
+                                                    isBorrowedId = false,
+                                                    allowWithoutNationalId = if (draft.cccd.trim().isEmpty()) false else draft.allowWithoutNationalId,
+                                                    borrowedHolderFullName = "",
+                                                    borrowedHolderCccd = ""
+                                                )
+                                            }
+                                        )
+                                    }
+                                    .testTag("row_${rowNumber}_is_borrowed_id"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = draft.isBorrowedId,
+                                    onCheckedChange = { checked ->
+                                        onUpdate(
+                                            if (checked) {
+                                                draft.copy(isBorrowedId = true)
+                                            } else {
+                                                draft.copy(
+                                                    isBorrowedId = false,
+                                                    allowWithoutNationalId = if (draft.cccd.trim().isEmpty()) false else draft.allowWithoutNationalId,
+                                                    borrowedHolderFullName = "",
+                                                    borrowedHolderCccd = ""
+                                                )
+                                            }
+                                        )
+                                    }
+                                )
+                                Text(
+                                    text = "Mượn CCCD cho đợt làm việc này",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SemanticColors.TextPrimary
+                                )
+                            }
+                            if (draft.isBorrowedId) {
+                                val borrowedNameError = draft.borrowedHolderFullName.isNotEmpty() &&
+                                    !DirectEntryContract.isValidBorrowedHolderName(draft.borrowedHolderFullName)
+                                val borrowedCccdClean = DirectEntryContract.cleanCccdDigits(draft.borrowedHolderCccd)
+                                val borrowedCccdError = draft.borrowedHolderCccd.isNotEmpty() &&
+                                    !DirectEntryContract.isValidCccd12(borrowedCccdClean)
+                                OutlinedTextField(
+                                    value = draft.borrowedHolderFullName,
+                                    onValueChange = {
+                                        onUpdate(draft.copy(borrowedHolderFullName = sanitizeSingleLineInput(it, 256)))
+                                    },
+                                    label = { Text("Họ tên người cho mượn CCCD *") },
+                                    placeholder = { Text("Nhập họ tên đầy đủ người cho mượn") },
+                                    isError = borrowedNameError,
+                                    supportingText = if (borrowedNameError) {
+                                        { Text("Vui lòng nhập họ tên người cho mượn CCCD.") }
+                                    } else null,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("row_${rowNumber}_borrowed_holder_name")
+                                )
+                                OutlinedTextField(
+                                    value = draft.borrowedHolderCccd,
+                                    onValueChange = {
+                                        onUpdate(draft.copy(borrowedHolderCccd = it.filter { ch -> ch.isDigit() }.take(12)))
+                                    },
+                                    label = { Text("Số CCCD 12 số người cho mượn *") },
+                                    placeholder = { Text("Nhập đúng 12 chữ số CCCD") },
+                                    textStyle = LocalTextStyle.current.tabularNums(),
+                                    isError = borrowedCccdError,
+                                    supportingText = if (borrowedCccdError) {
+                                        { Text("Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu).") }
+                                    } else null,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("row_${rowNumber}_borrowed_holder_cccd")
+                                )
+                            }
+                        }
 
                         Column(
                             modifier = Modifier
@@ -3035,6 +3185,7 @@ fun WorkersAndDirectEntryScreen(
     var selectedStatusCode by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedProviderTypeFilter by remember(actor.appUserId) { mutableStateOf<String?>(null) }
     var selectedConfirmationStatus by remember(actor.appUserId) { mutableStateOf<String?>(null) }
+    var selectedBorrowedIdOnly by remember(actor.appUserId) { mutableStateOf(false) }
     var filtersSheetOpen by remember(actor.appUserId) { mutableStateOf(false) }
 
     val activeWorkerFilterCount = remember(
@@ -3042,14 +3193,16 @@ fun WorkersAndDirectEntryScreen(
         selectedStatusCode,
         selectedConfirmationStatus,
         selectedProjectId,
-        selectedRecruiterId
+        selectedRecruiterId,
+        selectedBorrowedIdOnly
     ) {
         listOfNotNull(
             selectedProviderTypeFilter,
             selectedStatusCode,
             selectedConfirmationStatus,
             selectedProjectId,
-            selectedRecruiterId
+            selectedRecruiterId,
+            if (selectedBorrowedIdOnly) "borrowed" else null
         ).size
     }
 
@@ -3059,6 +3212,7 @@ fun WorkersAndDirectEntryScreen(
         selectedConfirmationStatus,
         selectedProjectId,
         selectedRecruiterId,
+        selectedBorrowedIdOnly,
         catalog
     ) {
         buildList {
@@ -3071,6 +3225,9 @@ fun WorkersAndDirectEntryScreen(
             when (selectedConfirmationStatus) {
                 "PENDING" -> add("Chờ xác nhận")
                 "CONFIRMED" -> add("Đã xác nhận")
+            }
+            if (selectedBorrowedIdOnly) {
+                add("Đang mượn CCCD")
             }
             selectedProjectId?.let { pid ->
                 add(catalog?.projects?.firstOrNull { it.projectId == pid }?.displayName ?: pid)
@@ -3101,10 +3258,11 @@ fun WorkersAndDirectEntryScreen(
             employmentStatus = selectedStatusCode,
             providerType = selectedProviderTypeFilter,
             intakeConfirmationStatus = selectedConfirmationStatus,
+            borrowedIdOnly = selectedBorrowedIdOnly,
             actorOverride = actor
         )
     }
-    val effectiveFilterChange: (String, String?, String?, String?, String?, String?) -> Unit = { q, proj, rec, status, prov, conf ->
+    val effectiveFilterChange: (String, String?, String?, String?, String?, String?, Boolean) -> Unit = { q, proj, rec, status, prov, conf, borrowedOnly ->
         if (onSearchAndFilterChange != null) {
             onSearchAndFilterChange(q, proj, status)
         } else if (activeScopeKey.isNotBlank()) {
@@ -3116,6 +3274,7 @@ fun WorkersAndDirectEntryScreen(
                 employmentStatus = status,
                 providerType = prov,
                 intakeConfirmationStatus = conf,
+                borrowedIdOnly = borrowedOnly,
                 actorOverride = actor
             )
         }
@@ -3308,7 +3467,8 @@ fun WorkersAndDirectEntryScreen(
                                                             recruiterId = selectedRecruiterId,
                                                             employmentStatus = selectedStatusCode,
                                                             providerType = selectedProviderTypeFilter,
-                                                            intakeConfirmationStatus = selectedConfirmationStatus
+                                                            intakeConfirmationStatus = selectedConfirmationStatus,
+                                                            borrowedIdOnly = selectedBorrowedIdOnly
                                                         )
                                                     }
                                                 },
@@ -3333,7 +3493,8 @@ fun WorkersAndDirectEntryScreen(
                                                         selectedRecruiterId,
                                                         selectedStatusCode,
                                                         selectedProviderTypeFilter,
-                                                        selectedConfirmationStatus
+                                                        selectedConfirmationStatus,
+                                                        selectedBorrowedIdOnly
                                                     )
                                                 },
                                                 modifier = Modifier.size(32.dp)
@@ -3401,6 +3562,35 @@ fun WorkersAndDirectEntryScreen(
                                     }
                                 }
 
+                                // Quick filter chip for borrowed-ID episodes
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HrpTonalChip(
+                                        label = "Đang mượn CCCD",
+                                        selected = selectedBorrowedIdOnly,
+                                        showSelectedCheck = true,
+                                        onClick = {
+                                            val next = !selectedBorrowedIdOnly
+                                            selectedBorrowedIdOnly = next
+                                            effectiveFilterChange(
+                                                searchQuery,
+                                                selectedProjectId,
+                                                selectedRecruiterId,
+                                                selectedStatusCode,
+                                                selectedProviderTypeFilter,
+                                                selectedConfirmationStatus,
+                                                next
+                                            )
+                                        },
+                                        testTag = "worker_borrowed_id_filter_chip"
+                                    )
+                                }
+
                                 // Dismissible active-filter summary strip (ONLY rendered when filters are active!)
                                 if (activeWorkerFilterCount > 0 && activeWorkerFilterSummary.isNotBlank()) {
                                     Row(
@@ -3433,8 +3623,9 @@ fun WorkersAndDirectEntryScreen(
                                                     selectedProjectId = null
                                                     selectedRecruiterId = null
                                                     selectedProviderTypeFilter = null
+                                                    selectedBorrowedIdOnly = false
                                                     onProviderTypeFilterChange?.invoke(null)
-                                                    effectiveFilterChange(searchQuery, null, null, null, null, null)
+                                                    effectiveFilterChange(searchQuery, null, null, null, null, null, false)
                                                 }
                                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                                 .testTag("worker_clear_filters_button")
@@ -3706,13 +3897,15 @@ fun WorkersAndDirectEntryScreen(
             selectedConfirmationStatus = selectedConfirmationStatus,
             selectedProjectId = selectedProjectId,
             selectedRecruiterId = selectedRecruiterId,
-            onApply = { providerType, statusCode, confirmationStatus, projectId, recruiterId ->
+            selectedBorrowedIdOnly = selectedBorrowedIdOnly,
+            onApply = { providerType, statusCode, confirmationStatus, projectId, recruiterId, borrowedIdOnly ->
                 val providerChanged = providerType != selectedProviderTypeFilter
                 selectedProviderTypeFilter = providerType
                 selectedStatusCode = statusCode
                 selectedConfirmationStatus = confirmationStatus
                 selectedProjectId = projectId
                 selectedRecruiterId = recruiterId
+                selectedBorrowedIdOnly = borrowedIdOnly
                 filtersSheetOpen = false
                 if (providerChanged && onProviderTypeFilterChange != null) {
                     onProviderTypeFilterChange(providerType)
@@ -3723,7 +3916,8 @@ fun WorkersAndDirectEntryScreen(
                     recruiterId,
                     statusCode,
                     providerType,
-                    confirmationStatus
+                    confirmationStatus,
+                    borrowedIdOnly
                 )
             },
             onDismiss = { filtersSheetOpen = false }
@@ -4020,12 +4214,14 @@ private fun WorkerFiltersBottomSheet(
     selectedConfirmationStatus: String?,
     selectedProjectId: String?,
     selectedRecruiterId: String?,
+    selectedBorrowedIdOnly: Boolean = false,
     onApply: (
         providerType: String?,
         statusCode: String?,
         confirmationStatus: String?,
         projectId: String?,
-        recruiterId: String?
+        recruiterId: String?,
+        borrowedIdOnly: Boolean
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -4035,6 +4231,7 @@ private fun WorkerFiltersBottomSheet(
     var draftConfirmation by remember(selectedConfirmationStatus) { mutableStateOf(selectedConfirmationStatus) }
     var draftProjectId by remember(selectedProjectId) { mutableStateOf(selectedProjectId) }
     var draftRecruiterId by remember(selectedRecruiterId) { mutableStateOf(selectedRecruiterId) }
+    var draftBorrowedIdOnly by remember(selectedBorrowedIdOnly) { mutableStateOf(selectedBorrowedIdOnly) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4169,6 +4366,27 @@ private fun WorkerFiltersBottomSheet(
                     }
                 }
 
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Hồ sơ đặc biệt",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HrpTonalChip(
+                            label = "Đang mượn CCCD",
+                            selected = draftBorrowedIdOnly,
+                            showSelectedCheck = true,
+                            onClick = { draftBorrowedIdOnly = !draftBorrowedIdOnly },
+                            testTag = "worker_borrowed_id_filter_sheet_chip"
+                        )
+                    }
+                }
+
                 if (!catalog?.projects.isNullOrEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -4237,6 +4455,7 @@ private fun WorkerFiltersBottomSheet(
                         draftConfirmation = null
                         draftProjectId = null
                         draftRecruiterId = null
+                        draftBorrowedIdOnly = false
                     },
                     minHeight = 44.dp,
                     cornerRadius = 12.dp,
@@ -4245,7 +4464,7 @@ private fun WorkerFiltersBottomSheet(
                 )
                 Button(
                     onClick = {
-                        onApply(draftProvider, draftStatus, draftConfirmation, draftProjectId, draftRecruiterId)
+                        onApply(draftProvider, draftStatus, draftConfirmation, draftProjectId, draftRecruiterId, draftBorrowedIdOnly)
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -4442,6 +4661,13 @@ internal fun WorkerOperationsRowCard(
                             add("Không tính trùng KPI 30 ngày" to false)
                         }
                     }
+                    DirectEntryContract.formatBorrowedIdBadge(
+                        isBorrowedId = worker.isBorrowedId,
+                        holderName = worker.borrowedHolderFullName,
+                        cccdMasked = worker.borrowedHolderCccdMasked
+                    )?.let { badge ->
+                        add(badge to false)
+                    }
                 }
                 if (loanBadges.isNotEmpty()) {
                     FlowRow(
@@ -4574,6 +4800,17 @@ internal fun WorkerEntryDetailDialog(
                                 contentColor = confirmFg
                             )
                         }
+                        DirectEntryContract.formatBorrowedIdBadge(
+                            isBorrowedId = detail.isBorrowedId,
+                            holderName = detail.borrowedHolderFullName,
+                            cccdMasked = detail.borrowedHolderCccdMasked
+                        )?.let { badge ->
+                            HrpStatusBadge(
+                                text = badge,
+                                containerColor = SemanticColors.WarningBg,
+                                contentColor = SemanticColors.WarningText
+                            )
+                        }
                         detail.workerCode?.trim()?.takeIf { it.isNotEmpty() }?.let { wCode ->
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -4636,6 +4873,16 @@ internal fun WorkerEntryDetailDialog(
                         ?: workerProfileDetail?.nationalIdMasked?.trim()?.ifEmpty { null }
                         ?: "—"
                     DetailItemRow("Số CCCD", displayCccd, tabular = true)
+                    if (detail.isBorrowedId) {
+                        DetailItemRow(
+                            "Người cho mượn CCCD",
+                            detail.borrowedHolderFullName?.trim()?.ifEmpty { null } ?: "Chủ CCCD"
+                        )
+                        val borrowedCccdDisplay = detail.borrowedHolderCccd?.trim()?.ifEmpty { null }
+                            ?: detail.borrowedHolderCccdMasked?.trim()?.ifEmpty { null }
+                            ?: "—"
+                        DetailItemRow("CCCD người cho mượn", borrowedCccdDisplay, tabular = true)
+                    }
                     DetailItemRow(
                         "Ngày cấp CCCD",
                         detail.nationalIdIssuedAt?.trim()?.takeIf { it.isNotEmpty() }?.let {
@@ -6155,6 +6402,90 @@ internal fun WorkerPrivilegedEditDialog(
                                     .testTag("direct_edit_address_input")
                             )
 
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hrpMutedTile(cornerRadius = 10.dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val next = !form.isBorrowedId
+                                            form = if (next) {
+                                                form.copy(isBorrowedId = true)
+                                            } else {
+                                                form.copy(
+                                                    isBorrowedId = false,
+                                                    borrowedHolderFullName = "",
+                                                    borrowedHolderCccd = ""
+                                                )
+                                            }
+                                        }
+                                        .testTag("direct_edit_is_borrowed_id"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = form.isBorrowedId,
+                                        onCheckedChange = { checked ->
+                                            form = if (checked) {
+                                                form.copy(isBorrowedId = true)
+                                            } else {
+                                                form.copy(
+                                                    isBorrowedId = false,
+                                                    borrowedHolderFullName = "",
+                                                    borrowedHolderCccd = ""
+                                                )
+                                            }
+                                        }
+                                    )
+                                    Text(
+                                        text = "Mượn CCCD cho đợt làm việc này",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SemanticColors.TextPrimary
+                                    )
+                                }
+                                if (form.isBorrowedId) {
+                                    val borrowedMaskedHint = baselineDetail.borrowedHolderCccdMasked?.trim()?.ifEmpty { null }
+                                    val borrowedHidden = baselineDetail.isBorrowedId && baselineDetail.borrowedHolderCccd.isNullOrBlank()
+                                    OutlinedTextField(
+                                        value = form.borrowedHolderFullName,
+                                        onValueChange = {
+                                            form = form.copy(borrowedHolderFullName = sanitizeSingleLineInput(it, 256))
+                                        },
+                                        label = { Text("Họ tên người cho mượn CCCD *") },
+                                        isError = fieldErrors.containsKey("borrowed_holder_full_name"),
+                                        supportingText = fieldErrors["borrowed_holder_full_name"]?.let { msg -> { Text(msg) } },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("direct_edit_borrowed_holder_name")
+                                    )
+                                    OutlinedTextField(
+                                        value = form.borrowedHolderCccd,
+                                        onValueChange = {
+                                            form = form.copy(borrowedHolderCccd = it.filter { ch -> ch.isDigit() }.take(12))
+                                        },
+                                        label = { Text("Số CCCD 12 số người cho mượn *") },
+                                        placeholder = if (borrowedHidden && borrowedMaskedHint != null) {
+                                            { Text("Đã ẩn ($borrowedMaskedHint) — nhập 12 số mới nếu cần sửa") }
+                                        } else {
+                                            { Text("Nhập đúng 12 chữ số CCCD") }
+                                        },
+                                        isError = fieldErrors.containsKey("borrowed_holder_cccd"),
+                                        supportingText = fieldErrors["borrowed_holder_cccd"]?.let { msg -> { Text(msg) } },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("direct_edit_borrowed_holder_cccd")
+                                    )
+                                }
+                            }
+
                             if (baselineDetail.workerId != null || baselineDetail.employmentStatus == "OFF") {
                                 val rootChanged = form.nationalId.trim() != baselineDetail.nationalId.orEmpty().trim() ||
                                     form.displayName.trim() != baselineDetail.displayName.trim()
@@ -7137,11 +7468,24 @@ internal fun StandaloneWorkerProfileDetailDialog(
                         } else {
                             ""
                         }
-                        Text(
-                            text = "• ${ep.projectName ?: ep.projectId} (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)}$loanSuffix) · ${DirectEntryContract.isoDateToUiDate(ep.firstWorkDate)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SemanticColors.TextSecondary
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "• ${ep.projectName ?: ep.projectId} (${DirectEntryContract.workStatusUiLabel(ep.employmentStatus)}$loanSuffix) · ${DirectEntryContract.isoDateToUiDate(ep.firstWorkDate)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            DirectEntryContract.formatBorrowedIdBadge(
+                                isBorrowedId = ep.isBorrowedId,
+                                holderName = ep.borrowedHolderFullName,
+                                cccdMasked = ep.borrowedHolderCccdMasked
+                            )?.let { badge ->
+                                HrpStatusBadge(
+                                    text = badge,
+                                    containerColor = SemanticColors.WarningBg,
+                                    contentColor = SemanticColors.WarningText
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -7234,6 +7578,7 @@ internal fun SalaryAdvanceWorkspaceScreen(
     val actionSubmitting by viewModel.salaryAdvanceActionSubmitting.collectAsStateWithLifecycle()
     val evidenceCaptionDraft by viewModel.salaryAdvanceEvidenceCaptionDraft.collectAsStateWithLifecycle()
     val evidenceUploading by viewModel.salaryAdvanceEvidenceUploading.collectAsStateWithLifecycle()
+    val evidenceUploadProgress by viewModel.salaryAdvanceEvidenceUploadProgress.collectAsStateWithLifecycle()
     val evidenceError by viewModel.salaryAdvanceEvidenceError.collectAsStateWithLifecycle()
 
     val historyOpen by viewModel.salaryAdvanceHistoryOpen.collectAsStateWithLifecycle()
@@ -7359,6 +7704,7 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         actionSubmitting = actionSubmitting,
                         evidenceCaptionDraft = evidenceCaptionDraft,
                         evidenceUploading = evidenceUploading,
+                        evidenceUploadProgress = evidenceUploadProgress,
                         evidenceError = evidenceError,
                         onBackToList = { viewModel.backFromSalaryAdvanceDetailToList() },
                         onRefresh = { viewModel.refreshSalaryAdvanceActiveDetail() },
@@ -7369,7 +7715,8 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         onActionNoteDraftChange = { viewModel.updateSalaryAdvanceActionNoteDraft(it) },
                         onSubmitTransitionAction = { act -> viewModel.submitSalaryAdvanceTransitionAction(act) },
                         onEvidenceCaptionChange = { viewModel.updateSalaryAdvanceEvidenceCaptionDraft(it) },
-                        onUploadEvidenceUri = { uri -> viewModel.uploadSalaryAdvanceEvidenceUri(uri) }
+                        onUploadEvidenceUri = { uri -> viewModel.uploadSalaryAdvanceEvidenceUri(uri) },
+                        onUploadEvidenceUris = { uris -> viewModel.uploadSalaryAdvanceEvidenceUris(uris) }
                     )
                 }
 
@@ -7726,6 +8073,14 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                     style = MaterialTheme.typography.labelSmall.tabularNums(),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                SalaryAdvanceContract.formatBorrowedIdBadge(selectedWorker)?.let { badge ->
+                                                    Spacer(modifier = Modifier.height(3.dp))
+                                                    HrpStatusBadge(
+                                                        text = badge,
+                                                        containerColor = SemanticColors.WarningBg,
+                                                        contentColor = SemanticColors.WarningText
+                                                    )
+                                                }
                                             }
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -7903,10 +8258,22 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
 
-                                                            val bankStatusLabel = if (worker.bankTransferEligible) {
-                                                                "Có TK chính chủ"
-                                                            } else {
-                                                                "Chưa đủ TK chính chủ"
+                                                            val itemBank = SalaryAdvanceContract.describeWorkerBankTransferEligibility(worker)
+                                                            val bankStatusLabel = when {
+                                                                itemBank.canUseBankTransfer && worker.isBorrowedId && !itemBank.isSelfOwned ->
+                                                                    "Hợp lệ CK (Mượn CCCD)"
+                                                                itemBank.canUseBankTransfer ->
+                                                                    "Có TK chính chủ"
+                                                                else ->
+                                                                    "Chưa đủ TK chính chủ"
+                                                            }
+
+                                                            SalaryAdvanceContract.formatBorrowedIdBadge(worker)?.let { badge ->
+                                                                HrpStatusBadge(
+                                                                    text = badge,
+                                                                    containerColor = SemanticColors.WarningBg,
+                                                                    contentColor = SemanticColors.WarningText
+                                                                )
                                                             }
 
                                                             Text(
@@ -7982,6 +8349,25 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                     style = MaterialTheme.typography.titleSmall.tabularNums(),
                                     fontWeight = FontWeight.Bold
                                 )
+
+                                SalaryAdvanceContract.formatBorrowedIdReminder(selectedWorker)?.let { reminder ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SemanticColors.WarningBg,
+                                        border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("salary_advance_create_borrowed_id_banner")
+                                    ) {
+                                        Text(
+                                            text = reminder,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SemanticColors.WarningText,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -8164,7 +8550,11 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                         color = bankColor
                                     )
                                     val detailText = bankStatus.blockingMessage
-                                        ?: "Tài khoản ngân hàng chính chủ đủ điều kiện nhận chuyển khoản."
+                                        ?: if (selectedWorker.isBorrowedId && !bankStatus.isSelfOwned) {
+                                            "Cho phép chuyển khoản qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ."
+                                        } else {
+                                            "Tài khoản ngân hàng chính chủ đủ điều kiện nhận chuyển khoản."
+                                        }
                                     Text(
                                         text = detailText,
                                         style = MaterialTheme.typography.bodySmall,
@@ -8705,6 +9095,14 @@ private fun SalaryAdvanceRequestListTabContent(
                             }
                         }
 
+                        SalaryAdvanceContract.formatBorrowedIdBadge(item)?.let { badge ->
+                            HrpStatusBadge(
+                                text = badge,
+                                containerColor = SemanticColors.WarningBg,
+                                contentColor = SemanticColors.WarningText
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -8767,6 +9165,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
     actionSubmitting: Boolean,
     evidenceCaptionDraft: String,
     evidenceUploading: Boolean,
+    evidenceUploadProgress: Pair<Int, Int>? = null,
     evidenceError: String?,
     onBackToList: () -> Unit,
     onRefresh: () -> Unit,
@@ -8777,18 +9176,19 @@ private fun SalaryAdvanceRequestDetailTabContent(
     onActionNoteDraftChange: (String) -> Unit,
     onSubmitTransitionAction: (String) -> Unit,
     onEvidenceCaptionChange: (String) -> Unit,
-    onUploadEvidenceUri: (Uri) -> Unit
+    onUploadEvidenceUri: (Uri) -> Unit,
+    onUploadEvidenceUris: (List<Uri>) -> Unit = { uris -> uris.firstOrNull()?.let(onUploadEvidenceUri) }
 ) {
     val context = LocalContext.current
     var cameraTempUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var localCameraError by remember { mutableStateOf<String?>(null) }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
+    val multiImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             localCameraError = null
-            onUploadEvidenceUri(uri)
+            onUploadEvidenceUris(uris)
         }
     }
 
@@ -8975,6 +9375,32 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 text = SalaryAdvanceContract.evidenceReviewStateShortLabel(req.evidenceReviewState),
                                 tint = evStateColor
                             )
+                            SalaryAdvanceContract.formatBorrowedIdBadge(req)?.let { badge ->
+                                HrpStatusBadge(
+                                    text = badge,
+                                    containerColor = SemanticColors.WarningBg,
+                                    contentColor = SemanticColors.WarningText
+                                )
+                            }
+                        }
+                    }
+
+                    SalaryAdvanceContract.formatBorrowedIdReminder(req)?.let { reminder ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SemanticColors.WarningBg,
+                            border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("salary_advance_detail_borrowed_id_banner")
+                        ) {
+                            Text(
+                                text = reminder,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SemanticColors.WarningText,
+                                modifier = Modifier.padding(10.dp)
+                            )
                         }
                     }
 
@@ -9056,10 +9482,21 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "Tài khoản nhận: ${snap.institutionName}",
+                                    text = if (req.isBorrowedId) {
+                                        "Tài khoản ngân hàng nhận chuyển khoản (Mượn CCCD · STK người thân/chủ CCCD)"
+                                    } else {
+                                        "Tài khoản nhận: ${snap.institutionName}"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                                if (req.isBorrowedId) {
+                                    Text(
+                                        text = "Ngân hàng: ${snap.institutionName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
                                     text = "${snap.accountHolderName} · ${snap.accountNumberMasked}",
                                     style = MaterialTheme.typography.bodySmall.tabularNums(),
@@ -9382,7 +9819,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                     }
 
                     // Chọn phiên bản chứng từ đã tải lên
-                    if (sortedVersions.size > 1) {
+                    if (sortedVersions.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -9443,11 +9880,15 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         )
                     }
 
-                    // Khung tải lên ảnh chứng từ nhận tiền (dành cho QLDA khi được phép)
+                    // Khung tải lên ảnh chứng từ nhận tiền (dành cho QLDA khi được phép — hỗ trợ cả CK mượn CCCD)
                     if (req.allowedActions.canUploadEvidence) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                         Text(
-                            text = "Tải lên ảnh NLĐ nhận tiền mặt (JPEG/PNG ≤ 10MB)",
+                            text = if (req.isBorrowedId || req.paymentMethod.equals("BANK_TRANSFER", ignoreCase = true)) {
+                                "Tải lên ảnh chứng từ / chứng minh mối quan hệ (JPEG/PNG ≤ 10MB · tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh/lần gửi)"
+                            } else {
+                                "Tải lên ảnh NLĐ nhận tiền mặt (JPEG/PNG ≤ 10MB · tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh/lần gửi)"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -9475,13 +9916,18 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         }
 
                         if (evidenceUploading) {
+                            val progressLabel = if (evidenceUploadProgress != null && evidenceUploadProgress.second > 0) {
+                                "Đang tải ảnh ${evidenceUploadProgress.first}/${evidenceUploadProgress.second}…"
+                            } else {
+                                "Đang tải ảnh chứng từ lên máy chủ…"
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.testTag("salary_advance_evidence_uploading_indicator")
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text("Đang tải ảnh chứng từ lên máy chủ…", style = MaterialTheme.typography.bodySmall)
+                                Text(progressLabel, style = MaterialTheme.typography.bodySmall)
                             }
                         }
 
@@ -9513,7 +9959,11 @@ private fun SalaryAdvanceRequestDetailTabContent(
                             }
 
                             Button(
-                                onClick = { imagePickerLauncher.launch("image/*") },
+                                onClick = {
+                                    multiImagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
                                 enabled = !anyBusy,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -9522,7 +9972,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                             ) {
                                 Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Chọn ảnh")
+                                Text("Chọn ảnh (tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH})")
                             }
                         }
                     }

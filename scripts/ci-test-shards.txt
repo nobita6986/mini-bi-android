@@ -22,6 +22,7 @@
 1:com.example.CrmPushAndBubblesContractTest
 1:com.example.Sync5afc75b1ContractTest
 1:com.example.Be769cbe18CompatHardeningTest
+1:com.example.BorrowedCccdAndMultiEvidenceTest
 
 # Shard 2: Compose UI Authorization Robolectric & Smoke Suites
 2:com.example.WorkerUiAuthorizationRobolectricTest

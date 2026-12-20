@@ -686,6 +686,10 @@ class EncryptedDirectEntryDraftStore(
         put("lookup_baseline_issue_place", d.lookupBaselineIssuePlace ?: JSONObject.NULL)
         put("assignment_kind", d.assignmentKind)
         put("loan_home_entry_id", d.loanHomeEntryId ?: JSONObject.NULL)
+        put("allow_without_national_id", d.allowWithoutNationalId)
+        put("is_borrowed_id", d.isBorrowedId)
+        put("borrowed_holder_full_name", d.borrowedHolderFullName)
+        put("borrowed_holder_cccd", d.borrowedHolderCccd)
         put("create_idempotency_key", d.createIdempotencyKey ?: JSONObject.NULL)
         put("patch_idempotency_key", d.patchIdempotencyKey ?: JSONObject.NULL)
         put("attach_idempotency_key", d.attachIdempotencyKey ?: JSONObject.NULL)
@@ -759,6 +763,18 @@ class EncryptedDirectEntryDraftStore(
             lookupBaselineIssuePlace = optNullStr("lookup_baseline_issue_place"),
             assignmentKind = optNullStr("assignment_kind") ?: "STANDARD",
             loanHomeEntryId = optNullStr("loan_home_entry_id"),
+            allowWithoutNationalId = obj.optBoolean("allow_without_national_id", false),
+            isBorrowedId = obj.optBoolean("is_borrowed_id", false),
+            borrowedHolderFullName = if (obj.optBoolean("is_borrowed_id", false)) {
+                obj.optString("borrowed_holder_full_name", "")
+            } else {
+                ""
+            },
+            borrowedHolderCccd = if (obj.optBoolean("is_borrowed_id", false)) {
+                obj.optString("borrowed_holder_cccd", "")
+            } else {
+                ""
+            },
             createIdempotencyKey = optNullStr("create_idempotency_key"),
             patchIdempotencyKey = optNullStr("patch_idempotency_key"),
             attachIdempotencyKey = optNullStr("attach_idempotency_key"),
