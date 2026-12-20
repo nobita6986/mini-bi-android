@@ -1247,6 +1247,7 @@ class MiniBiViewModel internal constructor(
     private var lastFilterStatus: String? = null
     private var lastFilterProviderType: String? = null
     private var lastFilterConfirmationStatus: String? = null
+    private var lastFilterBorrowedIdOnly: Boolean = false
     private var lastFilterEntryId: String? = null
     private var lastFilterWorkerId: String? = null
 
@@ -1566,6 +1567,9 @@ class MiniBiViewModel internal constructor(
 
     private val _salaryAdvanceEvidenceUploading = MutableStateFlow(false)
     val salaryAdvanceEvidenceUploading: StateFlow<Boolean> = _salaryAdvanceEvidenceUploading.asStateFlow()
+
+    private val _salaryAdvanceEvidenceUploadProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val salaryAdvanceEvidenceUploadProgress: StateFlow<Pair<Int, Int>?> = _salaryAdvanceEvidenceUploadProgress.asStateFlow()
 
     private val _salaryAdvanceEvidenceError = MutableStateFlow<String?>(null)
     val salaryAdvanceEvidenceError: StateFlow<String?> = _salaryAdvanceEvidenceError.asStateFlow()
@@ -2661,6 +2665,7 @@ class MiniBiViewModel internal constructor(
         lastFilterStatus = null
         lastFilterProviderType = null
         lastFilterConfirmationStatus = null
+        lastFilterBorrowedIdOnly = false
         lastFilterEntryId = null
         lastFilterWorkerId = null
         workerSearchDebounceJob?.cancel()
@@ -5575,8 +5580,9 @@ class MiniBiViewModel internal constructor(
                         continue
                     }
 
-                    // Ensure CCCD lookup ran before Step 1 if row was still IDLE
-                    if (draft.workerId.isNullOrBlank() && draft.lookupState == WorkerLookupState.IDLE) {
+                    // Ensure CCCD lookup ran before Step 1 if row was still IDLE (skip when allowWithoutNationalId & blank CCCD)
+                    val isCreateWithoutOwnCccd = draft.allowWithoutNationalId && draft.cccd.trim().isEmpty()
+                    if (draft.workerId.isNullOrBlank() && draft.lookupState == WorkerLookupState.IDLE && !isCreateWithoutOwnCccd) {
                         try {
                             val lookupRes = repository.directEntryService.lookupWorkerProfile(draft.cccd)
                             if (!isMutationSessionStillValid(sessionGuard)) return@launch
@@ -5630,7 +5636,7 @@ class MiniBiViewModel internal constructor(
                         var workerCode = draft.workerCode
                         var profileVersion = draft.workerProfileVersion ?: 1
 
-                        if (draft.lookupState == WorkerLookupState.NOT_FOUND && workerId.isNullOrBlank()) {
+                        if ((draft.lookupState == WorkerLookupState.NOT_FOUND || isCreateWithoutOwnCccd) && workerId.isNullOrBlank()) {
                             val createPayload = DirectEntryContract.buildCreateWorkerProfilePayload(draft)
                             val (createKey, createFp) = resolveStickyKeyForStep(
                                 existingKey = draft.createIdempotencyKey,
@@ -6275,7 +6281,8 @@ class MiniBiViewModel internal constructor(
         recruiterId: String? = lastFilterRecruiterId,
         employmentStatus: String? = lastFilterStatus,
         providerType: String? = lastFilterProviderType,
-        intakeConfirmationStatus: String? = lastFilterConfirmationStatus
+        intakeConfirmationStatus: String? = lastFilterConfirmationStatus,
+        borrowedIdOnly: Boolean = lastFilterBorrowedIdOnly
     ) {
         workerSearchDebounceJob?.cancel()
         workerSearchDebounceJob = viewModelScope.launch {
@@ -6287,7 +6294,8 @@ class MiniBiViewModel internal constructor(
                 recruiterId = recruiterId,
                 employmentStatus = employmentStatus,
                 providerType = providerType,
-                intakeConfirmationStatus = intakeConfirmationStatus
+                intakeConfirmationStatus = intakeConfirmationStatus,
+                borrowedIdOnly = borrowedIdOnly
             )
         }
     }
@@ -6300,6 +6308,7 @@ class MiniBiViewModel internal constructor(
         employmentStatus: String? = lastFilterStatus,
         providerType: String? = lastFilterProviderType,
         intakeConfirmationStatus: String? = lastFilterConfirmationStatus,
+        borrowedIdOnly: Boolean = lastFilterBorrowedIdOnly,
         entryId: String? = null,
         workerId: String? = null,
         actorOverride: AppActor? = null
@@ -6345,7 +6354,7 @@ class MiniBiViewModel internal constructor(
         }
 
         val expectedGen = bindActorGeneration(effectiveActor)
-        val signature = "g$expectedGen:${effectiveActor.appUserId.lowercase(Locale.ROOT)}:$cleanKey:$search:${projectId.orEmpty()}:${recruiterId.orEmpty()}:${employmentStatus.orEmpty()}:${providerType.orEmpty()}:${intakeConfirmationStatus.orEmpty()}:${entryId.orEmpty()}:${workerId.orEmpty()}"
+        val signature = "g$expectedGen:${effectiveActor.appUserId.lowercase(Locale.ROOT)}:$cleanKey:$search:${projectId.orEmpty()}:${recruiterId.orEmpty()}:${employmentStatus.orEmpty()}:${providerType.orEmpty()}:${intakeConfirmationStatus.orEmpty()}:$borrowedIdOnly:${entryId.orEmpty()}:${workerId.orEmpty()}"
         if (_workerLoading.value && workerFetchJob?.isActive == true && lastWorkerFetchSignature == signature) {
             return
         }
@@ -6357,6 +6366,7 @@ class MiniBiViewModel internal constructor(
         lastFilterStatus = employmentStatus
         lastFilterProviderType = providerType
         lastFilterConfirmationStatus = intakeConfirmationStatus
+        lastFilterBorrowedIdOnly = borrowedIdOnly
         lastFilterEntryId = entryId
         lastFilterWorkerId = workerId
         lastWorkerFetchSignature = signature
@@ -6446,7 +6456,8 @@ class MiniBiViewModel internal constructor(
                         providerType = providerType,
                         workerId = effectiveWorkerIdParam,
                         entryId = entryId,
-                        intakeConfirmationStatus = intakeConfirmationStatus
+                        intakeConfirmationStatus = intakeConfirmationStatus,
+                        borrowedIdOnly = borrowedIdOnly
                     )
                     if (workerFetchToken == fetchToken && isSessionValid(expectedGen, expectedActorId)) {
                         _workerRows.value = page.items
@@ -6561,6 +6572,7 @@ class MiniBiViewModel internal constructor(
             val expectedStatus = lastFilterStatus
             val expectedProviderType = lastFilterProviderType
             val expectedConfirmation = lastFilterConfirmationStatus
+            val expectedBorrowedIdOnly = lastFilterBorrowedIdOnly
             val expectedWorkerId = lastFilterWorkerId
             val expectedEntryId = lastFilterEntryId
             viewModelScope.launch {
@@ -6582,7 +6594,8 @@ class MiniBiViewModel internal constructor(
                         providerType = expectedProviderType,
                         workerId = expectedWorkerId,
                         entryId = expectedEntryId,
-                        intakeConfirmationStatus = expectedConfirmation
+                        intakeConfirmationStatus = expectedConfirmation,
+                        borrowedIdOnly = expectedBorrowedIdOnly
                     )
                     if (!isSessionValid(expectedGen, expectedActorId) ||
                         workerFetchToken != expectedFetchToken ||
@@ -8971,6 +8984,7 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceActionSubmitting.value = false
         _salaryAdvanceEvidenceCaptionDraft.value = ""
         _salaryAdvanceEvidenceUploading.value = false
+        _salaryAdvanceEvidenceUploadProgress.value = null
         _salaryAdvanceEvidenceError.value = null
         resetSalaryAdvanceHistoryState()
         salaryAdvanceCreateIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-create")
@@ -9747,38 +9761,77 @@ class MiniBiViewModel internal constructor(
     }
 
     fun uploadSalaryAdvanceEvidenceUri(uri: Uri) {
+        uploadSalaryAdvanceEvidenceUris(listOf(uri))
+    }
+
+    fun uploadSalaryAdvanceEvidenceUris(uris: List<Uri>) {
         if (_salaryAdvanceEvidenceUploading.value) return
+        if (uris.isEmpty()) return
         val detail = _salaryAdvanceActiveDetail.value ?: return
         if (!detail.request.allowedActions.canUploadEvidence) return
+        if (uris.size > SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH) {
+            _salaryAdvanceEvidenceError.value =
+                "Chỉ được chọn tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh chứng từ mỗi lần gửi."
+            return
+        }
 
         _salaryAdvanceEvidenceError.value = null
         _salaryAdvanceConflictBanner.value = null
         _salaryAdvanceEvidenceUploading.value = true
+        _salaryAdvanceEvidenceUploadProgress.value = 1 to uris.size
 
         viewModelScope.launch {
-            var stagedRef: StagedDocumentRef? = null
+            var currentVersion = detail.request.version
+            var uploadedCount = 0
+            val captionNote = _salaryAdvanceEvidenceCaptionDraft.value
             try {
-                val prepared = repository.directEntryService.prepareLocalAttachmentUri(
-                    documentType = "WORKER_PORTRAIT",
-                    uri = uri
-                )
-                stagedRef = prepared
-                val localPath = prepared.localFilePath ?: throw BackendApiException(
-                    kind = BackendFailureKind.INVALID_REQUEST,
-                    statusCode = 400,
-                    backendCode = "FILE_READ_FAILED",
-                    message = "Không thể đọc tệp ảnh chứng từ đã chọn."
-                )
-                val bytes = withContext(Dispatchers.IO) {
-                    File(localPath).readBytes()
+                for ((index, uri) in uris.withIndex()) {
+                    _salaryAdvanceEvidenceUploadProgress.value = (index + 1) to uris.size
+                    var stagedRef: StagedDocumentRef? = null
+                    try {
+                        val prepared = repository.directEntryService.prepareLocalAttachmentUri(
+                            documentType = "WORKER_PORTRAIT",
+                            uri = uri
+                        )
+                        stagedRef = prepared
+                        val localPath = prepared.localFilePath ?: throw BackendApiException(
+                            kind = BackendFailureKind.INVALID_REQUEST,
+                            statusCode = 400,
+                            backendCode = "FILE_READ_FAILED",
+                            message = "Không thể đọc tệp ảnh chứng từ đã chọn."
+                        )
+                        val bytes = withContext(Dispatchers.IO) {
+                            File(localPath).readBytes()
+                        }
+                        val updated = performSalaryAdvanceEvidenceUpload(
+                            requestId = detail.request.requestId,
+                            expectedVersion = currentVersion,
+                            imageBytes = bytes,
+                            mimeType = prepared.mimeType,
+                            captionNote = captionNote,
+                            refreshListAfter = false
+                        ) ?: break
+                        currentVersion = updated.request.version
+                        uploadedCount++
+                    } finally {
+                        if (stagedRef != null) {
+                            runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
+                        }
+                    }
                 }
-                performSalaryAdvanceEvidenceUpload(
-                    requestId = detail.request.requestId,
-                    expectedVersion = detail.request.version,
-                    imageBytes = bytes,
-                    mimeType = prepared.mimeType,
-                    captionNote = _salaryAdvanceEvidenceCaptionDraft.value
-                )
+                if (uploadedCount > 0) {
+                    if (uploadedCount == uris.size) {
+                        _salaryAdvanceEvidenceCaptionDraft.value = ""
+                    }
+                    loadSalaryAdvanceRequests(append = false)
+                    showBanner(
+                        if (uploadedCount == 1) {
+                            "Đã tải lên ảnh chứng từ nhận tiền thành công."
+                        } else {
+                            "Đã tải lên thành công $uploadedCount/${uris.size} ảnh chứng từ."
+                        }
+                    )
+                }
             } catch (e: BackendApiException) {
                 _salaryAdvanceEvidenceError.value = e.message
             } catch (e: Exception) {
@@ -9786,9 +9839,7 @@ class MiniBiViewModel internal constructor(
                 _salaryAdvanceEvidenceError.value =
                     e.message ?: SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE")
             } finally {
-                if (stagedRef != null) {
-                    runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
-                }
+                _salaryAdvanceEvidenceUploadProgress.value = null
                 _salaryAdvanceEvidenceUploading.value = false
             }
         }
@@ -9806,6 +9857,7 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceEvidenceError.value = null
         _salaryAdvanceConflictBanner.value = null
         _salaryAdvanceEvidenceUploading.value = true
+        _salaryAdvanceEvidenceUploadProgress.value = 1 to 1
 
         viewModelScope.launch {
             try {
@@ -9814,9 +9866,11 @@ class MiniBiViewModel internal constructor(
                     expectedVersion = detail.request.version,
                     imageBytes = imageBytes,
                     mimeType = mimeType,
-                    captionNote = captionNote
+                    captionNote = captionNote,
+                    refreshListAfter = true
                 )
             } finally {
+                _salaryAdvanceEvidenceUploadProgress.value = null
                 _salaryAdvanceEvidenceUploading.value = false
             }
         }
@@ -9827,9 +9881,10 @@ class MiniBiViewModel internal constructor(
         expectedVersion: Int,
         imageBytes: ByteArray,
         mimeType: String,
-        captionNote: String?
-    ) {
-        try {
+        captionNote: String?,
+        refreshListAfter: Boolean = true
+    ): SalaryAdvanceRequestDetail? {
+        return try {
             val updated = repository.salaryAdvanceService.uploadEvidenceBytes(
                 requestId = requestId,
                 expectedVersion = expectedVersion,
@@ -9841,10 +9896,13 @@ class MiniBiViewModel internal constructor(
             )
             salaryAdvanceEvidenceReserveKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res")
             salaryAdvanceEvidenceFinalizeKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
-            _salaryAdvanceEvidenceCaptionDraft.value = ""
             applyUpdatedSalaryAdvanceDetail(updated)
-            loadSalaryAdvanceRequests(append = false)
-            showBanner("Đã tải lên ảnh chứng từ nhận tiền thành công.")
+            if (refreshListAfter) {
+                _salaryAdvanceEvidenceCaptionDraft.value = ""
+                loadSalaryAdvanceRequests(append = false)
+                showBanner("Đã tải lên ảnh chứng từ nhận tiền thành công.")
+            }
+            updated
         } catch (e: BackendApiException) {
             salaryAdvanceEvidenceReserveKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res")
             salaryAdvanceEvidenceFinalizeKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
@@ -9855,12 +9913,14 @@ class MiniBiViewModel internal constructor(
             } else {
                 _salaryAdvanceEvidenceError.value = e.message
             }
+            null
         } catch (e: Exception) {
             e.rethrowIfCancelled()
             salaryAdvanceEvidenceReserveKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res")
             salaryAdvanceEvidenceFinalizeKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
             _salaryAdvanceEvidenceError.value =
                 SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE")
+            null
         }
     }
 

@@ -202,6 +202,36 @@ object DirectEntryContract {
         return CCCD_12_DIGITS_REGEX.matches(trimmed) && trimmed != "000000000000"
     }
 
+    fun normalizeBorrowedHolderName(raw: String): String {
+        return java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC)
+            .trim()
+            .replace(Regex("\\s+"), " ")
+    }
+
+    fun isValidBorrowedHolderName(raw: String): Boolean {
+        val normalized = normalizeBorrowedHolderName(raw)
+        return normalized.length in 1..256 && !hasControlCharacter(normalized)
+    }
+
+    fun cleanCccdDigits(raw: String): String {
+        return raw.replace(Regex("[\\s.-]+"), "")
+    }
+
+    fun formatBorrowedIdBadge(
+        isBorrowedId: Boolean,
+        holderName: String?,
+        cccdMasked: String?
+    ): String? {
+        if (!isBorrowedId) return null
+        val safeHolder = holderName?.trim().orEmpty().ifBlank { "Chủ CCCD" }
+        val safeMasked = cccdMasked?.trim().orEmpty()
+        return if (safeMasked.isNotEmpty()) {
+            "Mượn CCCD: $safeHolder ($safeMasked)"
+        } else {
+            "Mượn CCCD: $safeHolder"
+        }
+    }
+
     fun hasControlCharacter(raw: String): Boolean =
         raw.any { it.code < 32 || it.code == 127 }
 
@@ -538,6 +568,24 @@ object DirectEntryContract {
             if (sourceMode == WorkerSourceMode.CTV && !isValidSafeCatalogId(collaboratorId)) {
                 throw invalid("COLLABORATOR_INVALID", "Khi chọn nguồn CTV, vui lòng chọn Cộng tác viên hợp lệ từ danh mục.")
             }
+            val borrowedName = if (draft.isBorrowedId) normalizeBorrowedHolderName(draft.borrowedHolderFullName) else ""
+            val borrowedCccd = if (draft.isBorrowedId) cleanCccdDigits(draft.borrowedHolderCccd) else ""
+            if (draft.isBorrowedId) {
+                if (borrowedName.length !in 1..256 || hasControlCharacter(borrowedName)) {
+                    throw invalid("BORROWED_HOLDER_NAME_REQUIRED", "Vui lòng nhập họ tên người cho mượn CCCD.")
+                }
+                if (!isValidCccd12(borrowedCccd)) {
+                    throw invalid(
+                        "BORROWED_HOLDER_CCCD_INVALID",
+                        "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+                    )
+                }
+            }
+            val nationalIdPayload = if (draft.isBorrowedId && draft.cccd.trim().isEmpty()) {
+                JSONObject().put("state", "omitted")
+            } else {
+                requiredNationalId12Field(draft.cccd)
+            }
 
             val rowObj = JSONObject().apply {
                 put("project_id", projectId)
@@ -554,13 +602,18 @@ object DirectEntryContract {
                     JSONObject().apply {
                         put("gender", mapGender(draft.genderUi))
                         put("date_of_birth", optionalFreeDateField(draft.birthDateUi))
-                        put("national_id", requiredNationalId12Field(draft.cccd))
+                        put("national_id", nationalIdPayload)
                         put("national_id_issued_at", optionalFreeDateField(draft.cccdIssueDateUi))
                         put("national_id_issued_place", optionalTextField(draft.cccdIssuePlace, 256))
                         put("address", optionalTextField(draft.address, 1024))
                         put("phone", optionalTextField(draft.phone, 64))
                     }
                 )
+                if (draft.isBorrowedId) {
+                    put("is_borrowed_id", true)
+                    put("borrowed_holder_full_name", borrowedName)
+                    put("borrowed_holder_cccd", borrowedCccd)
+                }
                 put("general_note", optionalTextField(draft.note, 4000))
                 put(
                     "payment",
@@ -1254,7 +1307,10 @@ object DirectEntryContract {
             collaboratorDisplayName = detail.collaboratorDisplayName?.trim()?.ifEmpty { null },
             phoneMasked = masked,
             maskedPhoneDisplay = maskedDisplay,
-            assignmentKind = detail.assignmentKind
+            assignmentKind = detail.assignmentKind,
+            isBorrowedId = detail.isBorrowedId,
+            borrowedHolderFullName = detail.borrowedHolderFullName?.trim().orEmpty(),
+            borrowedHolderCccd = detail.borrowedHolderCccd?.trim().orEmpty()
         )
     }
 
@@ -1721,6 +1777,39 @@ object DirectEntryContract {
             }
         }
 
+        val nextBorrowed = form.isBorrowedId
+        val baseBorrowed = baseline.isBorrowedId
+        if (!nextBorrowed) {
+            if (baseBorrowed) {
+                // BE strictly rejects non-null holder fields when is_borrowed_id is false
+                patch.put("is_borrowed_id", false)
+                patch.put("borrowed_holder_full_name", JSONObject.NULL)
+                patch.put("borrowed_holder_cccd", JSONObject.NULL)
+            }
+        } else {
+            val normalizedName = normalizeBorrowedHolderName(form.borrowedHolderFullName)
+            val cleanedCccd = cleanCccdDigits(form.borrowedHolderCccd)
+            val baseName = baseline.borrowedHolderFullName?.trim().orEmpty()
+            val baseCccd = baseline.borrowedHolderCccd?.trim().orEmpty()
+            val toggledOn = !baseBorrowed
+            val nameChanged = normalizedName != baseName
+            val cccdChanged = cleanedCccd != baseCccd
+            if (toggledOn || nameChanged || cccdChanged) {
+                if (normalizedName.length !in 1..256 || hasControlCharacter(normalizedName)) {
+                    throw invalid("BORROWED_HOLDER_NAME_REQUIRED", "Vui lòng nhập họ tên người cho mượn CCCD.")
+                }
+                if (!isValidCccd12(cleanedCccd)) {
+                    throw invalid(
+                        "BORROWED_HOLDER_CCCD_INVALID",
+                        "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+                    )
+                }
+                patch.put("is_borrowed_id", true)
+                patch.put("borrowed_holder_full_name", normalizedName)
+                patch.put("borrowed_holder_cccd", cleanedCccd)
+            }
+        }
+
         return patch
     }
 
@@ -1851,6 +1940,23 @@ object DirectEntryContract {
                 "Tên chủ tài khoản không hợp lệ (tối đa 256 ký tự, không bắt đầu bằng ký tự công thức)."
         }
 
+        if (form.isBorrowedId) {
+            val baseBorrowed = baseline.isBorrowedId
+            val normalizedBorrowedName = normalizeBorrowedHolderName(form.borrowedHolderFullName)
+            val cleanedBorrowedCccd = cleanCccdDigits(form.borrowedHolderCccd)
+            val nameChanged = normalizedBorrowedName != baseline.borrowedHolderFullName?.trim().orEmpty()
+            val cccdChanged = cleanedBorrowedCccd != baseline.borrowedHolderCccd?.trim().orEmpty()
+            if (!baseBorrowed || nameChanged || cccdChanged) {
+                if (normalizedBorrowedName.length !in 1..256 || hasControlCharacter(normalizedBorrowedName)) {
+                    errors["borrowed_holder_full_name"] = "Vui lòng nhập họ tên người cho mượn CCCD."
+                }
+                if (!isValidCccd12(cleanedBorrowedCccd)) {
+                    errors["borrowed_holder_cccd"] =
+                        "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+                }
+            }
+        }
+
         return errors
     }
 
@@ -1896,6 +2002,11 @@ object DirectEntryContract {
         if ("worker_details" in keys) {
             hints.add(
                 "• Thông tin cá nhân: Kiểm tra Họ và tên (không để trống nếu chưa có đủ 12 số CCCD), Số CCCD (đúng 9 hoặc 12 chữ số), Ngày sinh và Ngày cấp CCCD (đúng định dạng DD/MM/YYYY)."
+            )
+        }
+        if ("is_borrowed_id" in keys || "borrowed_holder_full_name" in keys || "borrowed_holder_cccd" in keys) {
+            hints.add(
+                "• Mượn CCCD: Khi bật mượn CCCD, bắt buộc nhập Họ tên người cho mượn (1–256 ký tự) và Số CCCD đúng 12 chữ số (không dùng 000000000000)."
             )
         }
         if ("payment" in keys) {
@@ -2013,6 +2124,36 @@ object DirectEntryContract {
                 employmentEffectiveDate = emp.optString("effective_date", next.employmentEffectiveDate),
                 employmentLeaveReason = emp.optNullableString("leave_reason")
             )
+        }
+        if (patch.has("is_borrowed_id")) {
+            val nextBorrowed = patch.optBoolean("is_borrowed_id", next.isBorrowedId)
+            if (!nextBorrowed) {
+                next = next.copy(
+                    isBorrowedId = false,
+                    borrowedHolderFullName = null,
+                    borrowedHolderCccd = null,
+                    borrowedHolderCccdMasked = null
+                )
+            } else {
+                val nextHolderName = if (patch.has("borrowed_holder_full_name")) {
+                    if (patch.isNull("borrowed_holder_full_name")) null else patch.optNullableString("borrowed_holder_full_name")
+                } else {
+                    next.borrowedHolderFullName
+                }
+                val nextHolderCccd = if (patch.has("borrowed_holder_cccd")) {
+                    if (patch.isNull("borrowed_holder_cccd")) null else patch.optNullableString("borrowed_holder_cccd")
+                } else {
+                    next.borrowedHolderCccd
+                }
+                val nextMasked = nextHolderCccd?.takeIf { it.length >= 4 }?.let { "***${it.takeLast(4)}" }
+                    ?: next.borrowedHolderCccdMasked
+                next = next.copy(
+                    isBorrowedId = true,
+                    borrowedHolderFullName = nextHolderName,
+                    borrowedHolderCccd = nextHolderCccd,
+                    borrowedHolderCccdMasked = nextMasked
+                )
+            }
         }
         return next
     }
@@ -2291,7 +2432,10 @@ object DirectEntryContract {
                         },
                         activeLoanOutProjectName = item.optNullableString("active_loan_out_project_name"),
                         pendingLoanTargetEntryId = item.optNullableString("pending_loan_target_entry_id"),
-                        pendingLoanTargetProjectName = item.optNullableString("pending_loan_target_project_name")
+                        pendingLoanTargetProjectName = item.optNullableString("pending_loan_target_project_name"),
+                        isBorrowedId = item.optBoolean("is_borrowed_id", false),
+                        borrowedHolderFullName = item.optNullableString("borrowed_holder_full_name"),
+                        borrowedHolderCccdMasked = item.optNullableString("borrowed_holder_cccd_masked")
                     )
                 )
             }
@@ -2540,7 +2684,11 @@ object DirectEntryContract {
             },
             activeLoanOutProjectName = entry.optNullableString("active_loan_out_project_name"),
             pendingLoanTargetEntryId = entry.optNullableString("pending_loan_target_entry_id"),
-            pendingLoanTargetProjectName = entry.optNullableString("pending_loan_target_project_name")
+            pendingLoanTargetProjectName = entry.optNullableString("pending_loan_target_project_name"),
+            isBorrowedId = entry.optBoolean("is_borrowed_id", false),
+            borrowedHolderFullName = entry.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked = entry.optNullableString("borrowed_holder_cccd_masked"),
+            borrowedHolderCccd = entry.optNullableString("borrowed_holder_cccd")
         )
     }
 
@@ -3062,7 +3210,8 @@ object DirectEntryContract {
 
     fun buildCreateWorkerProfilePayload(draft: NewWorkerEntryDraft): JSONObject {
         val cccd = draft.cccd.trim()
-        if (!isValidCccd12(cccd)) {
+        val allowWithoutId = draft.allowWithoutNationalId && cccd.isEmpty()
+        if (!allowWithoutId && !isValidCccd12(cccd)) {
             throw invalid(
                 "WORKER_NATIONAL_ID_INVALID",
                 "Số CCCD bắt buộc gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
@@ -3076,8 +3225,11 @@ object DirectEntryContract {
             )
         }
         val payload = JSONObject()
-            .put("national_id", cccd)
+            .put("national_id", if (allowWithoutId) JSONObject.NULL else cccd)
             .put("display_name", displayName)
+        if (draft.allowWithoutNationalId) {
+            payload.put("allow_without_national_id", true)
+        }
 
         val dobRaw = draft.birthDateUi.trim()
         if (dobRaw.isNotEmpty()) {
@@ -3394,6 +3546,22 @@ object DirectEntryContract {
         if (paymentObj is JSONObject) {
             payload.put("payment", paymentObj)
         }
+        if (draft.isBorrowedId) {
+            val normalizedName = normalizeBorrowedHolderName(draft.borrowedHolderFullName)
+            val cleanedCccd = cleanCccdDigits(draft.borrowedHolderCccd)
+            if (normalizedName.length !in 1..256 || hasControlCharacter(normalizedName)) {
+                throw invalid("BORROWED_HOLDER_NAME_REQUIRED", "Vui lòng nhập họ tên người cho mượn CCCD.")
+            }
+            if (!isValidCccd12(cleanedCccd)) {
+                throw invalid(
+                    "BORROWED_HOLDER_CCCD_INVALID",
+                    "Số CCCD người cho mượn phải gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu)."
+                )
+            }
+            payload.put("is_borrowed_id", true)
+            payload.put("borrowed_holder_full_name", normalizedName)
+            payload.put("borrowed_holder_cccd", cleanedCccd)
+        }
         return payload
     }
 
@@ -3503,7 +3671,10 @@ object DirectEntryContract {
             version = obj.optInt("version", 1).coerceAtLeast(1),
             createdAt = obj.optNullableString("created_at"),
             assignmentKind = obj.optNullableString("assignment_kind")?.uppercase(Locale.ROOT) ?: "STANDARD",
-            loanHomeEntryId = obj.optNullableString("loan_home_entry_id")
+            loanHomeEntryId = obj.optNullableString("loan_home_entry_id"),
+            isBorrowedId = obj.optBoolean("is_borrowed_id", false),
+            borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 
@@ -3751,7 +3922,10 @@ object DirectEntryContract {
                 json.optBoolean("counts_for_recruitment_kpi", true)
             } else {
                 true
-            }
+            },
+            isBorrowedId = json.optBoolean("is_borrowed_id", false),
+            borrowedHolderFullName = json.optNullableString("borrowed_holder_full_name"),
+            borrowedHolderCccdMasked = json.optNullableString("borrowed_holder_cccd_masked")
         )
     }
 
@@ -4975,7 +5149,8 @@ class DirectEntryService(
         firstWorkDateTo: String? = null,
         workerId: String? = null,
         entryId: String? = null,
-        intakeConfirmationStatus: String? = null
+        intakeConfirmationStatus: String? = null,
+        borrowedIdOnly: Boolean = false
     ): WorkerDirectoryPageResult = withContext(Dispatchers.IO) {
         if (scope !in DirectEntryContract.ALLOWED_WORKER_SCOPES) {
             throw BackendApiException(
@@ -5028,6 +5203,9 @@ class DirectEntryService(
             it in setOf("PENDING", "CONFIRMED")
         }
         normalizedConfirmation?.let { urlBuilder.addQueryParameter("intake_confirmation_status", it) }
+        if (borrowedIdOnly) {
+            urlBuilder.addQueryParameter("borrowed_id_only", "true")
+        }
 
         val built = urlBuilder.build()
         val pathWithQuery = built.encodedPath + (built.encodedQuery?.let { "?$it" } ?: "")
@@ -5046,7 +5224,8 @@ class DirectEntryService(
             normalizedDateTo == null &&
             normalizedWorkerId == null &&
             normalizedEntryId == null &&
-            normalizedConfirmation == null
+            normalizedConfirmation == null &&
+            !borrowedIdOnly
         ) {
             dao.clearCachedWorkersByScope(scope)
             if (page.items.isNotEmpty()) {
