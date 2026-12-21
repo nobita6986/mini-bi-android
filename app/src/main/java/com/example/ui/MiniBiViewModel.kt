@@ -854,6 +854,8 @@ class MiniBiViewModel internal constructor(
                 lookupNationalIdMasked = null,
                 lookupReconciliation = null,
                 editingExistingPersonalInfo = false,
+                lookupCanIntakeEdit = true,
+                lookupPiiRedacted = false,
                 lookupBaselineFullName = null,
                 lookupBaselineGenderUi = null,
                 lookupBaselineBirthDateUi = null,
@@ -995,6 +997,8 @@ class MiniBiViewModel internal constructor(
                     patchIdempotencyKey = null,
                     patchPayloadFingerprint = null
                 )
+            } else if (!row.lookupCanIntakeEdit) {
+                row.copy(editingExistingPersonalInfo = false)
             } else {
                 row.copy(editingExistingPersonalInfo = true)
             }
@@ -1029,6 +1033,8 @@ class MiniBiViewModel internal constructor(
                     workerProfileVersion = null,
                     cccdLocked = false,
                     editingExistingPersonalInfo = false,
+                    lookupCanIntakeEdit = true,
+                    lookupPiiRedacted = false,
                     lookupPhoneMasked = false,
                     lookupMaskedPhoneDisplay = null,
                     lookupActiveEpisodes = emptyList(),
@@ -1113,6 +1119,8 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = p.version,
                                 cccdLocked = true,
                                 editingExistingPersonalInfo = false,
+                                lookupCanIntakeEdit = p.allowedActions.canIntakeEdit,
+                                lookupPiiRedacted = p.piiRedacted,
                                 lookupBaselineFullName = p.displayName,
                                 lookupBaselineGenderUi = genderUi,
                                 lookupBaselineBirthDateUi = dobUi,
@@ -1142,6 +1150,8 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = null,
                                 cccdLocked = false,
                                 editingExistingPersonalInfo = false,
+                                lookupCanIntakeEdit = true,
+                                lookupPiiRedacted = false,
                                 lookupBaselineFullName = null,
                                 lookupBaselineGenderUi = null,
                                 lookupBaselineBirthDateUi = null,
@@ -1177,6 +1187,8 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = null,
                                 cccdLocked = false,
                                 editingExistingPersonalInfo = false,
+                                lookupCanIntakeEdit = true,
+                                lookupPiiRedacted = false,
                                 lookupPhoneMasked = false,
                                 lookupMaskedPhoneDisplay = null,
                                 lookupActiveEpisodes = emptyList(),
@@ -1198,7 +1210,10 @@ class MiniBiViewModel internal constructor(
                     updateDraftRow(localId) { row ->
                         row.copy(
                             lookupState = WorkerLookupState.IDLE,
-                            lookupMessage = null
+                            lookupMessage = null,
+                            editingExistingPersonalInfo = false,
+                            lookupCanIntakeEdit = true,
+                            lookupPiiRedacted = false
                         )
                     }
                 } else {
@@ -1218,7 +1233,10 @@ class MiniBiViewModel internal constructor(
                             workerId = null,
                             workerCode = null,
                             workerProfileVersion = null,
-                            cccdLocked = false
+                            cccdLocked = false,
+                            editingExistingPersonalInfo = false,
+                            lookupCanIntakeEdit = true,
+                            lookupPiiRedacted = false
                         )
                     }
                 }
@@ -1230,7 +1248,10 @@ class MiniBiViewModel internal constructor(
                 updateDraftRow(localId) { row ->
                     row.copy(
                         lookupState = WorkerLookupState.NETWORK_ERROR,
-                        lookupMessage = "Chưa tra cứu được CCCD. Vui lòng bấm Thử lại."
+                        lookupMessage = "Chưa tra cứu được CCCD. Vui lòng bấm Thử lại.",
+                        editingExistingPersonalInfo = false,
+                        lookupCanIntakeEdit = true,
+                        lookupPiiRedacted = false
                     )
                 }
             }
@@ -5594,12 +5615,20 @@ class MiniBiViewModel internal constructor(
                                         workerCode = p.workerCode,
                                         workerProfileVersion = p.version,
                                         cccdLocked = true,
-                                        lookupState = WorkerLookupState.EXISTING_PROFILE
+                                        lookupState = WorkerLookupState.EXISTING_PROFILE,
+                                        lookupCanIntakeEdit = p.allowedActions.canIntakeEdit,
+                                        lookupPiiRedacted = p.piiRedacted,
+                                        editingExistingPersonalInfo = false
                                     )
                                     updateDraftRow(draft.localId) { draft }
                                 }
                                 "NOT_FOUND" -> {
-                                    draft = draft.copy(lookupState = WorkerLookupState.NOT_FOUND)
+                                    draft = draft.copy(
+                                        lookupState = WorkerLookupState.NOT_FOUND,
+                                        lookupCanIntakeEdit = true,
+                                        lookupPiiRedacted = false,
+                                        editingExistingPersonalInfo = false
+                                    )
                                     updateDraftRow(draft.localId) { draft }
                                 }
                                 "NEEDS_RECONCILIATION" -> {
@@ -5612,7 +5641,10 @@ class MiniBiViewModel internal constructor(
                                     draft = draft.copy(
                                         lookupState = WorkerLookupState.NEEDS_RECONCILIATION,
                                         lookupMessage = guidance,
-                                        lookupReconciliation = lookupRes.reconciliation
+                                        lookupReconciliation = lookupRes.reconciliation,
+                                        lookupCanIntakeEdit = true,
+                                        lookupPiiRedacted = false,
+                                        editingExistingPersonalInfo = false
                                     )
                                     updateDraftRow(draft.localId) { draft }
                                     firstRowError = guidance
@@ -5691,6 +5723,9 @@ class MiniBiViewModel internal constructor(
                                 workerProfileVersion = profileVersion,
                                 cccdLocked = true,
                                 lookupState = WorkerLookupState.EXISTING_PROFILE,
+                                lookupCanIntakeEdit = created.profile.allowedActions.canIntakeEdit,
+                                lookupPiiRedacted = created.profile.piiRedacted,
+                                editingExistingPersonalInfo = false,
                                 createIdempotencyKey = null,
                                 createPayloadFingerprint = null
                             )
@@ -5698,7 +5733,7 @@ class MiniBiViewModel internal constructor(
                         } else if (workerId.isNullOrBlank()) {
                             firstRowError = "Không xác định được hồ sơ định danh theo CCCD. Vui lòng tra cứu lại."
                             continue
-                        } else if (draft.editingExistingPersonalInfo) {
+                        } else if (draft.editingExistingPersonalInfo && draft.lookupCanIntakeEdit) {
                             // Step 1b: Intentional personal-info edit via PATCH (never sends national_id)
                             val patchPayload = DirectEntryContract.buildIntakePatchWorkerProfilePayload(
                                 expectedVersion = profileVersion,
@@ -5770,6 +5805,13 @@ class MiniBiViewModel internal constructor(
                                     throw patchErr
                                 }
                             }
+                        } else if (draft.editingExistingPersonalInfo) {
+                            draft = draft.copy(
+                                editingExistingPersonalInfo = false,
+                                patchIdempotencyKey = null,
+                                patchPayloadFingerprint = null
+                            )
+                            updateDraftRow(draft.localId) { draft }
                         }
 
                         // Step 2: Attach project episode (flat scalars, no portrait_stage_id/document_stage_ids)

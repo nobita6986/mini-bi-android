@@ -1222,7 +1222,9 @@ private fun WorkerMultiEntryCard(
     val showPersonalInfoFields = !enforceWorkerIdentity ||
         draft.lookupState == WorkerLookupState.NOT_FOUND ||
         isCreatingWithoutOwnCccd ||
-        (draft.lookupState == WorkerLookupState.EXISTING_PROFILE && draft.editingExistingPersonalInfo)
+        (draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
+            draft.editingExistingPersonalInfo &&
+            draft.lookupCanIntakeEdit)
 
     val statusText = when {
         draft.uploadingSlot != null -> "Đang xử lý tệp đính kèm…"
@@ -1672,22 +1674,41 @@ private fun WorkerMultiEntryCard(
                                             color = SemanticColors.TextPrimary
                                         )
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        HrpTonalChip(
-                                            label = if (draft.editingExistingPersonalInfo) {
-                                                "Đang sửa thông tin cá nhân"
-                                            } else {
-                                                "Sửa thông tin cá nhân"
-                                            },
-                                            selected = draft.editingExistingPersonalInfo,
-                                            showSelectedCheck = true,
-                                            onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
-                                            testTag = "row_${rowNumber}_toggle_edit_personal"
-                                        )
+                                    if (draft.lookupCanIntakeEdit) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            HrpTonalChip(
+                                                label = if (draft.editingExistingPersonalInfo) {
+                                                    "Đang sửa thông tin cá nhân"
+                                                } else {
+                                                    "Sửa thông tin cá nhân"
+                                                },
+                                                selected = draft.editingExistingPersonalInfo,
+                                                showSelectedCheck = true,
+                                                onClick = { onToggleEditPersonalInfo(!draft.editingExistingPersonalInfo) },
+                                                testTag = "row_${rowNumber}_toggle_edit_personal"
+                                            )
+                                        }
+                                    }
+                                    if (draft.lookupPiiRedacted || !draft.lookupCanIntakeEdit) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = SemanticColors.SurfaceLight,
+                                            border = BorderStroke(1.dp, SemanticColors.SuccessBorder.copy(alpha = 0.6f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("row_${rowNumber}_cross_project_pii_notice")
+                                        ) {
+                                            Text(
+                                                text = "Hồ sơ đã có tại dự án khác — thông tin cá nhân đang ẩn để bảo mật và được giữ nguyên từ hồ sơ gốc. Bấm Lưu để gắn vào dự án trước, sau đó có thể xem đầy đủ và cập nhật trong chi tiết NLĐ.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.TextSecondary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

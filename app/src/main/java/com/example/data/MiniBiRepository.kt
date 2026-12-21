@@ -675,6 +675,8 @@ class EncryptedDirectEntryDraftStore(
         put("worker_profile_version", d.workerProfileVersion ?: JSONObject.NULL)
         put("cccd_locked", d.cccdLocked)
         put("editing_existing_personal_info", d.editingExistingPersonalInfo)
+        put("lookup_can_intake_edit", d.lookupCanIntakeEdit)
+        put("lookup_pii_redacted", d.lookupPiiRedacted)
         put("lookup_baseline_full_name", d.lookupBaselineFullName ?: JSONObject.NULL)
         put("lookup_baseline_gender_ui", d.lookupBaselineGenderUi ?: JSONObject.NULL)
         put("lookup_baseline_birth_date_ui", d.lookupBaselineBirthDateUi ?: JSONObject.NULL)
@@ -711,6 +713,8 @@ class EncryptedDirectEntryDraftStore(
         val versionVal = if (obj.has("worker_profile_version") && !obj.isNull("worker_profile_version")) {
             obj.optInt("worker_profile_version", 0).takeIf { it > 0 }
         } else null
+        val lookupCanIntakeEdit = obj.optBoolean("lookup_can_intake_edit", true)
+        val lookupPiiRedacted = obj.optBoolean("lookup_pii_redacted", false)
         return NewWorkerEntryDraft(
             localId = localId,
             projectId = obj.optString("project_id", ""),
@@ -751,7 +755,9 @@ class EncryptedDirectEntryDraftStore(
             workerCode = optNullStr("worker_code"),
             workerProfileVersion = versionVal,
             cccdLocked = obj.optBoolean("cccd_locked", false),
-            editingExistingPersonalInfo = obj.optBoolean("editing_existing_personal_info", false),
+            editingExistingPersonalInfo = obj.optBoolean("editing_existing_personal_info", false) && lookupCanIntakeEdit,
+            lookupCanIntakeEdit = lookupCanIntakeEdit,
+            lookupPiiRedacted = lookupPiiRedacted,
             lookupBaselineFullName = optNullStr("lookup_baseline_full_name"),
             lookupBaselineGenderUi = optNullStr("lookup_baseline_gender_ui"),
             lookupBaselineBirthDateUi = optNullStr("lookup_baseline_birth_date_ui"),

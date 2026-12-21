@@ -110,7 +110,7 @@ class BackendHttpClient(
             "LOAN_ALREADY_REJECTED" to "Đề nghị tăng cường này đã bị từ chối trước đó.",
             "AUTH_LOGIN_MODE_MISMATCH" to "Ứng dụng HRP BI chỉ hỗ trợ tài khoản nhân sự nội bộ HRP. Tài khoản Đối tác (Vendor/CTV) không còn đăng nhập được tại đây.",
             "WORKER_PRIVILEGED_EDIT_DENIED" to "Bạn không có quyền chỉnh sửa đặc quyền hồ sơ định danh người lao động này.",
-            "WORKER_PROFILE_ACCESS_DENIED" to "Bạn không có quyền tra cứu hoặc xem hồ sơ định danh người lao động này.",
+            "WORKER_PROFILE_ACCESS_DENIED" to "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần.",
             "WORKER_IDENTITY_ACCESS_DENIED" to "Bạn không có quyền tìm kiếm định danh người lao động.",
             "WORKER_IDENTITY_INTAKE_DENIED" to "Bạn không có quyền tạo mới hoặc cập nhật hồ sơ định danh trong luồng nhập liệu.",
             "WORKER_NATIONAL_ID_INVALID" to "Số CCCD bắt buộc gồm đúng 12 chữ số hợp lệ (giữ nguyên số 0 ở đầu, không dùng 000000000000).",

@@ -3771,7 +3771,8 @@ object DirectEntryContract {
             activeEpisodes = activeEpisodes,
             episodes = episodes,
             revisions = revisions,
-            loanHomeCandidates = loanHomeCandidates
+            loanHomeCandidates = loanHomeCandidates,
+            piiRedacted = obj.optBoolean("pii_redacted", false)
         )
     }
 
