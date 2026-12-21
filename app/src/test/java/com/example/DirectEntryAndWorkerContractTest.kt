@@ -4160,16 +4160,15 @@ class DirectEntryAndWorkerContractTest {
             assertEquals(WorkerLookupState.EXISTING_PROFILE, afterLockedQr.lookupState)
             assertEquals("Locked QR decode must fire zero lookup requests", 0, lookupCalls.get())
 
-            // (2) assignmentMode switching cleanly enforces HRP trực tiếp + Đang làm for TEMPORARY_LOAN
-            vm.setDraftAssignmentMode("qr-locked-row", "TEMPORARY_LOAN")
-            val loanRow = vm.newWorkerDraftRows.single()
-            assertEquals("TEMPORARY_LOAN", loanRow.assignmentKind)
-            assertEquals(homeEntryId, loanRow.loanHomeEntryId)
-            assertEquals(WorkerSourceMode.HRP_DIRECT, loanRow.sourceMode)
-            assertEquals("hrp", loanRow.providerType)
-            assertEquals("", loanRow.collaboratorId)
-            assertEquals("Đang làm", loanRow.employmentStatusUi)
-            assertEquals("Vendor recruiter must be cleared when switching to HRP temporary loan", "", loanRow.recruiterId)
+            // (2) TEMPORARY_LOAN_INTAKE_ENABLED == false keeps assignmentKind == "STANDARD" and loanHomeEntryId == null
+            assertFalse(DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED)
+            vm.updateDraftRow("qr-locked-row") {
+                it.copy(assignmentKind = "TEMPORARY_LOAN", loanHomeEntryId = homeEntryId)
+            }
+            vm.setDraftAssignmentMode("qr-locked-row", "TEMPORARY_LOAN", homeEntryId)
+            val forcedStandardRow = vm.newWorkerDraftRows.single()
+            assertEquals("STANDARD", forcedStandardRow.assignmentKind)
+            assertNull(forcedStandardRow.loanHomeEntryId)
 
             vm.setDraftAssignmentMode("qr-locked-row", "STANDARD")
             val standardRow = vm.newWorkerDraftRows.single()
@@ -4315,5 +4314,398 @@ class DirectEntryAndWorkerContractTest {
                 "Cập nhật theo yêu cầu (run_id=99ce70f7-9f8b-4b5c-9d60-90c33f4680a9)"
             )
         )
+    }
+
+    @Test
+    fun crossProjectWorkerIntake_parsesPiiRedacted_persistsFlags_blocksEditAndSkipsPatchOnSubmit_andMaps403Message() = runBlocking {
+        val workerId = "77777777-2222-4222-8333-444444444499"
+        val entryId = "88888888-2222-4222-8333-444444444499"
+        val recruiterId = "55555555-6666-4777-8888-999999999902"
+        val actorId = "10000000-0000-4000-8000-000000000066"
+
+        // 1. Parse pii_redacted (true, false, omitted -> false) + allowed_actions.can_intake_edit
+        val redactedLookup = DirectEntryContract.parseWorkerProfileLookupResponse(
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "status": "EXISTING_PROFILE",
+                  "national_id": "001122334455",
+                  "profile": {
+                    "worker_id": "$workerId",
+                    "worker_code": "NLD-2026-000901",
+                    "display_name": "Nguyễn Hồ Sơ Dự Án Khác",
+                    "date_of_birth": null,
+                    "phone": "***",
+                    "phone_masked": true,
+                    "address": null,
+                    "national_id_issued_at": null,
+                    "national_id_issued_place": null,
+                    "version": 2,
+                    "cccd_locked": true,
+                    "pii_redacted": true,
+                    "allowed_actions": {
+                      "can_intake_edit": false,
+                      "can_attach_project": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertTrue(redactedLookup.profile!!.piiRedacted)
+        assertFalse(redactedLookup.profile!!.allowedActions.canIntakeEdit)
+        assertTrue(redactedLookup.profile!!.allowedActions.canAttachProject)
+
+        val inScopeDetail = DirectEntryContract.parseWorkerProfileDetailResponse(
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "profile": {
+                    "worker_id": "$workerId",
+                    "worker_code": "NLD-2026-000901",
+                    "display_name": "Nguyễn Hồ Sơ Dự Án Khác",
+                    "version": 2,
+                    "pii_redacted": false,
+                    "allowed_actions": {
+                      "can_intake_edit": true,
+                      "can_attach_project": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertFalse(inScopeDetail.piiRedacted)
+        assertTrue(inScopeDetail.allowedActions.canIntakeEdit)
+
+        val legacyOmittedLookup = DirectEntryContract.parseWorkerProfileLookupResponse(
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "status": "EXISTING_PROFILE",
+                  "national_id": "001122334455",
+                  "profile": {
+                    "worker_id": "$workerId",
+                    "worker_code": "NLD-2026-000901",
+                    "display_name": "Nguyễn Legacy",
+                    "version": 1
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertFalse("Missing pii_redacted must default to false", legacyOmittedLookup.profile!!.piiRedacted)
+
+        // 2. Draft persistence/restoration of lookup_can_intake_edit & lookup_pii_redacted + legacy defaults
+        val draftFile = File(context.cacheDir, "cross_proj_drafts_${System.nanoTime()}.enc")
+        val passthroughCipher = object : CookieCipher {
+            override fun encrypt(plaintext: ByteArray): ByteArray = plaintext
+            override fun decrypt(ciphertext: ByteArray): ByteArray = ciphertext
+        }
+        val store = EncryptedDirectEntryDraftStore(draftFile, passthroughCipher)
+        val crossDraft = NewWorkerEntryDraft(
+            localId = "cross-persist-1",
+            cccd = "001122334455",
+            fullName = "Nguyễn Hồ Sơ Dự Án Khác",
+            workerId = workerId,
+            workerCode = "NLD-2026-000901",
+            workerProfileVersion = 2,
+            cccdLocked = true,
+            lookupState = WorkerLookupState.EXISTING_PROFILE,
+            lookupCanIntakeEdit = false,
+            lookupPiiRedacted = true
+        )
+        store.saveDrafts(actorId, "https://bi.x-ai.click", listOf(crossDraft))
+        val restoredCross = store.loadDrafts(actorId, "https://bi.x-ai.click").single()
+        assertFalse(restoredCross.lookupCanIntakeEdit)
+        assertTrue(restoredCross.lookupPiiRedacted)
+        assertFalse(restoredCross.editingExistingPersonalInfo)
+
+        // Legacy JSON missing lookup_can_intake_edit & lookup_pii_redacted -> defaults true / false;
+        // and JSON with lookup_can_intake_edit=false + editing_existing_personal_info=true clamps editing to false.
+        val rawLegacyRoot = JSONObject().apply {
+            put("version", 1)
+            put("app_user_id", actorId.lowercase())
+            put("server_url", "https://bi.x-ai.click")
+            put(
+                "rows",
+                org.json.JSONArray()
+                    .put(
+                        JSONObject().apply {
+                            put("local_id", "legacy-default-row")
+                            put("cccd", "001122334455")
+                            put("full_name", "Legacy Row")
+                            put("lookup_state", "EXISTING_PROFILE")
+                            put("editing_existing_personal_info", true)
+                        }
+                    )
+                    .put(
+                        JSONObject().apply {
+                            put("local_id", "clamped-cross-row")
+                            put("cccd", "001122334466")
+                            put("full_name", "Clamped Row")
+                            put("lookup_state", "EXISTING_PROFILE")
+                            put("lookup_can_intake_edit", false)
+                            put("lookup_pii_redacted", true)
+                            put("editing_existing_personal_info", true)
+                        }
+                    )
+            )
+        }
+        draftFile.writeBytes(rawLegacyRoot.toString().toByteArray(Charsets.UTF_8))
+        val restoredLegacyRows = store.loadDrafts(actorId, "https://bi.x-ai.click")
+        assertEquals(2, restoredLegacyRows.size)
+        assertTrue(restoredLegacyRows[0].lookupCanIntakeEdit)
+        assertFalse(restoredLegacyRows[0].lookupPiiRedacted)
+        assertTrue(restoredLegacyRows[0].editingExistingPersonalInfo)
+        assertFalse(restoredLegacyRows[1].lookupCanIntakeEdit)
+        assertTrue(restoredLegacyRows[1].lookupPiiRedacted)
+        assertFalse("Restore must clamp editingExistingPersonalInfo when !lookupCanIntakeEdit", restoredLegacyRows[1].editingExistingPersonalInfo)
+        store.clearAll()
+
+        // 3, 4 & 5. ViewModel lookup + toggle guard + submit skips PATCH + 403 WORKER_PROFILE_ACCESS_DENIED message
+        var createCalls = 0
+        var patchCalls = 0
+        var attachCalls = 0
+        var lastAttachBody: String? = null
+        val homeCandidateEntryId = "99999999-2222-4222-8333-444444444499"
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/api/direct-entry/worker-profiles/lookup" -> {
+                        val body = request.body.readUtf8()
+                        if (body.contains("001122334455")) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "ok": true,
+                                  "status": "EXISTING_PROFILE",
+                                  "national_id": "001122334455",
+                                  "profile": {
+                                    "worker_id": "$workerId",
+                                    "worker_code": "NLD-2026-000901",
+                                    "display_name": "Nguyễn Hồ Sơ Dự Án Khác",
+                                    "date_of_birth": null,
+                                    "phone": "***",
+                                    "phone_masked": true,
+                                    "address": null,
+                                    "national_id_issued_at": null,
+                                    "national_id_issued_place": null,
+                                    "version": 2,
+                                    "cccd_locked": true,
+                                    "pii_redacted": true,
+                                    "allowed_actions": {
+                                      "can_intake_edit": false,
+                                      "can_attach_project": true
+                                    },
+                                    "loan_home_candidates": [
+                                      {
+                                        "entry_id": "$homeCandidateEntryId",
+                                        "project_id": "PRJ_OLD",
+                                        "project_name": "Dự án Gốc Khác",
+                                        "first_work_date": "2026-10-01"
+                                      }
+                                    ]
+                                  }
+                                }
+                                """.trimIndent()
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"status":"NOT_FOUND","national_id":"009988776655","profile":null,"reconciliation":null}"""
+                            )
+                        }
+                    }
+                    path == "/api/direct-entry/worker-profiles" && request.method == "POST" -> {
+                        createCalls++
+                        MockResponse().setResponseCode(500).setBody("""{"ok":false,"code":"UNEXPECTED_CREATE"}""")
+                    }
+                    path == "/api/direct-entry/worker-profiles/$workerId" && request.method == "PATCH" -> {
+                        patchCalls++
+                        MockResponse().setResponseCode(403).setBody(
+                            """{"ok":false,"code":"WORKER_PROFILE_ACCESS_DENIED","message":"Access denied"}"""
+                        )
+                    }
+                    path.startsWith("/api/direct-entry/worker-profiles/$workerId") && request.method == "GET" ->
+                        MockResponse().setResponseCode(403).setBody(
+                            """{"ok":false,"code":"WORKER_PROFILE_ACCESS_DENIED","message":"Access denied"}"""
+                        )
+                    path == "/api/direct-entry/worker-profiles/$workerId/projects" && request.method == "POST" -> {
+                        attachCalls++
+                        lastAttachBody = request.body.readUtf8()
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "outcome": "CREATED",
+                              "created": true,
+                              "replayed": false,
+                              "worker_id": "$workerId",
+                              "worker_code": "NLD-2026-000901",
+                              "entry_id": "$entryId",
+                              "employee_code": "HRP0901",
+                              "submission_id": "55555555-6666-4777-8888-999999999902",
+                              "submission_state": "SUBMITTED",
+                              "project_id": "PRJ_NEW",
+                              "first_work_date": "2026-12-21",
+                              "visible": true
+                            }
+                            """.trimIndent()
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"items":[],"page_size":20,"has_more":false,"next_cursor":null}""")
+                }
+            }
+        }
+
+        val repo = createRepository()
+        val expectedAssignmentKindInvalidMsg =
+            "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn."
+        val mappedAssignInvalid = BackendHttpClient.mapHttpError(400, "ASSIGNMENT_KIND_INVALID")
+        assertEquals("ASSIGNMENT_KIND_INVALID", mappedAssignInvalid.backendCode)
+        assertEquals(expectedAssignmentKindInvalidMsg, mappedAssignInvalid.message)
+
+        val expected403Message =
+            "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
+        val accessDeniedErr = runCatching {
+            repo.directEntryService.getWorkerProfile(workerId)
+        }.exceptionOrNull() as? BackendApiException
+        assertNotNull(accessDeniedErr)
+        assertEquals("WORKER_PROFILE_ACCESS_DENIED", accessDeniedErr!!.backendCode)
+        assertEquals(expected403Message, accessDeniedErr.message)
+
+        val vm = MiniBiViewModel(context.applicationContext as android.app.Application, repo)
+        val intakeActor = AppActor(
+            appUserId = actorId,
+            displayName = "QLDA Dự Án Mới",
+            capabilities = listOf("entry_create", "submission_create"),
+            scopes = listOf(com.example.data.ActorScope("project", "PRJ_NEW", "2026-01-01", null)),
+            selfRecruiterSuggestion = recruiterId,
+            allowedWorkerTabs = listOf("managed", "recruited"),
+            canManageWorkerReviewHolds = false
+        )
+        try {
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(
+                NewWorkerEntryDraft(
+                    localId = "cross-row",
+                    cccd = "001122334455",
+                    editingExistingPersonalInfo = true
+                )
+            )
+            vm.scheduleWorkerProfileLookup("cross-row", "001122334455", immediate = true, actorOverride = intakeActor)
+            val lookupDeadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < lookupDeadline) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (vm.newWorkerDraftRows.single().lookupState == WorkerLookupState.EXISTING_PROFILE) break
+                kotlinx.coroutines.delay(25)
+            }
+            val matchedRow = vm.newWorkerDraftRows.single()
+            assertEquals(WorkerLookupState.EXISTING_PROFILE, matchedRow.lookupState)
+            assertFalse(matchedRow.lookupCanIntakeEdit)
+            assertTrue(matchedRow.lookupPiiRedacted)
+            assertFalse("Lookup must reset editingExistingPersonalInfo to false", matchedRow.editingExistingPersonalInfo)
+            assertEquals("STANDARD", matchedRow.assignmentKind)
+            assertNull("TEMPORARY_LOAN_INTAKE_ENABLED == false must keep loanHomeEntryId null on lookup", matchedRow.loanHomeEntryId)
+
+            // toggleDraftPersonalInfoEdit(localId, true) MUST be blocked when !lookupCanIntakeEdit
+            vm.toggleDraftPersonalInfoEdit("cross-row", true)
+            assertFalse(vm.newWorkerDraftRows.single().editingExistingPersonalInfo)
+
+            // Submit flow MUST skip PATCH AND force assignmentKind=STANDARD (never sending TEMPORARY_LOAN even on legacy restored draft)
+            val legacyForcedEditRow = vm.newWorkerDraftRows.single().copy(
+                projectId = "PRJ_NEW",
+                projectDisplay = "Dự án Mới",
+                providerType = "hrp",
+                sourceMode = WorkerSourceMode.HRP_DIRECT,
+                recruiterId = recruiterId,
+                laborTypeKey = "TEMPORARY",
+                firstWorkDateUi = "21/12/2026",
+                employmentStatusUi = "Đang làm",
+                editingExistingPersonalInfo = true,
+                address = "Địa chỉ sửa khi không có quyền",
+                assignmentKind = "TEMPORARY_LOAN",
+                loanHomeEntryId = homeCandidateEntryId
+            )
+            assertTrue(legacyForcedEditRow.isValidForIntake(true))
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(legacyForcedEditRow)
+            var savedDone = false
+            vm.submitFullProfileDrafts(listOf(legacyForcedEditRow), onDraftsSaved = { savedDone = true })
+            val submitDeadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < submitDeadline) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (savedDone && !vm.workerMutationBusy.value) break
+                kotlinx.coroutines.delay(25)
+            }
+            assertTrue("Submit should succeed directly via attach-project", savedDone)
+            assertEquals("Must NEVER call createWorkerProfile", 0, createCalls)
+            assertEquals("Must NEVER call patchWorkerProfile when !lookupCanIntakeEdit", 0, patchCalls)
+            assertEquals("Must call attachWorkerToProject once", 1, attachCalls)
+            assertNotNull(lastAttachBody)
+            assertFalse("Attach payload must NEVER send TEMPORARY_LOAN when disabled", lastAttachBody!!.contains("TEMPORARY_LOAN"))
+            assertFalse("Attach payload must NEVER send loan_home_entry_id when disabled", lastAttachBody!!.contains("loan_home_entry_id"))
+
+            // Reset / NOT_FOUND restores lookupCanIntakeEdit=true & lookupPiiRedacted=false
+            vm.newWorkerDraftRows.clear()
+            vm.newWorkerDraftRows.add(
+                crossDraft.copy(localId = "reset-row")
+            )
+            vm.unlockDraftCccdForChange("reset-row")
+            val unlocked = vm.newWorkerDraftRows.single()
+            assertTrue(unlocked.lookupCanIntakeEdit)
+            assertFalse(unlocked.lookupPiiRedacted)
+            assertFalse(unlocked.editingExistingPersonalInfo)
+
+            vm.updateDraftRow("reset-row") { it.copy(cccd = "009988776655", lookupCanIntakeEdit = false, lookupPiiRedacted = true) }
+            vm.scheduleWorkerProfileLookup("reset-row", "009988776655", immediate = true, actorOverride = intakeActor)
+            val notFoundDeadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < notFoundDeadline) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                if (vm.newWorkerDraftRows.single().lookupState == WorkerLookupState.NOT_FOUND) break
+                kotlinx.coroutines.delay(25)
+            }
+            val notFoundRow = vm.newWorkerDraftRows.single()
+            assertTrue(notFoundRow.lookupCanIntakeEdit)
+            assertFalse(notFoundRow.lookupPiiRedacted)
+            assertFalse(notFoundRow.editingExistingPersonalInfo)
+
+            // ViewModel restore from storage normalizes legacy TEMPORARY_LOAN draft to STANDARD + null loanHomeEntryId
+            val hostUrl = repo.resolveEffectiveServerUrl()
+            repo.directEntryDraftStore.saveDrafts(
+                actorId,
+                hostUrl,
+                listOf(
+                    crossDraft.copy(
+                        localId = "restored-loan-draft",
+                        assignmentKind = "TEMPORARY_LOAN",
+                        loanHomeEntryId = homeCandidateEntryId
+                    )
+                )
+            )
+            val vmRestore = MiniBiViewModel(context.applicationContext as android.app.Application, repo)
+            try {
+                vmRestore.ensureInitialNewWorkerDraftRow(actorOverride = intakeActor)
+                val restoreDeadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < restoreDeadline) {
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    if (vmRestore.newWorkerDraftRows.firstOrNull()?.localId == "restored-loan-draft") break
+                    kotlinx.coroutines.delay(25)
+                }
+                val restoredInVm = vmRestore.newWorkerDraftRows.single()
+                assertEquals("restored-loan-draft", restoredInVm.localId)
+                assertEquals("STANDARD", restoredInVm.assignmentKind)
+                assertNull(restoredInVm.loanHomeEntryId)
+            } finally {
+                vmRestore.cancelScopeForTest()
+                repo.directEntryDraftStore.clearAll()
+            }
+        } finally {
+            vm.cancelScopeForTest()
+        }
     }
 }

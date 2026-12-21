@@ -481,7 +481,8 @@ data class WorkerProfileSummary(
     val activeEpisodes: List<WorkerEpisodeSummary> = emptyList(),
     val episodes: List<WorkerEpisodeSummary> = emptyList(),
     val revisions: List<WorkerProfileRevisionItem> = emptyList(),
-    val loanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList()
+    val loanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList(),
+    val piiRedacted: Boolean = false
 ) {
     val isPhoneMasked: Boolean
         get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
@@ -676,6 +677,8 @@ data class NewWorkerEntryDraft(
     val workerProfileVersion: Int? = null,
     val cccdLocked: Boolean = false,
     val editingExistingPersonalInfo: Boolean = false,
+    val lookupCanIntakeEdit: Boolean = true,
+    val lookupPiiRedacted: Boolean = false,
     val lookupBaselineFullName: String? = null,
     val lookupBaselineGenderUi: String? = null,
     val lookupBaselineBirthDateUi: String? = null,
@@ -793,7 +796,7 @@ data class NewWorkerEntryDraft(
                     fullName.trim().isNotEmpty() &&
                     !DirectEntryContract.hasControlCharacter(fullName) &&
                     loanHomeValid &&
-                    (!editingExistingPersonalInfo ||
+                    (!(editingExistingPersonalInfo && lookupCanIntakeEdit) ||
                         ((birthDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(birthDateUi)) &&
                             (cccdIssueDateUi.trim().isEmpty() || DirectEntryContract.isValidUiOrIsoDate(cccdIssueDateUi))))
             }
