@@ -346,11 +346,11 @@ fun DirectEntryNewWorkersScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val draftRows = remember(viewModel) {
-        viewModel.ensureInitialNewWorkerDraftRow(catalog)
+        viewModel.ensureInitialNewWorkerDraftRow(catalog, actorOverride = actor)
         viewModel.newWorkerDraftRows
     }
     if (draftRows.isEmpty()) {
-        viewModel.ensureInitialNewWorkerDraftRow(catalog)
+        viewModel.ensureInitialNewWorkerDraftRow(catalog, actorOverride = actor)
     }
 
     LaunchedEffect(catalog) {
@@ -1952,7 +1952,8 @@ private fun WorkerMultiEntryCard(
                             color = MaterialTheme.colorScheme.primary
                         )
 
-                        if (draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
+                        if (DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED &&
+                            draft.lookupState == WorkerLookupState.EXISTING_PROFILE &&
                             draft.lookupLoanHomeCandidates.isNotEmpty()
                         ) {
                             Column(

@@ -768,23 +768,41 @@ class MiniBiViewModel internal constructor(
 
     val newWorkerDraftRows = mutableStateListOf<NewWorkerEntryDraft>()
 
-    fun ensureInitialNewWorkerDraftRow(catalog: DirectEntryCatalog? = _catalog.value) {
-        val actor = currentActor.value
+    private fun normalizeDraftForTemporaryLoanGate(draft: NewWorkerEntryDraft): NewWorkerEntryDraft {
+        return if (!DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED &&
+            (!draft.assignmentKind.equals("STANDARD", ignoreCase = true) || draft.loanHomeEntryId != null)
+        ) {
+            draft.copy(assignmentKind = "STANDARD", loanHomeEntryId = null)
+        } else {
+            draft
+        }
+    }
+
+    fun ensureInitialNewWorkerDraftRow(
+        catalog: DirectEntryCatalog? = _catalog.value,
+        actorOverride: AppActor? = null
+    ) {
+        val actor = resolveSessionActor(actorOverride)
         if (actor != null && newWorkerDraftRows.isEmpty()) {
             val userKey = actor.appUserId.lowercase(Locale.ROOT)
             if (draftsLoadedForUserKey != userKey) {
                 draftsLoadedForUserKey = userKey
                 viewModelScope.launch {
                     val host = runCatching { repository.resolveEffectiveServerUrl() }.getOrDefault("")
-                    val restored = withContext(Dispatchers.IO) {
+                    val rawRestored = withContext(Dispatchers.IO) {
                         repository.directEntryDraftStore.loadDrafts(actor.appUserId, host)
                     }
-                    if (currentActor.value?.appUserId.equals(actor.appUserId, ignoreCase = true) &&
+                    val restored = rawRestored.map { normalizeDraftForTemporaryLoanGate(it) }
+                    val activeActor = resolveSessionActor(actorOverride)
+                    if (activeActor?.appUserId.equals(actor.appUserId, ignoreCase = true) &&
                         restored.isNotEmpty() &&
                         (newWorkerDraftRows.isEmpty() || newWorkerDraftRows.none { it.isStarted })
                     ) {
                         newWorkerDraftRows.clear()
                         newWorkerDraftRows.addAll(restored)
+                        if (restored != rawRestored) {
+                            persistNewWorkerDraftRows()
+                        }
                     }
                 }
             }
@@ -884,7 +902,9 @@ class MiniBiViewModel internal constructor(
         assignmentKind: String,
         loanHomeEntryId: String? = null
     ) {
-        val normalized = if (assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)) {
+        val normalized = if (DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED &&
+            assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
+        ) {
             "TEMPORARY_LOAN"
         } else {
             "STANDARD"
@@ -1098,7 +1118,11 @@ class MiniBiViewModel internal constructor(
                         val maskedPhoneDisplay = if (isPhoneMasked) p.phone?.trim()?.ifEmpty { null } else null
                         val addrVal = p.address.orEmpty()
                         val placeVal = p.nationalIdIssuedPlace.orEmpty()
-                        val autoLoanHomeId = if (p.loanHomeCandidates.size == 1) p.loanHomeCandidates.first().entryId else null
+                        val autoLoanHomeId = if (DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED && p.loanHomeCandidates.size == 1) {
+                            p.loanHomeCandidates.first().entryId
+                        } else {
+                            null
+                        }
                         updateDraftRow(localId) { row ->
                             row.copy(
                                 cccd = p.nationalId ?: cleanCccd,
@@ -1213,7 +1237,9 @@ class MiniBiViewModel internal constructor(
                             lookupMessage = null,
                             editingExistingPersonalInfo = false,
                             lookupCanIntakeEdit = true,
-                            lookupPiiRedacted = false
+                            lookupPiiRedacted = false,
+                            assignmentKind = "STANDARD",
+                            loanHomeEntryId = null
                         )
                     }
                 } else {
@@ -1236,7 +1262,9 @@ class MiniBiViewModel internal constructor(
                             cccdLocked = false,
                             editingExistingPersonalInfo = false,
                             lookupCanIntakeEdit = true,
-                            lookupPiiRedacted = false
+                            lookupPiiRedacted = false,
+                            assignmentKind = "STANDARD",
+                            loanHomeEntryId = null
                         )
                     }
                 }
@@ -1251,7 +1279,9 @@ class MiniBiViewModel internal constructor(
                         lookupMessage = "Chưa tra cứu được CCCD. Vui lòng bấm Thử lại.",
                         editingExistingPersonalInfo = false,
                         lookupCanIntakeEdit = true,
-                        lookupPiiRedacted = false
+                        lookupPiiRedacted = false,
+                        assignmentKind = "STANDARD",
+                        loanHomeEntryId = null
                     )
                 }
             }
@@ -5582,6 +5612,11 @@ class MiniBiViewModel internal constructor(
                 for (initialDraft in validDrafts) {
                     if (!isMutationSessionStillValid(sessionGuard)) return@launch
                     var draft = newWorkerDraftRows.firstOrNull { it.localId == initialDraft.localId } ?: initialDraft
+                    val normalizedDraft = normalizeDraftForTemporaryLoanGate(draft)
+                    if (normalizedDraft != draft) {
+                        draft = normalizedDraft
+                        updateDraftRow(draft.localId) { draft }
+                    }
 
                     if (draft.lookupState == WorkerLookupState.NEEDS_RECONCILIATION) {
                         firstRowError = draft.lookupMessage ?: formatReconciliationGuidance(

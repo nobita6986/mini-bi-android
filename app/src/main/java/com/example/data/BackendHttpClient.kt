@@ -93,7 +93,7 @@ class BackendHttpClient(
             "WORKER_EXPORT_ROW_LIMIT_EXCEEDED" to "Số lượng hồ sơ vượt quá giới hạn xuất dữ liệu (tối đa 10.000 dòng). Vui lòng thu hẹp bộ lọc rồi thử lại.",
             "RECRUITMENT_POST_ACTOR_PHONE_REQUIRED" to "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng.",
             "WORKER_PHONE_INVALID" to "Số điện thoại không hợp lệ (không được chứa ký tự che *).",
-            "ASSIGNMENT_KIND_INVALID" to "Loại phân công không hợp lệ.",
+            "ASSIGNMENT_KIND_INVALID" to "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn.",
             "LOAN_HOME_ENTRY_INVALID" to "Hồ sơ dự án chính cho đợt tăng cường không hợp lệ.",
             "LOAN_INTERNAL_HRP_ONLY" to "Tăng cường tạm thời chỉ áp dụng cho lao động nội bộ HRP.",
             "LOAN_REQUIRES_ACTIVE_STATUS" to "Tăng cường tạm thời yêu cầu trạng thái đang làm việc (ON).",

@@ -13249,12 +13249,16 @@ class WorkerUiAuthorizationRobolectricTest {
         val newEntryId = "44444444-5555-4666-8777-888888888801"
         val recordedPostPaths = CopyOnWriteArrayList<String>()
         val recordedPatchPaths = CopyOnWriteArrayList<String>()
+        val recordedAttachBodies = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 if (request.method == "POST") recordedPostPaths.add(path)
                 if (request.method == "PATCH") recordedPatchPaths.add(path)
+                if (request.method == "POST" && path == "/api/direct-entry/worker-profiles/$workerId/projects") {
+                    recordedAttachBodies.add(request.body.readUtf8())
+                }
                 return when {
                     path.startsWith("/api/direct-entry/catalog") -> MockResponse()
                         .setResponseCode(200)
@@ -13352,8 +13356,7 @@ class WorkerUiAuthorizationRobolectricTest {
                               "project_id": "PRJ_DEST",
                               "first_work_date": "2026-12-14",
                               "visible": true,
-                              "assignment_kind": "TEMPORARY_LOAN",
-                              "loan_home_entry_id": "$homeEntryId"
+                              "assignment_kind": "STANDARD"
                             }
                             """.trimIndent()
                         )
@@ -13419,11 +13422,11 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
         composeTestRule.onNodeWithTag("row_1_project").assertIsDisplayed()
 
-        // Assignment mode selector sits ABOVE row_1_project when loan_home_candidates is non-empty
-        composeTestRule.onNodeWithTag("row_1_assignment_mode_selector").assertIsDisplayed()
-        val selectorTop = composeTestRule.onNodeWithTag("row_1_assignment_mode_selector").getBoundsInRoot().top
-        val projectTop = composeTestRule.onNodeWithTag("row_1_project").getBoundsInRoot().top
-        assertTrue("Expected selectorTop ($selectorTop) < projectTop ($projectTop)", selectorTop < projectTop)
+        // With TEMPORARY_LOAN_INTAKE_ENABLED == false, assignment mode selector stays hidden even when loan_home_candidates is non-empty
+        composeTestRule.onNodeWithTag("row_1_assignment_mode_selector").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("row_1_mode_temporary_loan").assertDoesNotExist()
+        assertEquals("STANDARD", vm.newWorkerDraftRows.first().assignmentKind)
+        assertNull(vm.newWorkerDraftRows.first().loanHomeEntryId)
 
         // Personal inputs appear ONLY after tapping row_1_toggle_edit_personal, and hide again when untoggled
         composeTestRule.onNodeWithTag("row_1_toggle_edit_personal").assertIsDisplayed().performClick()
@@ -13433,15 +13436,10 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("row_1_full_name").assertDoesNotExist()
 
-        // Switch to Tăng cường tạm thời -> auto-sets HRP trực tiếp + Đang làm; select project -> Save
-        composeTestRule.onNodeWithTag("row_1_mode_temporary_loan").performClick()
-        composeTestRule.waitForIdle()
-        assertEquals("TEMPORARY_LOAN", vm.newWorkerDraftRows.first().assignmentKind)
-        assertEquals("hrp", vm.newWorkerDraftRows.first().providerType)
-        assertEquals("Đang làm", vm.newWorkerDraftRows.first().employmentStatusUi)
-
         composeTestRule.onNodeWithTag("row_1_project").performClick()
         composeTestRule.onNodeWithText("Dự án Tăng Cường").performClick()
+        composeTestRule.onNodeWithTag("row_1_provider").performClick()
+        composeTestRule.onNodeWithText("HRP trực tiếp").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("save_valid_workers_button").assertIsEnabled().performClick()
 
@@ -13466,6 +13464,9 @@ class WorkerUiAuthorizationRobolectricTest {
             0,
             recordedPatchPaths.size
         )
+        assertEquals(1, recordedAttachBodies.size)
+        assertFalse(recordedAttachBodies.single().contains("TEMPORARY_LOAN"))
+        assertFalse(recordedAttachBodies.single().contains("loan_home_entry_id"))
     }
 
     @Test

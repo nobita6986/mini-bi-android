@@ -59,6 +59,7 @@ class IntentIdempotencyStore(
 object DirectEntryContract {
     const val CONTRACT_VERSION_V1_1 = "worker-profile/1.1"
     const val CONTRACT_VERSION_V1_2 = "worker-profile/1.2"
+    const val TEMPORARY_LOAN_INTAKE_ENABLED: Boolean = false
     const val MAX_STAGE_BYTES = 10L * 1024L * 1024L
     const val SYSTEM_VENDOR_COLLABORATOR_ID = "__system_vendor__"
 
@@ -3504,7 +3505,7 @@ object DirectEntryContract {
         }
         val assignmentKind = draft.assignmentKind.trim().uppercase(Locale.ROOT).ifEmpty { "STANDARD" }
         if (assignmentKind !in setOf("STANDARD", "TEMPORARY_LOAN")) {
-            throw invalid("ASSIGNMENT_KIND_INVALID", "Loại phân công không hợp lệ.")
+            throw invalid("ASSIGNMENT_KIND_INVALID", "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn.")
         }
         if (assignmentKind == "TEMPORARY_LOAN") {
             if (sourceMode != WorkerSourceMode.HRP_DIRECT) {

@@ -4160,16 +4160,15 @@ class DirectEntryAndWorkerContractTest {
             assertEquals(WorkerLookupState.EXISTING_PROFILE, afterLockedQr.lookupState)
             assertEquals("Locked QR decode must fire zero lookup requests", 0, lookupCalls.get())
 
-            // (2) assignmentMode switching cleanly enforces HRP trực tiếp + Đang làm for TEMPORARY_LOAN
-            vm.setDraftAssignmentMode("qr-locked-row", "TEMPORARY_LOAN")
-            val loanRow = vm.newWorkerDraftRows.single()
-            assertEquals("TEMPORARY_LOAN", loanRow.assignmentKind)
-            assertEquals(homeEntryId, loanRow.loanHomeEntryId)
-            assertEquals(WorkerSourceMode.HRP_DIRECT, loanRow.sourceMode)
-            assertEquals("hrp", loanRow.providerType)
-            assertEquals("", loanRow.collaboratorId)
-            assertEquals("Đang làm", loanRow.employmentStatusUi)
-            assertEquals("Vendor recruiter must be cleared when switching to HRP temporary loan", "", loanRow.recruiterId)
+            // (2) TEMPORARY_LOAN_INTAKE_ENABLED == false keeps assignmentKind == "STANDARD" and loanHomeEntryId == null
+            assertFalse(DirectEntryContract.TEMPORARY_LOAN_INTAKE_ENABLED)
+            vm.updateDraftRow("qr-locked-row") {
+                it.copy(assignmentKind = "TEMPORARY_LOAN", loanHomeEntryId = homeEntryId)
+            }
+            vm.setDraftAssignmentMode("qr-locked-row", "TEMPORARY_LOAN", homeEntryId)
+            val forcedStandardRow = vm.newWorkerDraftRows.single()
+            assertEquals("STANDARD", forcedStandardRow.assignmentKind)
+            assertNull(forcedStandardRow.loanHomeEntryId)
 
             vm.setDraftAssignmentMode("qr-locked-row", "STANDARD")
             val standardRow = vm.newWorkerDraftRows.single()
@@ -4471,6 +4470,8 @@ class DirectEntryAndWorkerContractTest {
         var createCalls = 0
         var patchCalls = 0
         var attachCalls = 0
+        var lastAttachBody: String? = null
+        val homeCandidateEntryId = "99999999-2222-4222-8333-444444444499"
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
             override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -4500,7 +4501,15 @@ class DirectEntryAndWorkerContractTest {
                                     "allowed_actions": {
                                       "can_intake_edit": false,
                                       "can_attach_project": true
-                                    }
+                                    },
+                                    "loan_home_candidates": [
+                                      {
+                                        "entry_id": "$homeCandidateEntryId",
+                                        "project_id": "PRJ_OLD",
+                                        "project_name": "Dự án Gốc Khác",
+                                        "first_work_date": "2026-10-01"
+                                      }
+                                    ]
                                   }
                                 }
                                 """.trimIndent()
@@ -4527,6 +4536,7 @@ class DirectEntryAndWorkerContractTest {
                         )
                     path == "/api/direct-entry/worker-profiles/$workerId/projects" && request.method == "POST" -> {
                         attachCalls++
+                        lastAttachBody = request.body.readUtf8()
                         MockResponse().setResponseCode(200).setBody(
                             """
                             {
@@ -4553,6 +4563,12 @@ class DirectEntryAndWorkerContractTest {
         }
 
         val repo = createRepository()
+        val expectedAssignmentKindInvalidMsg =
+            "Hình thức điều động không hợp lệ hoặc tính năng điều động tăng cường đang tạm ẩn."
+        val mappedAssignInvalid = BackendHttpClient.mapHttpError(400, "ASSIGNMENT_KIND_INVALID")
+        assertEquals("ASSIGNMENT_KIND_INVALID", mappedAssignInvalid.backendCode)
+        assertEquals(expectedAssignmentKindInvalidMsg, mappedAssignInvalid.message)
+
         val expected403Message =
             "Hồ sơ gốc này thuộc dự án khác nên bạn chưa thể xem chi tiết hoặc chỉnh sửa thông tin cá nhân tại bước này. Hãy gắn người lao động vào dự án trước rồi cập nhật sau nếu cần."
         val accessDeniedErr = runCatching {
@@ -4593,12 +4609,14 @@ class DirectEntryAndWorkerContractTest {
             assertFalse(matchedRow.lookupCanIntakeEdit)
             assertTrue(matchedRow.lookupPiiRedacted)
             assertFalse("Lookup must reset editingExistingPersonalInfo to false", matchedRow.editingExistingPersonalInfo)
+            assertEquals("STANDARD", matchedRow.assignmentKind)
+            assertNull("TEMPORARY_LOAN_INTAKE_ENABLED == false must keep loanHomeEntryId null on lookup", matchedRow.loanHomeEntryId)
 
             // toggleDraftPersonalInfoEdit(localId, true) MUST be blocked when !lookupCanIntakeEdit
             vm.toggleDraftPersonalInfoEdit("cross-row", true)
             assertFalse(vm.newWorkerDraftRows.single().editingExistingPersonalInfo)
 
-            // Submit flow MUST skip PATCH even if an in-memory legacy draft had editingExistingPersonalInfo=true & modified fields
+            // Submit flow MUST skip PATCH AND force assignmentKind=STANDARD (never sending TEMPORARY_LOAN even on legacy restored draft)
             val legacyForcedEditRow = vm.newWorkerDraftRows.single().copy(
                 projectId = "PRJ_NEW",
                 projectDisplay = "Dự án Mới",
@@ -4609,7 +4627,9 @@ class DirectEntryAndWorkerContractTest {
                 firstWorkDateUi = "21/12/2026",
                 employmentStatusUi = "Đang làm",
                 editingExistingPersonalInfo = true,
-                address = "Địa chỉ sửa khi không có quyền"
+                address = "Địa chỉ sửa khi không có quyền",
+                assignmentKind = "TEMPORARY_LOAN",
+                loanHomeEntryId = homeCandidateEntryId
             )
             assertTrue(legacyForcedEditRow.isValidForIntake(true))
             vm.newWorkerDraftRows.clear()
@@ -4626,6 +4646,9 @@ class DirectEntryAndWorkerContractTest {
             assertEquals("Must NEVER call createWorkerProfile", 0, createCalls)
             assertEquals("Must NEVER call patchWorkerProfile when !lookupCanIntakeEdit", 0, patchCalls)
             assertEquals("Must call attachWorkerToProject once", 1, attachCalls)
+            assertNotNull(lastAttachBody)
+            assertFalse("Attach payload must NEVER send TEMPORARY_LOAN when disabled", lastAttachBody!!.contains("TEMPORARY_LOAN"))
+            assertFalse("Attach payload must NEVER send loan_home_entry_id when disabled", lastAttachBody!!.contains("loan_home_entry_id"))
 
             // Reset / NOT_FOUND restores lookupCanIntakeEdit=true & lookupPiiRedacted=false
             vm.newWorkerDraftRows.clear()
@@ -4650,6 +4673,37 @@ class DirectEntryAndWorkerContractTest {
             assertTrue(notFoundRow.lookupCanIntakeEdit)
             assertFalse(notFoundRow.lookupPiiRedacted)
             assertFalse(notFoundRow.editingExistingPersonalInfo)
+
+            // ViewModel restore from storage normalizes legacy TEMPORARY_LOAN draft to STANDARD + null loanHomeEntryId
+            val hostUrl = repo.resolveEffectiveServerUrl()
+            repo.directEntryDraftStore.saveDrafts(
+                actorId,
+                hostUrl,
+                listOf(
+                    crossDraft.copy(
+                        localId = "restored-loan-draft",
+                        assignmentKind = "TEMPORARY_LOAN",
+                        loanHomeEntryId = homeCandidateEntryId
+                    )
+                )
+            )
+            val vmRestore = MiniBiViewModel(context.applicationContext as android.app.Application, repo)
+            try {
+                vmRestore.ensureInitialNewWorkerDraftRow(actorOverride = intakeActor)
+                val restoreDeadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < restoreDeadline) {
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    if (vmRestore.newWorkerDraftRows.firstOrNull()?.localId == "restored-loan-draft") break
+                    kotlinx.coroutines.delay(25)
+                }
+                val restoredInVm = vmRestore.newWorkerDraftRows.single()
+                assertEquals("restored-loan-draft", restoredInVm.localId)
+                assertEquals("STANDARD", restoredInVm.assignmentKind)
+                assertNull(restoredInVm.loanHomeEntryId)
+            } finally {
+                vmRestore.cancelScopeForTest()
+                repo.directEntryDraftStore.clearAll()
+            }
         } finally {
             vm.cancelScopeForTest()
         }
