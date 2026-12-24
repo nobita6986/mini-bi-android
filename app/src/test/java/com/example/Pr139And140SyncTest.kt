@@ -572,7 +572,7 @@ class Pr139And140SyncTest {
             )?.backendCode
         )
 
-        // Masked secondary phone rejected (never sent!)
+        // Masked or malformed non-masked secondary phone rejected (never sent!)
         assertEquals(
             "WORKER_PHONE_INVALID",
             CrmContract.validateConvertTier1Input(
@@ -582,6 +582,19 @@ class Pr139And140SyncTest {
                     dateOfBirthIso = "1998-05-10",
                     gender = "FEMALE",
                     phone = "091***678",
+                    targetProjectId = "PRJ_01"
+                )
+            )?.backendCode
+        )
+        assertEquals(
+            "WORKER_PHONE_INVALID",
+            CrmContract.validateConvertTier1Input(
+                CrmConvertByCccdInput(
+                    cccd = "001098123456",
+                    displayName = "Nguyễn Văn A",
+                    dateOfBirthIso = "1998-05-10",
+                    gender = "FEMALE",
+                    phone = "091234567",
                     targetProjectId = "PRJ_01"
                 )
             )?.backendCode
@@ -609,20 +622,20 @@ class Pr139And140SyncTest {
         assertTrue(payloadWithNullPhone.has("note") && payloadWithNullPhone.isNull("note"))
         assertEquals("PRJ_01", payloadWithNullPhone.getString("target_project_id"))
 
-        // Secondary phone filled -> trimmed string
+        // Secondary phone filled -> normalized Vietnam phone string
         val payloadWithSecondary = CrmContract.buildConvertTier1Payload(
             CrmConvertByCccdInput(
                 cccd = "001098123456",
                 displayName = "Nguyễn Thị Hoa",
                 dateOfBirthIso = "1999-06-15",
                 gender = "FEMALE",
-                phone = "  0988777666  ",
+                phone = "0987 654 321",
                 address = "Bắc Giang",
                 targetProjectId = "PRJ_01",
                 note = "Đi làm ngay"
             )
         )
-        assertEquals("0988777666", payloadWithSecondary.getString("phone"))
+        assertEquals("0987654321", payloadWithSecondary.getString("phone"))
         assertEquals("Bắc Giang", payloadWithSecondary.getString("address"))
         assertEquals("Đi làm ngay", payloadWithSecondary.getString("note"))
     }

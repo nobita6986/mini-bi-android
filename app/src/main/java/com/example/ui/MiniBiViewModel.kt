@@ -12874,7 +12874,7 @@ class MiniBiViewModel internal constructor(
                 displayName = input.displayName!!.trim(),
                 dateOfBirthIso = CrmContract.strictUiOrIsoDateToIsoOrNull(input.dateOfBirthIso),
                 gender = CrmContract.normalizeWorkerGenderOrNull(input.gender),
-                phone = input.phone?.trim()?.takeIf { it.isNotEmpty() },
+                phone = input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { CrmContract.normalizeVietnamPhoneOrNull(it) },
                 address = input.address?.trim()?.takeIf { it.isNotEmpty() },
                 targetProjectId = cleanProjectId,
                 note = input.note?.trim()?.takeIf { it.isNotEmpty() },

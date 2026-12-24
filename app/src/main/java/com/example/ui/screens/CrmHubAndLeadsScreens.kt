@@ -2359,11 +2359,11 @@ fun CrmLead360BottomSheet(
     }
 
     // Appointment form state
-    var apptKind by remember { mutableStateOf("INTERVIEW") }
-    var apptPreset by remember { mutableStateOf("TOMORROW_9H") }
-    var apptProjectId by remember(cycle.targetProjectId) { mutableStateOf(cycle.targetProjectId) }
-    var apptHandoffPhone by remember { mutableStateOf("") }
-    var apptNote by remember { mutableStateOf("") }
+    var apptKind by remember(cycle.careCycleId) { mutableStateOf("INTERVIEW") }
+    var apptPreset by remember(cycle.careCycleId) { mutableStateOf("TOMORROW_9H") }
+    var apptProjectId by remember(cycle.careCycleId, cycle.targetProjectId) { mutableStateOf(cycle.targetProjectId) }
+    var apptHandoffPhone by remember(cycle.careCycleId) { mutableStateOf("") }
+    var apptNote by remember(cycle.careCycleId) { mutableStateOf("") }
 
     // CCCD Convert form state + 100% reuse of `CccdQrScannerDialog`
     val linkedProfile = detail.linkedWorkerProfile
@@ -2373,16 +2373,16 @@ fun CrmLead360BottomSheet(
         mutableStateOf(apptProjectId ?: cycle.targetProjectId)
     }
     var cccdInput by remember(cycle.careCycleId) { mutableStateOf("") }
-    var cccdNameInput by remember(detail.contact.fullName) { mutableStateOf(detail.contact.fullName) }
+    var cccdNameInput by remember(cycle.careCycleId, detail.contact.fullName) { mutableStateOf(detail.contact.fullName) }
     var cccdDobUi by remember(cycle.careCycleId) { mutableStateOf("") }
     var cccdGender by remember(cycle.careCycleId, detail.contact.gender) {
         mutableStateOf(CrmContract.normalizeWorkerGenderOrNull(detail.contact.gender).orEmpty())
     }
     var cccdSecondaryPhone by remember(cycle.careCycleId) { mutableStateOf("") }
-    var cccdAddress by remember(detail.contact.areaText) { mutableStateOf(detail.contact.areaText.orEmpty()) }
+    var cccdAddress by remember(cycle.careCycleId, detail.contact.areaText) { mutableStateOf(detail.contact.areaText.orEmpty()) }
     var cccdHandoffNote by remember(cycle.careCycleId) { mutableStateOf("") }
     var convertValidationError by remember(cycle.careCycleId) { mutableStateOf<String?>(null) }
-    var showCccdScanner by remember { mutableStateOf(false) }
+    var showCccdScanner by remember(cycle.careCycleId) { mutableStateOf(false) }
 
     // Mismatch inline dispute dialog state
     var showInlineDisputeDialog by remember { mutableStateOf(false) }

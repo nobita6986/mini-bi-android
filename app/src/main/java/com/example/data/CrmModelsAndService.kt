@@ -990,12 +990,12 @@ object CrmContract {
             )
         }
         val secondaryPhone = input.phone?.trim().orEmpty()
-        if (secondaryPhone.contains('*')) {
+        if (secondaryPhone.isNotEmpty() && normalizeVietnamPhoneOrNull(secondaryPhone) == null) {
             return BackendApiException(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 400,
                 backendCode = "WORKER_PHONE_INVALID",
-                message = "SĐT phụ / bổ sung không được chứa ký tự ẩn (*)."
+                message = "Số điện thoại phụ không hợp lệ (vui lòng nhập SĐT di động Việt Nam 10 chữ số hoặc để trống)."
             )
         }
         return null
@@ -1018,7 +1018,7 @@ object CrmContract {
         }
         val dobIso = strictUiOrIsoDateToIsoOrNull(input.dateOfBirthIso)!!
         val genderCanonical = normalizeWorkerGenderOrNull(input.gender)!!
-        val cleanPhone = input.phone?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPhone = input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizeVietnamPhoneOrNull(it) }
         val cleanAddress = input.address?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
         val cleanNote = input.note?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
         return JSONObject()
