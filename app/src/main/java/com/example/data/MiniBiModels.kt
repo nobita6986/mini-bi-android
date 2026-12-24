@@ -482,7 +482,9 @@ data class WorkerProfileSummary(
     val episodes: List<WorkerEpisodeSummary> = emptyList(),
     val revisions: List<WorkerProfileRevisionItem> = emptyList(),
     val loanHomeCandidates: List<WorkerLoanHomeCandidate> = emptyList(),
-    val piiRedacted: Boolean = false
+    val piiRedacted: Boolean = false,
+    val createdByDisplayName: String? = null,
+    val createdAt: String? = null
 ) {
     val isPhoneMasked: Boolean
         get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
@@ -615,6 +617,7 @@ data class WorkerTransferNotificationItem(
     val targetEntryId: String? = null,
     val targetProjectId: String? = null,
     val targetProjectName: String? = null,
+    val targetFirstWorkDate: String? = null,
     val notificationKind: String = "PERMANENT_TRANSFER", // "PERMANENT_TRANSFER" | "TEMPORARY_LOAN"
     val actionSummary: String,
     val deepLinkPath: String? = null,
@@ -631,6 +634,15 @@ data class WorkerTransferNotificationItem(
 data class WorkerTransferNotificationsPage(
     val unreadCount: Int,
     val items: List<WorkerTransferNotificationItem>
+)
+
+data class SmartOffDateSuggestionSpec(
+    val defaultOffDateIso: String,
+    val minDateIso: String?,
+    val maxDateIso: String,
+    val nextEpisodeFirstWorkDateIso: String?,
+    val nextEpisodeProjectName: String?,
+    val helperBannerVi: String?
 )
 
 data class NewWorkerEntryDraft(
@@ -975,7 +987,10 @@ data class WorkerEntryDetail(
     val isBorrowedId: Boolean = false,
     val borrowedHolderFullName: String? = null,
     val borrowedHolderCccdMasked: String? = null,
-    val borrowedHolderCccd: String? = null
+    val borrowedHolderCccd: String? = null,
+    val suggestedOffDate: String? = null,
+    val subsequentEpisodeFirstWorkDate: String? = null,
+    val subsequentEpisodeProjectName: String? = null
 ) {
     val isPhoneMasked: Boolean
         get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
@@ -1383,7 +1398,10 @@ data class WorkerProfileEntity(
     val pendingLoanTargetProjectName: String? = null,
     val isBorrowedId: Boolean = false,
     val borrowedHolderFullName: String? = null,
-    val borrowedHolderCccdMasked: String? = null
+    val borrowedHolderCccdMasked: String? = null,
+    val suggestedOffDate: String? = null,
+    val subsequentEpisodeFirstWorkDate: String? = null,
+    val subsequentEpisodeProjectName: String? = null
 ) {
     val isTemporaryLoan: Boolean
         get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
@@ -1465,7 +1483,7 @@ interface MiniBiDao {
         WorkReportObligationEntity::class,
         WorkerProfileEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class MiniBiDatabase : RoomDatabase() {
@@ -1531,6 +1549,14 @@ abstract class MiniBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN suggestedOffDate TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN subsequentEpisodeFirstWorkDate TEXT")
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN subsequentEpisodeProjectName TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniBiDatabase? = null
 
@@ -1541,7 +1567,7 @@ abstract class MiniBiDatabase : RoomDatabase() {
                     MiniBiDatabase::class.java,
                     "mini_bi_hrpartner.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

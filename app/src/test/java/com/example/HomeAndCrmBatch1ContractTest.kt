@@ -566,6 +566,8 @@ class HomeAndCrmBatch1ContractTest {
                 input = CrmConvertByCccdInput(
                     cccd = "001099012345",
                     displayName = "Trần Văn C",
+                    dateOfBirthIso = "1999-05-15",
+                    gender = "MALE",
                     targetProjectId = "PRJ_01"
                 ),
                 idempotencyKey = "idem_cccd_1"
