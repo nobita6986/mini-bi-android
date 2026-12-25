@@ -69,9 +69,10 @@ object DirectEntryContract {
         "WORKER_PORTRAIT",
         "CCCD_FRONT",
         "CCCD_BACK",
-        "EMPLOYMENT_CONTRACT",
-        "BANK_QR"
+        "EMPLOYMENT_CONTRACT"
     )
+
+    val ALLOWED_ENTRY_DOCUMENT_TYPES = ALLOWED_STAGE_DOCUMENT_TYPES + "BANK_QR"
 
     val ALLOWED_WORKER_SCOPES = setOf(
         "managed",
@@ -731,9 +732,6 @@ object DirectEntryContract {
                 }
                 draft.contractStage?.stageId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     docStages.put("EMPLOYMENT_CONTRACT", it)
-                }
-                draft.bankQrStage?.stageId?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    docStages.put("BANK_QR", it)
                 }
                 if (docStages.length() > 0) {
                     put("document_stage_ids", docStages)
@@ -2880,7 +2878,7 @@ object DirectEntryContract {
         json: JSONObject,
         expectedEntryId: String
     ): AdminDeleteEpisodeResult {
-        val container = json.optJSONObject("data") ?: json
+        val container = json.optJSONObject("result") ?: json.optJSONObject("data") ?: json
         val returnedId = container.optNullableString("entry_id") ?: expectedEntryId.trim()
         return AdminDeleteEpisodeResult(
             entryId = returnedId,
@@ -4917,7 +4915,7 @@ class DirectEntryService(
         fileName: String,
         mimeType: String
     ): StagedDocumentRef = withContext(Dispatchers.IO) {
-        if (documentType !in DirectEntryContract.ALLOWED_STAGE_DOCUMENT_TYPES) {
+        if (documentType !in DirectEntryContract.ALLOWED_ENTRY_DOCUMENT_TYPES) {
             throw BackendApiException(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 400,
@@ -5024,7 +5022,7 @@ class DirectEntryService(
         uris: List<Uri>,
         existingRef: StagedDocumentRef? = null
     ): StagedDocumentRef = withContext(Dispatchers.IO) {
-        if (documentType !in DirectEntryContract.ALLOWED_STAGE_DOCUMENT_TYPES) {
+        if (documentType !in DirectEntryContract.ALLOWED_ENTRY_DOCUMENT_TYPES) {
             throw BackendApiException(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 400,
@@ -5222,7 +5220,7 @@ class DirectEntryService(
                 message = "Mã hồ sơ người lao động không hợp lệ."
             )
         }
-        if (documentType !in DirectEntryContract.ALLOWED_STAGE_DOCUMENT_TYPES) {
+        if (documentType !in DirectEntryContract.ALLOWED_ENTRY_DOCUMENT_TYPES) {
             throw BackendApiException(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 400,

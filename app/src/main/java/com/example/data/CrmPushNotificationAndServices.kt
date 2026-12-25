@@ -734,26 +734,40 @@ object CrmPushNotificationManager {
 
     private fun cancelAllCrmNotifications(appContext: Context) {
         val trackedIds: List<Int>
-        val trackedAssetIds: List<Int>
         synchronized(lock) {
             trackedIds = activeConversations.keys.map(CrmPushContract::notificationIdForConversation)
-            trackedAssetIds = activeAssetNotificationIds.toList()
             activeConversations.clear()
             messageHistories.clear()
-            activeAssetNotificationIds.clear()
         }
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             trackedIds.forEach { nm.cancel(it) }
-            trackedAssetIds.forEach { nm.cancel(it) }
             nm.cancel(CrmPushContract.SUMMARY_NOTIFICATION_ID)
             nm.activeNotifications?.forEach { sbn ->
                 val isCrmGroup = sbn.notification?.group == CrmPushContract.GROUP_KEY_CRM_INBOX
                 val isCrmChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    (sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_CRM_INBOX ||
-                        sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS)
+                    sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_CRM_INBOX
                 if (isCrmGroup || isCrmChannel || sbn.id == CrmPushContract.SUMMARY_NOTIFICATION_ID) {
                     nm.cancel(sbn.tag, sbn.id)
+                }
+            }
+        }
+    }
+
+    private fun cancelAllAssetNotifications(appContext: Context) {
+        val trackedAssetIds: List<Int>
+        synchronized(lock) {
+            trackedAssetIds = activeAssetNotificationIds.toList()
+            activeAssetNotificationIds.clear()
+        }
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            trackedAssetIds.forEach { nm.cancel(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.activeNotifications?.forEach { sbn ->
+                    if (sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
                 }
             }
         }
@@ -762,6 +776,7 @@ object CrmPushNotificationManager {
     fun cancelAllCrmNotificationsAndShortcuts(context: Context) {
         val appContext = context.applicationContext
         cancelAllCrmNotifications(appContext)
+        cancelAllAssetNotifications(appContext)
 
         val shortcutIdsToRemove = LinkedHashSet<String>()
         synchronized(lock) {

@@ -102,6 +102,7 @@ import com.example.data.CrmPushContract
 import com.example.data.CrmPushNotificationManager
 import com.example.data.HrpBulletinManager
 import com.example.data.PublicJobsPortalService
+import com.example.data.SalaryAdvanceContract
 import com.example.data.TaskReminderManager
 import com.example.ui.BottomBarSlot
 import com.example.ui.MainDestination
@@ -128,6 +129,7 @@ import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MyAssetsBottomSheet
 import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
+import com.example.ui.screens.SalaryAdvanceWorkspaceScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.TemporaryLoanDecisionDialog
 import com.example.ui.screens.UnifiedNotificationsDialog
@@ -219,6 +221,9 @@ class MainActivity : ComponentActivity() {
             assetDeepLink.startsWith("/assets")
         ) {
             pendingOpenMyAssets.value = true
+            if (intent?.action == CrmPushContract.ACTION_OPEN_MY_ASSETS) {
+                intent.action = null
+            }
             intent?.removeExtra(CrmPushContract.EXTRA_OPEN_MY_ASSETS)
             intent?.removeExtra(CrmPushContract.EXTRA_ASSET_ID)
             intent?.removeExtra(CrmPushContract.EXTRA_ASSET_CODE)
@@ -265,6 +270,7 @@ fun MiniBiAppRoot(
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
     val currentDestination by viewModel.currentDestination.collectAsStateWithLifecycle()
     val salaryAdvanceDialogOpen by viewModel.salaryAdvanceDialogOpen.collectAsStateWithLifecycle()
+    val salaryAdvanceContext by viewModel.salaryAdvanceContext.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val bannerIsError by viewModel.statusBannerIsError.collectAsStateWithLifecycle()
     val hasFailedBackgroundUploads by viewModel.hasFailedBackgroundUploads.collectAsStateWithLifecycle()
@@ -474,6 +480,7 @@ fun MiniBiAppRoot(
                     viewModel.consumePendingCrmDialOnResume()
                     viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
                     viewModel.loadCrmNotifications(actorOverride = authenticatedActor)
+                    viewModel.loadAssetNotifications(actorOverride = authenticatedActor)
                 }
                 else -> Unit
             }
@@ -504,9 +511,8 @@ fun MiniBiAppRoot(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    LaunchedEffect(authenticatedActor.appUserId, crmAccess) {
-        val access = crmAccess ?: return@LaunchedEffect
-        if (access.isPureBodViewer) return@LaunchedEffect
+    LaunchedEffect(authenticatedActor.appUserId) {
+        if (authenticatedActor.isPartner || authenticatedActor.appUserId.isBlank()) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -806,7 +812,16 @@ fun MiniBiAppRoot(
                         .fillMaxSize()
                         .testTag("main_screen_content_layer")
                 ) {
-                    when (currentDestination) {
+                    val activeSaCtx = salaryAdvanceContext
+                    if (salaryAdvanceDialogOpen &&
+                        activeSaCtx != null &&
+                        SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(activeSaCtx)
+                    ) {
+                        SalaryAdvanceWorkspaceScreen(
+                            viewModel = viewModel,
+                            context = activeSaCtx
+                        )
+                    } else when (currentDestination) {
                         MainDestination.DASHBOARD -> {
                             DashboardScreen(
                                 actor = authenticatedActor,
@@ -854,7 +869,8 @@ fun MiniBiAppRoot(
                                 actor = authenticatedActor,
                                 viewModel = viewModel,
                                 onOpenNewEntryScreen = { viewModel.navigateTo(MainDestination.NEW_ENTRY) },
-                                onBackToDashboard = { viewModel.navigateTo(MainDestination.DASHBOARD) }
+                                onBackToDashboard = { viewModel.navigateTo(MainDestination.DASHBOARD) },
+                                hostSalaryAdvanceAtRoot = true
                             )
                         }
 

@@ -19,6 +19,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AssetHoldingsContract
 import com.example.data.AssetHoldingsService
+import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendHttpClient
 import com.example.data.CookieCipher
@@ -31,13 +32,18 @@ import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.NewWorkerEntryDraft
 import com.example.data.SalaryAdvanceContract
+import com.example.data.StagedDocumentRef
+import com.example.ui.MiniBiViewModel
 import com.example.ui.screens.MyAssetsBottomSheet
 import com.example.ui.screens.MyAssetsHomeSummaryCard
 import com.example.ui.screens.WorkerEntryDetailDialog
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.runBlocking
+import okhttp3.Cookie
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,7 +56,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -64,6 +72,7 @@ class Pr142SyncTest {
     private lateinit var database: MiniBiDatabase
     private lateinit var server: MockWebServer
     private val tempFiles = mutableListOf<File>()
+    private val activeViewModels = mutableListOf<MiniBiViewModel>()
 
     @Before
     fun setUp() {
@@ -78,6 +87,8 @@ class Pr142SyncTest {
 
     @After
     fun tearDown() {
+        activeViewModels.forEach { runCatching { it.cancelScopeForTest() } }
+        activeViewModels.clear()
         CrmPushNotificationManager.clearStateForTest()
         database.close()
         runCatching { server.shutdown() }
@@ -91,6 +102,21 @@ class Pr142SyncTest {
     private fun createTestCipher(): CookieCipher = object : CookieCipher {
         override fun encrypt(plaintext: ByteArray): ByteArray = plaintext
         override fun decrypt(ciphertext: ByteArray): ByteArray = ciphertext
+    }
+
+    private fun seedSessionCookie(repo: MiniBiRepository, targetServer: MockWebServer) {
+        repo.cookieJar.saveFromResponse(
+            targetServer.url("/api/auth/session"),
+            listOf(
+                Cookie.Builder()
+                    .name("mini_bi_sid")
+                    .value("sid_pr142_test")
+                    .hostOnlyDomain(targetServer.hostName)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            )
+        )
     }
 
     private fun buildRepository(): MiniBiRepository {
@@ -229,7 +255,7 @@ class Pr142SyncTest {
     // =========================================================================
 
     @Test
-    fun `area2 salaryAdvance recentOff31d workerCode creatorFilter bankQr confirmDisbursed andHistoryEvidencePreview`() = runBlocking {
+    fun `area2 salaryAdvance recentOff31d workerCode creatorFilter bankQr confirmDisbursed andHistoryEvidencePreview`() {
         // A. Context with request_creators + request list query building with created_by_user_id
         val ctx = SalaryAdvanceContract.parseActorContext(
             JSONObject(
@@ -492,13 +518,15 @@ class Pr142SyncTest {
             )
         )
 
-        val updatedDetail = repo.salaryAdvanceService.submitTransitionAction(
-            requestId = "req-900",
-            action = "CONFIRM_DISBURSED",
-            expectedVersion = 3,
-            messageText = "Đã chuyển khoản Vietcombank",
-            idempotencyKey = "sa-act-confirm-001"
-        )
+        val updatedDetail = runBlocking {
+            repo.salaryAdvanceService.submitTransitionAction(
+                requestId = "req-900",
+                action = "CONFIRM_DISBURSED",
+                expectedVersion = 3,
+                messageText = "Đã chuyển khoản Vietcombank",
+                idempotencyKey = "sa-act-confirm-001"
+            )
+        }
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
         assertEquals("/api/salary-advance/requests/req-900/actions", recorded.path)
@@ -506,7 +534,9 @@ class Pr142SyncTest {
         val sentBody = JSONObject(recorded.body.readUtf8())
         assertEquals("CONFIRM_DISBURSED", sentBody.getString("action"))
         assertEquals(3, sentBody.getInt("expected_version"))
-        assertEquals("Đã chuyển khoản Vietcombank", sentBody.getString("note"))
+        assertEquals("Đã chuyển khoản Vietcombank", sentBody.getString("message_text"))
+        assertEquals("sa-act-confirm-001", sentBody.getString("idempotency_key"))
+        assertFalse("CONFIRM_DISBURSED must NOT emit forbidden 'note' key", sentBody.has("note"))
 
         assertEquals("doc-qr-77", updatedDetail.request.workerBankQr?.documentId)
         assertEquals(2, updatedDetail.request.workerBankQr?.version)
@@ -518,6 +548,113 @@ class Pr142SyncTest {
         assertEquals("Đã chuyển khoản Vietcombank", updatedDetail.request.disbursedNote)
         assertTrue(updatedDetail.request.allowedActions.canUploadEvidence)
         assertEquals("DISBURSEMENT_CONFIRMED", updatedDetail.events.single().eventType)
+
+        // E. Accountant / Supervisory context, evidence review endpoint, and Home on-demand openSalaryAdvanceDialog
+        val pureAccountantCtx = SalaryAdvanceContract.parseActorContext(
+            JSONObject(
+                """
+                {
+                  "app_user_id": "acc-only-01",
+                  "display_name": "Kế Toán Dự Án",
+                  "authorization_date": "2026-12-25",
+                  "is_project_manager": false,
+                  "is_project_accountant": true,
+                  "is_supervisory_viewer": true,
+                  "managed_projects": [],
+                  "accountant_projects": [
+                    { "project_id": "PRJ_ACC_1", "display_name": "Dự án KT 1", "active": true }
+                  ],
+                  "supervisory_projects": [
+                    { "project_id": "PRJ_SUP_1", "display_name": "Dự án Giám sát 1", "active": true }
+                  ],
+                  "badge_counts": { "pm": 0, "accountant": 4, "supervisory": 2 }
+                }
+                """.trimIndent()
+            )
+        )
+        assertFalse(SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(pureAccountantCtx))
+        assertTrue(SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(pureAccountantCtx))
+        assertEquals(listOf("ACCOUNTANT", "SUPERVISORY"), SalaryAdvanceContract.availableQueues(pureAccountantCtx))
+        assertEquals("ACCOUNTANT", SalaryAdvanceContract.resolveDefaultQueue(pureAccountantCtx))
+        assertEquals("SUPERVISORY", SalaryAdvanceContract.resolveDefaultQueue(pureAccountantCtx, "SUPERVISORY"))
+        assertEquals(4, pureAccountantCtx.badgeCounts.accountant)
+        assertEquals(2, pureAccountantCtx.badgeCounts.supervisory)
+
+        val reviewBodyBuilt = SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion = 4,
+            expectedEvidenceVersion = 2,
+            expectedWorkerPortraitVersion = 1,
+            decision = "REVIEWED",
+            note = "Đối chiếu khớp ảnh chân dung",
+            idempotencyKey = "sa-ev-rev-001"
+        )
+        assertEquals(4, reviewBodyBuilt.getInt("expected_version"))
+        assertEquals(2, reviewBodyBuilt.getInt("expected_evidence_version"))
+        assertEquals(1, reviewBodyBuilt.getInt("expected_worker_portrait_version"))
+        assertEquals("REVIEWED", reviewBodyBuilt.getString("decision"))
+        assertEquals("Đối chiếu khớp ảnh chân dung", reviewBodyBuilt.getString("note"))
+        assertEquals("sa-ev-rev-001", reviewBodyBuilt.getString("idempotency_key"))
+
+        // Pure Project Accountant without WORKERS tab tapping Home /salary-advances before context loads
+        val accUserUuid = "aaaaaaaa-1111-4222-8333-444444444401"
+        val accServer = MockWebServer()
+        val capturedAccPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        accServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                capturedAccPaths.add(p)
+                return when {
+                    p.startsWith("/api/auth/session") || p.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$accUserUuid","display_name":"Kế Toán Dự Án","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    p == "/api/salary-advance/context" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"app_user_id":"$accUserUuid","display_name":"Kế Toán Dự Án","authorization_date":"2026-12-25","is_project_manager":false,"is_project_accountant":true,"is_supervisory_viewer":false,"managed_projects":[],"accountant_projects":[{"project_id":"PRJ_ACC_1","display_name":"Dự án KT 1","active":true}],"badge_counts":{"pm":0,"accountant":3,"supervisory":0}}}"""
+                        )
+                    p.startsWith("/api/salary-advance/requests?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"requests":[],"has_more":false,"next_cursor":null,"badge_count":3}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+        accServer.start()
+        try {
+            val accRepo = MiniBiRepository(
+                context = app,
+                database = database,
+                defaultServerUrl = accServer.url("/").toString().trimEnd('/'),
+                allowDebugUrlOverride = true,
+                cookieStorageFile = newTempFile("acc_cookies"),
+                preferencesStorageFile = newTempFile("acc_prefs.preferences_pb"),
+                cookieCipher = createTestCipher()
+            )
+            seedSessionCookie(accRepo, accServer)
+            val accVm = MiniBiViewModel(app, accRepo)
+            activeViewModels.add(accVm)
+            var waitLoops = 0
+            while ((accVm.sessionBootstrapping.value || accVm.currentActor.value == null) && waitLoops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                waitLoops++
+            }
+            assertNull("Context starts null before first tap on Home", accVm.salaryAdvanceContext.value)
+            accVm.openSalaryAdvanceDialog(initialTab = "LIST", preferredQueue = "ACCOUNTANT")
+            waitLoops = 0
+            while ((!accVm.salaryAdvanceDialogOpen.value || accVm.salaryAdvanceRequestsLoading.value) && waitLoops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                waitLoops++
+            }
+            assertTrue("First tap on Home loads context on demand and opens workspace", accVm.salaryAdvanceDialogOpen.value)
+            assertEquals("ACCOUNTANT", accVm.salaryAdvanceActiveQueue.value)
+            assertEquals("LIST", accVm.salaryAdvanceWorkspaceTab.value)
+            assertTrue(capturedAccPaths.any { it.startsWith("/api/salary-advance/requests?queue=ACCOUNTANT") })
+        } finally {
+            runCatching { accServer.shutdown() }
+        }
     }
 
     // =========================================================================
@@ -530,25 +667,71 @@ class Pr142SyncTest {
         val entryId = "11111111-2222-4333-8444-555555555555"
         val docQrId = "dddddddd-1111-4222-8333-444444444499"
 
-        // 1. BANK_QR is in allowlists with JPEG/PNG only (PDF rejected!)
-        assertTrue("BANK_QR" in DirectEntryContract.ALLOWED_STAGE_DOCUMENT_TYPES)
+        // 1. BANK_QR is excluded from legacy staging (`ALLOWED_STAGE_DOCUMENT_TYPES` / `document_stage_ids`)
+        //    and accepted for post-entry R2 upload & direct edit (`ALLOWED_ENTRY_DOCUMENT_TYPES`, JPEG/PNG only)
+        assertFalse("BANK_QR" in DirectEntryContract.ALLOWED_STAGE_DOCUMENT_TYPES)
+        assertTrue("BANK_QR" in DirectEntryContract.ALLOWED_ENTRY_DOCUMENT_TYPES)
         assertTrue(DirectEntryContract.isImageOnlyDocumentType("BANK_QR"))
         val bankQrSpec = DirectEntryContract.DIRECT_EDIT_DOCUMENT_TYPES.firstOrNull { it.type == "BANK_QR" }
         assertNotNull(bankQrSpec)
         assertEquals("Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)", bankQrSpec!!.label)
         assertEquals(listOf("image/jpeg", "image/png"), bankQrSpec.acceptMimeTypes)
 
+        val batchPayloadWithQrStage = DirectEntryContract.buildFullProfileV12Payload(
+            listOf(
+                NewWorkerEntryDraft(
+                    localId = "d-qr-1",
+                    projectId = "11111111-2222-4333-8444-555555555511",
+                    providerType = "hrp",
+                    recruiterId = "22222222-3333-4444-8555-666666666622",
+                    laborTypeKey = "TEMPORARY",
+                    firstWorkDateUi = "25/12/2026",
+                    fullName = "Trần Văn B",
+                    cccd = "012345678902",
+                    cccdFrontStage = StagedDocumentRef(
+                        stageId = "33333333-4444-4555-8666-777777777733",
+                        documentType = "CCCD_FRONT",
+                        fileName = "front.jpg",
+                        mimeType = "image/jpeg",
+                        sizeBytes = 1024L
+                    ),
+                    bankQrStage = StagedDocumentRef(
+                        stageId = "44444444-5555-4666-8777-888888888844",
+                        documentType = "BANK_QR",
+                        fileName = "qr.png",
+                        mimeType = "image/png",
+                        sizeBytes = 1024L
+                    )
+                )
+            )
+        )
+        val builtDocStages = batchPayloadWithQrStage.getJSONArray("rows").getJSONObject(0)
+            .getJSONObject("document_stage_ids")
+        assertTrue(builtDocStages.has("CCCD_FRONT"))
+        assertFalse("full-profile document_stage_ids must NOT send BANK_QR", builtDocStages.has("BANK_QR"))
+
         runBlocking {
-            val pdfRejectStage = runCatching {
+            val legacyStageReject = runCatching {
                 repo.directEntryService.uploadStageBytes(
                     documentType = "BANK_QR",
-                    fileBytes = "%PDF-1.4 test".toByteArray(),
+                    fileBytes = byteArrayOf(1, 2, 3),
+                    fileName = "qr.png",
+                    mimeType = "image/png"
+                )
+            }.exceptionOrNull() as? BackendApiException
+            assertNotNull(legacyStageReject)
+            assertEquals("DOCUMENT_TYPE_INVALID", legacyStageReject!!.backendCode)
+
+            val pdfRejectPrepare = runCatching {
+                repo.directEntryService.prepareLocalAttachmentBytes(
+                    documentType = "BANK_QR",
+                    rawBytes = "%PDF-1.4 test".toByteArray(),
                     fileName = "qr.pdf",
                     mimeType = "application/pdf"
                 )
             }.exceptionOrNull() as? BackendApiException
-            assertNotNull(pdfRejectStage)
-            assertEquals("DOCUMENT_MIME_INVALID", pdfRejectStage!!.backendCode)
+            assertNotNull(pdfRejectPrepare)
+            assertEquals("DOCUMENT_MIME_INVALID", pdfRejectPrepare!!.backendCode)
 
             val pdfRejectEntryUpload = runCatching {
                 repo.directEntryService.uploadDocumentToEntry(
@@ -701,7 +884,7 @@ class Pr142SyncTest {
 
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"ok":true,"data":{"entry_id":"$entryId","deleted":true,"replayed":false}}"""
+                """{"ok":true,"result":{"entry_id":"$entryId","deleted":true,"replayed":true}}"""
             )
         )
         val idemUuid = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
@@ -714,6 +897,7 @@ class Pr142SyncTest {
             )
         }
         assertTrue(delRes.deleted)
+        assertTrue("Must unwrap live backend { ok: true, result: ... } envelope", delRes.replayed)
         val delReq = server.takeRequest()
         assertEquals("POST", delReq.method)
         assertEquals("/api/direct-entry/entries/$entryId/admin-delete", delReq.path)
@@ -730,7 +914,11 @@ class Pr142SyncTest {
             "EPISODE_DELETE_REASON_INVALID" to "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự.",
             "EPISODE_DELETE_FORBIDDEN" to "Bạn không có quyền xóa đợt làm việc này.",
             "EPISODE_ALREADY_DELETED" to "Đợt làm việc này đã được xóa trước đó.",
-            "EPISODE_VERSION_CONFLICT" to "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất."
+            "EPISODE_VERSION_CONFLICT" to "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất.",
+            "EPISODE_NOT_FOUND" to "Không tìm thấy đợt làm việc cần xóa trên máy chủ.",
+            "EPISODE_NOT_SUBMITTED" to "Chỉ có thể xóa đợt làm việc đã gửi chính thức (SUBMITTED).",
+            "EPISODE_DELETE_INVALID_INPUT" to "Dữ liệu yêu cầu xóa đợt làm việc không hợp lệ.",
+            "EPISODE_DELETE_UNAVAILABLE" to "Chức năng xóa đợt làm việc tạm thời gián đoạn. Vui lòng thử lại sau."
         )
         expectedErrorMappings.forEach { (code, expectedVi) ->
             val mapped = BackendHttpClient.mapHttpError(409, code, null)
@@ -767,8 +955,20 @@ class Pr142SyncTest {
 
     @Test
     fun `area3 roomMigration11To12 addsCanAdminDeleteEpisodeColumnCleanly`() {
-        val dbFile = File(app.cacheDir, "migration_11_12_${System.nanoTime()}.db").also { tempFiles.add(it) }
+        val dbName = "migration_11_12_${System.nanoTime()}.db"
+        val dbFile = app.getDatabasePath(dbName).also {
+            it.parentFile?.mkdirs()
+            tempFiles.add(it)
+            tempFiles.add(File("${it.absolutePath}-wal"))
+            tempFiles.add(File("${it.absolutePath}-shm"))
+        }
         val sqlDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqlDb.execSQL(
+            "CREATE TABLE IF NOT EXISTS `attendance_outbox` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `idempotencyKey` TEXT NOT NULL, `appUserId` TEXT NOT NULL, `userDisplayName` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `accuracyMeters` REAL NOT NULL, `addressHint` TEXT NOT NULL, `photoFilePath` TEXT NOT NULL, `photoUri` TEXT NOT NULL, `photoSha256` TEXT NOT NULL, `clientCapturedAtIso` TEXT NOT NULL, `epochMillis` INTEGER NOT NULL, `timeSource` TEXT NOT NULL, `timeToken` TEXT, `elapsedSinceAnchorMs` INTEGER, `note` TEXT NOT NULL, `syncStatus` TEXT NOT NULL, `statusMessage` TEXT NOT NULL, `backendErrorCode` TEXT, `httpStatusCode` INTEGER, `serverCheckinId` TEXT, `serverBusinessDate` TEXT, `serverSequenceInDay` INTEGER, `serverDailyCount` INTEGER, `serverCapturedAtIso` TEXT, `serverReceivedAtIso` TEXT, `serverTimeSource` TEXT, `serverReplayed` INTEGER, `retryCount` INTEGER NOT NULL)"
+        )
+        sqlDb.execSQL(
+            "CREATE TABLE IF NOT EXISTS `cached_work_report_obligations` (`obligationId` TEXT NOT NULL, `templateId` TEXT NOT NULL, `templateCode` TEXT NOT NULL, `templateName` TEXT NOT NULL, `periodType` TEXT NOT NULL, `periodKey` TEXT NOT NULL, `periodStartDate` TEXT NOT NULL, `periodEndDate` TEXT NOT NULL, `dueAtIso` TEXT NOT NULL, `isMandatory` INTEGER NOT NULL, `obligationStatus` TEXT NOT NULL, `submissionId` TEXT, `submissionState` TEXT NOT NULL, `submissionVersion` INTEGER, `obligationVersion` INTEGER NOT NULL, `schemaJsonRaw` TEXT NOT NULL, `payloadJsonRaw` TEXT NOT NULL, `latestReviewDecision` TEXT, `latestReviewReason` TEXT, `submittedAtIso` TEXT, `isOverdue` INTEGER NOT NULL, PRIMARY KEY(`obligationId`))"
+        )
         sqlDb.execSQL(
             """
             CREATE TABLE IF NOT EXISTS `cached_worker_directory_rows` (
@@ -819,25 +1019,20 @@ class Pr142SyncTest {
         sqlDb.version = 11
         sqlDb.close()
 
-        val config = SupportSQLiteOpenHelper.Configuration.builder(app)
-            .name(dbFile.absolutePath)
-            .callback(object : SupportSQLiteOpenHelper.Callback(12) {
-                override fun onCreate(db: SupportSQLiteDatabase) {}
-                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
-                    assertEquals(11, oldVersion)
-                    assertEquals(12, newVersion)
-                    MiniBiDatabase.MIGRATION_11_12.migrate(db)
-                }
-            })
+        val roomDb = Room.databaseBuilder(app, MiniBiDatabase::class.java, dbName)
+            .addMigrations(MiniBiDatabase.MIGRATION_11_12)
+            .allowMainThreadQueries()
             .build()
-        val helper = FrameworkSQLiteOpenHelperFactory().create(config)
-        val upgraded = helper.writableDatabase
-        upgraded.query("SELECT cacheKey, canAdminDeleteEpisode FROM cached_worker_directory_rows").use { c ->
-            assertTrue(c.moveToFirst())
-            assertEquals("all:e11", c.getString(0))
-            assertEquals(0, c.getInt(1))
+        try {
+            val upgraded = roomDb.openHelper.writableDatabase
+            upgraded.query("SELECT cacheKey, canAdminDeleteEpisode FROM cached_worker_directory_rows").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("all:e11", c.getString(0))
+                assertEquals(0, c.getInt(1))
+            }
+        } finally {
+            roomDb.close()
         }
-        helper.close()
     }
 
     // =========================================================================
@@ -883,11 +1078,32 @@ class Pr142SyncTest {
         val postedNotif = CrmPushNotificationManager.showAssetHandoverNotification(app, pendingPush)
         assertEquals(CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS, postedNotif.channelId)
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = Shadows.shadowOf(nm)
+        val assetNotifId = CrmPushContract.notificationIdForAssetPush(pendingPush)
         assertNotNull(nm.getNotificationChannel(CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS))
+        assertNotNull(shadowNm.getNotification(assetNotifId))
         val tapIntent = CrmPushNotificationManager.buildMainActivityAssetIntent(app, pendingPush)
         assertEquals(CrmPushContract.ACTION_OPEN_MY_ASSETS, tapIntent.action)
         assertTrue(tapIntent.getBooleanExtra(CrmPushContract.EXTRA_OPEN_MY_ASSETS, false))
         assertEquals("hld-001", tapIntent.getStringExtra(CrmPushContract.EXTRA_HOLDING_ID))
+
+        // CRM unread_count == 0 sync MUST NOT cancel active Asset Handover notifications; logout purge MUST cancel it
+        val crmSyncZeroPayload = CrmPushContract.parseFcmDataPayload(
+            mapOf(
+                "event_type" to "crm_inbox_sync",
+                "unread_count" to "0"
+            )
+        )!!
+        CrmPushNotificationManager.handleInboxSyncEvent(app, crmSyncZeroPayload)
+        assertNotNull(
+            "CRM unread_count == 0 sync must NOT cancel Asset Handover notifications",
+            shadowNm.getNotification(assetNotifId)
+        )
+        CrmPushNotificationManager.cancelAllCrmNotificationsAndShortcuts(app)
+        assertNull(
+            "Logout / session purge must cancel Asset Handover notifications",
+            shadowNm.getNotification(assetNotifId)
+        )
 
         // 2. Home summary unwraps `my_assets_summary` & Quick Launch exposes `my-assets`
         val homePayload = HomeContract.parseHomeSummaryOrNull(
@@ -1084,7 +1300,83 @@ class Pr142SyncTest {
         assertEquals("hld-001", clickedHoldingId)
         composeTestRule.onNodeWithTag("my_assets_ack_btn_hld-002").assertDoesNotExist()
 
-        // 5. Approvals self-approver skip reason
+        // 5. Sticky UUID retry in MiniBiViewModel.acknowledgeAssetHolding + Approvals self-approver skip reason
+        val ackUserUuid = "bbbbbbbb-1111-4222-8333-444444444402"
+        val retryServer = MockWebServer()
+        val ackIdempotencyHeaders = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val ackCallCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        retryServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.startsWith("/api/auth/session") || p.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$ackUserUuid","display_name":"Nhân sự A","capabilities":[],"scopes":[],"allowed_worker_tabs":[]}}"""
+                        )
+                    p == "/api/assets/ast-001/acknowledge" -> {
+                        ackIdempotencyHeaders.add(request.getHeader("Idempotency-Key").orEmpty())
+                        if (ackCallCounter.incrementAndGet() == 1) {
+                            MockResponse().setResponseCode(503).setBody("""{"ok":false,"code":"SERVER_UNAVAILABLE"}""")
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"ok":true,"data":{"holding_id":"hld-001","asset_id":"ast-001","acknowledged_at":"2026-12-25T10:25:00Z","version":3,"replayed":false}}"""
+                            )
+                        }
+                    }
+                    p == "/api/assets/person-holdings" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"person_id":"pers-01","summary":{"active_count":1,"unacknowledged_count":0,"total_estimated_value_vnd":18000000},"active_holdings":[],"historical_holdings":[]}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+        retryServer.start()
+        try {
+            val retryRepo = MiniBiRepository(
+                context = app,
+                database = database,
+                defaultServerUrl = retryServer.url("/").toString().trimEnd('/'),
+                allowDebugUrlOverride = true,
+                cookieStorageFile = newTempFile("ack_cookies"),
+                preferencesStorageFile = newTempFile("ack_prefs.preferences_pb"),
+                cookieCipher = createTestCipher()
+            )
+            seedSessionCookie(retryRepo, retryServer)
+            val ackVm = MiniBiViewModel(app, retryRepo)
+            activeViewModels.add(ackVm)
+            var loops = 0
+            while ((ackVm.sessionBootstrapping.value || ackVm.currentActor.value == null) && loops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                loops++
+            }
+            val unackedItem = holdings.activeHoldings.first()
+            ackVm.acknowledgeAssetHolding(unackedItem)
+            loops = 0
+            while ((ackIdempotencyHeaders.size < 1 || ackVm.myAssetsAcknowledgingHoldingId.value != null) && loops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                loops++
+            }
+            ackVm.acknowledgeAssetHolding(unackedItem)
+            loops = 0
+            while ((ackIdempotencyHeaders.size < 2 || ackVm.myAssetsAcknowledgingHoldingId.value != null) && loops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                loops++
+            }
+            assertEquals(2, ackIdempotencyHeaders.size)
+            assertTrue(DirectEntryContract.isUuid(ackIdempotencyHeaders[0]))
+            assertEquals(
+                "Retry after 503/timeout MUST reuse the exact sticky UUID Idempotency-Key for holdingId + version",
+                ackIdempotencyHeaders[0],
+                ackIdempotencyHeaders[1]
+            )
+        } finally {
+            runCatching { retryServer.shutdown() }
+        }
+
         assertEquals(
             "Người đề xuất là cấp duyệt bước này",
             LeaveContract.formatApprovalSkipReasonVi("SELF_REQUESTER_IS_APPROVER")

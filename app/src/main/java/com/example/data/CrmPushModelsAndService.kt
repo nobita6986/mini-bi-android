@@ -112,6 +112,15 @@ object CrmPushContract {
         return true
     }
 
+    /**
+     * Device-level FCM token registration eligibility (`POST /api/push/devices`):
+     * All internal non-partner HRP actors (including BoD accounts receiving Asset Handover push)
+     * register their FCM token, while CRM-only notifications remain gated by `isEligibleForPush`.
+     */
+    fun isEligibleForDevicePushRegistration(actor: AppActor?): Boolean {
+        return actor != null && !actor.isPartner && actor.appUserId.trim().isNotEmpty()
+    }
+
     fun shortcutIdForConversation(conversationId: String): String =
         "$SHORTCUT_ID_PREFIX${conversationId.trim()}"
 
@@ -629,17 +638,21 @@ class PushDeviceSyncManager(
     }
 
     /**
-     * Registers or refreshes the device FCM token on `POST /api/push/devices` for eligible HRP staff
-     * (never for `isPartner` or `CRM_BOD_VIEWER`), deduplicated by `(serverHost, appUserId, pushToken)`.
+     * Registers or refreshes the device FCM token on `POST /api/push/devices` for all internal non-partner HRP actors
+     * (including BoD accounts receiving Asset Handover push; never for `isPartner`),
+     * deduplicated by `(serverHost, appUserId, pushToken)`.
      */
     suspend fun syncDeviceRegistration(
         actor: AppActor?,
         crmAccess: CrmAccess?,
         tokenOverride: String? = null,
-        force: Boolean = false
+        force: Boolean = false,
+        preserveExistingSessionEligibility: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
-        recordSessionEligibility(actor, crmAccess)
-        if (!CrmPushContract.isEligibleForPush(actor, crmAccess)) {
+        if (!preserveExistingSessionEligibility) {
+            recordSessionEligibility(actor, crmAccess)
+        }
+        if (!CrmPushContract.isEligibleForDevicePushRegistration(actor)) {
             syncMutex.withLock {
                 stateStore.clearRegistrationKeepDeviceIdAndEligibility()
                 runCatching { onClearCrmNotificationsAndShortcuts() }
@@ -697,7 +710,7 @@ class PushDeviceSyncManager(
 
         val liveActor = activeActorProvider()
         if (liveActor != null) {
-            if (liveActor.isPartner) {
+            if (!CrmPushContract.isEligibleForDevicePushRegistration(liveActor)) {
                 return@withContext false
             }
             if (crmAccessOverride != null) {
@@ -708,11 +721,9 @@ class PushDeviceSyncManager(
                     force = false
                 )
             }
-            // Wait until CRM access eligibility is resolved for this actor (protects CRM_BOD_VIEWER from race before /api/crm/access returns)
             val snap = stateStore.snapshot()
             if (!snap.activeSessionUserId.equals(liveActor.appUserId, ignoreCase = true) ||
-                snap.activeSessionIsPartner ||
-                snap.activeSessionIsPureBodViewer
+                snap.activeSessionIsPartner
             ) {
                 return@withContext false
             }
@@ -720,14 +731,15 @@ class PushDeviceSyncManager(
                 actor = liveActor,
                 crmAccess = null,
                 tokenOverride = cleanToken,
-                force = false
+                force = false,
+                preserveExistingSessionEligibility = true
             )
         }
 
-        // Cold background service wakeup: only sync if persisted session is eligible HRP staff AND cookies still exist
+        // Cold background service wakeup: only sync if persisted session is internal non-partner HRP staff AND cookies still exist
         val snap = stateStore.snapshot()
         val persistedUserId = snap.activeSessionUserId
-        if (persistedUserId.isNullOrBlank() || snap.activeSessionIsPartner || snap.activeSessionIsPureBodViewer) {
+        if (persistedUserId.isNullOrBlank() || snap.activeSessionIsPartner) {
             return@withContext false
         }
         val serverHost = runCatching { serverUrlProvider() }.getOrNull()?.trim()?.trimEnd('/').orEmpty()
@@ -779,7 +791,6 @@ class PushDeviceSyncManager(
                 (hadRegistration || forceCall) &&
                 liveActor?.isPartner != true &&
                 !snap.activeSessionIsPartner &&
-                !snap.activeSessionIsPureBodViewer &&
                 (liveActor == null ||
                     snap.registeredAppUserId == null ||
                     snap.registeredAppUserId.equals(liveActor.appUserId, ignoreCase = true)) &&

@@ -150,7 +150,11 @@ class BackendHttpClient(
             "EPISODE_DELETE_REASON_INVALID" to "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự.",
             "EPISODE_DELETE_FORBIDDEN" to "Bạn không có quyền xóa đợt làm việc này.",
             "EPISODE_ALREADY_DELETED" to "Đợt làm việc này đã được xóa trước đó.",
-            "EPISODE_VERSION_CONFLICT" to "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất."
+            "EPISODE_VERSION_CONFLICT" to "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất.",
+            "EPISODE_NOT_FOUND" to "Không tìm thấy đợt làm việc cần xóa trên máy chủ.",
+            "EPISODE_NOT_SUBMITTED" to "Chỉ có thể xóa đợt làm việc đã gửi chính thức (SUBMITTED).",
+            "EPISODE_DELETE_INVALID_INPUT" to "Dữ liệu yêu cầu xóa đợt làm việc không hợp lệ.",
+            "EPISODE_DELETE_UNAVAILABLE" to "Chức năng xóa đợt làm việc tạm thời gián đoạn. Vui lòng thử lại sau."
         )
 
         // Note: NEVER add "MAINTENANCE_MODE" here — 503 MAINTENANCE_MODE passes through server `message` verbatim.

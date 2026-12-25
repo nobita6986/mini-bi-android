@@ -28,6 +28,18 @@ data class SalaryAdvanceRequestCreatorOption(
     val displayName: String
 )
 
+data class SalaryAdvanceProjectOption(
+    val projectId: String,
+    val displayName: String,
+    val active: Boolean = true
+)
+
+data class SalaryAdvanceBadgeCounts(
+    val pm: Int = 0,
+    val accountant: Int = 0,
+    val supervisory: Int = 0
+)
+
 data class SalaryAdvanceActorContext(
     val appUserId: String,
     val displayName: String,
@@ -38,10 +50,19 @@ data class SalaryAdvanceActorContext(
     val isBod: Boolean,
     val managedProjects: List<SalaryAdvanceManagedProjectOption>,
     val authorizationDate: String,
-    val requestCreators: List<SalaryAdvanceRequestCreatorOption> = emptyList()
+    val requestCreators: List<SalaryAdvanceRequestCreatorOption> = emptyList(),
+    val accountantProjects: List<SalaryAdvanceProjectOption> = emptyList(),
+    val supervisoryProjects: List<SalaryAdvanceProjectOption> = emptyList(),
+    val badgeCounts: SalaryAdvanceBadgeCounts = SalaryAdvanceBadgeCounts()
 ) {
     val activeManagedProjects: List<SalaryAdvanceManagedProjectOption>
         get() = managedProjects.filter { it.active }
+
+    val activeAccountantProjects: List<SalaryAdvanceProjectOption>
+        get() = accountantProjects.filter { it.active }
+
+    val activeSupervisoryProjects: List<SalaryAdvanceProjectOption>
+        get() = supervisoryProjects.filter { it.active }
 }
 
 data class SalaryAdvanceWorkerBankAccountInfo(
@@ -524,6 +545,71 @@ object SalaryAdvanceContract {
     fun canShowPmSalaryAdvanceEntry(context: SalaryAdvanceActorContext?): Boolean {
         if (context == null) return false
         return context.isProjectManager && context.activeManagedProjects.isNotEmpty()
+    }
+
+    fun availableQueues(context: SalaryAdvanceActorContext?): List<String> {
+        if (context == null) return emptyList()
+        return buildList {
+            if (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) {
+                add("PM")
+            }
+            if (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) {
+                add("ACCOUNTANT")
+            }
+            if (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty()) {
+                add("SUPERVISORY")
+            }
+        }
+    }
+
+    fun canAccessSalaryAdvanceWorkspace(context: SalaryAdvanceActorContext?): Boolean {
+        if (context == null) return false
+        return (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) ||
+            (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) ||
+            (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty())
+    }
+
+    fun resolveDefaultQueue(
+        context: SalaryAdvanceActorContext,
+        preferredQueue: String? = null
+    ): String {
+        val queues = availableQueues(context)
+        val cleanPreferred = preferredQueue?.trim()?.uppercase(Locale.ROOT)
+        if (!cleanPreferred.isNullOrEmpty() && cleanPreferred in queues) {
+            return cleanPreferred
+        }
+        return when {
+            "ACCOUNTANT" in queues && "PM" !in queues -> "ACCOUNTANT"
+            "PM" in queues -> "PM"
+            "ACCOUNTANT" in queues -> "ACCOUNTANT"
+            "SUPERVISORY" in queues -> "SUPERVISORY"
+            else -> "PM"
+        }
+    }
+
+    fun queueShortLabel(queue: String): String {
+        return when (queue.trim().uppercase(Locale.ROOT)) {
+            "ACCOUNTANT" -> "Hàng đợi Kế toán"
+            "SUPERVISORY" -> "Giám sát"
+            else -> "Của tôi (QLDA)"
+        }
+    }
+
+    fun projectsForQueue(
+        context: SalaryAdvanceActorContext,
+        queue: String
+    ): List<SalaryAdvanceProjectOption> {
+        return when (queue.trim().uppercase(Locale.ROOT)) {
+            "ACCOUNTANT" -> context.activeAccountantProjects
+            "SUPERVISORY" -> context.activeSupervisoryProjects
+            else -> context.activeManagedProjects.map {
+                SalaryAdvanceProjectOption(
+                    projectId = it.projectId,
+                    displayName = it.displayName,
+                    active = it.active
+                )
+            }
+        }
     }
 
     fun errorMessageForCode(code: String?): String {
@@ -1091,6 +1177,32 @@ object SalaryAdvanceContract {
             }
         }
 
+        fun parseSimpleProjects(arrayKey: String): List<SalaryAdvanceProjectOption> {
+            val arr = data.optJSONArray(arrayKey) ?: JSONArray()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val projectId = obj.optString("project_id").trim()
+                    val displayName = obj.optString("display_name").trim()
+                    if (projectId.isEmpty() || displayName.isEmpty()) continue
+                    add(
+                        SalaryAdvanceProjectOption(
+                            projectId = projectId,
+                            displayName = displayName,
+                            active = obj.optBoolean("active", true)
+                        )
+                    )
+                }
+            }
+        }
+
+        val badgeObj = data.optJSONObject("badge_counts")
+        val badgeCounts = SalaryAdvanceBadgeCounts(
+            pm = badgeObj?.optInt("pm", 0)?.coerceAtLeast(0) ?: 0,
+            accountant = badgeObj?.optInt("accountant", 0)?.coerceAtLeast(0) ?: 0,
+            supervisory = badgeObj?.optInt("supervisory", 0)?.coerceAtLeast(0) ?: 0
+        )
+
         return SalaryAdvanceActorContext(
             appUserId = data.optString("app_user_id").trim(),
             displayName = data.optString("display_name").trim(),
@@ -1101,7 +1213,10 @@ object SalaryAdvanceContract {
             isBod = data.optBoolean("is_bod", false),
             managedProjects = managedProjects,
             authorizationDate = data.optString("authorization_date").trim(),
-            requestCreators = requestCreators
+            requestCreators = requestCreators,
+            accountantProjects = parseSimpleProjects("accountant_projects"),
+            supervisoryProjects = parseSimpleProjects("supervisory_projects"),
+            badgeCounts = badgeCounts
         )
     }
 
@@ -1719,23 +1834,40 @@ object SalaryAdvanceContract {
         val cleanAction = action.trim().uppercase(Locale.ROOT)
         val cleanKey = idempotencyKey.trim()
         val cleanNote = noteOrMessageText?.trim()?.takeIf { it.isNotEmpty() }
-        return if (cleanAction == "CONFIRM_DISBURSED") {
-            JSONObject().apply {
-                put("action", "CONFIRM_DISBURSED")
-                put("expected_version", expectedVersion)
-                put("note", cleanNote ?: JSONObject.NULL)
+        return JSONObject().apply {
+            put("action", cleanAction)
+            put("expected_version", expectedVersion)
+            if (cleanNote != null) {
+                put("message_text", cleanNote)
+            } else {
+                put("message_text", JSONObject.NULL)
             }
-        } else {
-            JSONObject().apply {
-                put("action", cleanAction)
-                put("expected_version", expectedVersion)
-                if (cleanNote != null) {
-                    put("message_text", cleanNote)
-                } else {
-                    put("message_text", JSONObject.NULL)
-                }
-                put("idempotency_key", cleanKey)
+            put("idempotency_key", cleanKey)
+        }
+    }
+
+    fun buildReviewEvidencePayload(
+        expectedVersion: Int,
+        expectedEvidenceVersion: Int,
+        expectedWorkerPortraitVersion: Int?,
+        decision: String,
+        note: String?,
+        idempotencyKey: String
+    ): JSONObject {
+        val cleanDecision = decision.trim().uppercase(Locale.ROOT)
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanKey = idempotencyKey.trim()
+        return JSONObject().apply {
+            put("expected_version", expectedVersion)
+            put("expected_evidence_version", expectedEvidenceVersion)
+            if (expectedWorkerPortraitVersion != null && expectedWorkerPortraitVersion >= 1) {
+                put("expected_worker_portrait_version", expectedWorkerPortraitVersion)
+            } else {
+                put("expected_worker_portrait_version", JSONObject.NULL)
             }
+            put("decision", cleanDecision)
+            put("note", cleanNote ?: JSONObject.NULL)
+            put("idempotency_key", cleanKey)
         }
     }
 
@@ -2100,6 +2232,38 @@ class SalaryAdvanceService(
         )
         val root = httpClient.postJson(
             path = "/api/salary-advance/requests/${requestId.trim()}/actions",
+            bodyJson = body,
+            idempotencyKey = cleanKey
+        )
+        val data = root.optJSONObject("data") ?: throw BackendApiException(
+            kind = BackendFailureKind.CONTRACT_INVALID,
+            statusCode = 200,
+            backendCode = "SALARY_ADVANCE_PAYLOAD_INVALID",
+            message = SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_PAYLOAD_INVALID")
+        )
+        return SalaryAdvanceContract.parseRequestDetail(data)
+    }
+
+    suspend fun reviewEvidence(
+        requestId: String,
+        expectedVersion: Int,
+        expectedEvidenceVersion: Int,
+        expectedWorkerPortraitVersion: Int?,
+        decision: String,
+        note: String?,
+        idempotencyKey: String
+    ): SalaryAdvanceRequestDetail {
+        val cleanKey = idempotencyKey.trim()
+        val body = SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion = expectedVersion,
+            expectedEvidenceVersion = expectedEvidenceVersion,
+            expectedWorkerPortraitVersion = expectedWorkerPortraitVersion,
+            decision = decision,
+            note = note,
+            idempotencyKey = cleanKey
+        )
+        val root = httpClient.postJson(
+            path = "/api/salary-advance/requests/${requestId.trim()}/evidence/review",
             bodyJson = body,
             idempotencyKey = cleanKey
         )

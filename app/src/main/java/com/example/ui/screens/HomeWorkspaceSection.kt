@@ -257,9 +257,18 @@ internal fun executeHomeRouteAction(
             }
         }
         pathOnly == "/salary-advances" -> {
-            if (actor.canAttemptPmSalaryAdvanceContext() && canAccessWorkersDestination(actor)) {
-                viewModel.navigateTo(MainDestination.WORKERS)
-                viewModel.openSalaryAdvanceDialog()
+            if (!actor.isPartner) {
+                val preferredQueue = when {
+                    query.contains("queue=accountant", ignoreCase = true) -> "ACCOUNTANT"
+                    query.contains("queue=supervisory", ignoreCase = true) -> "SUPERVISORY"
+                    query.contains("queue=pm", ignoreCase = true) -> "PM"
+                    else -> null
+                }
+                val initialTab = if (preferredQueue != null && preferredQueue != "PM") "LIST" else "CREATE"
+                viewModel.openSalaryAdvanceDialog(
+                    initialTab = initialTab,
+                    preferredQueue = preferredQueue
+                )
             } else {
                 openBiWebCustomTab(context, serverUrl, clean) { viewModel.showBanner(it, isError = true) }
             }
@@ -2272,11 +2281,17 @@ private fun HomePartnerFinanceCardView(
     ) {
         HomeCardHeaderRow(
             title = "Tài chính Đối tác & Ứng lương",
-            actionLabel = "Mở Web",
+            actionLabel = if (data.vendorFinance != null) "Mở Web" else "Ứng lương",
             onActionClick = {
-                val targetPath = if (data.vendorFinance != null) "/finance/vendors" else "/salary-advances"
-                openBiWebCustomTab(context, serverUrl, targetPath) {
-                    viewModel.showBanner(it, isError = true)
+                if (data.vendorFinance != null) {
+                    openBiWebCustomTab(context, serverUrl, "/finance/vendors") {
+                        viewModel.showBanner(it, isError = true)
+                    }
+                } else {
+                    viewModel.openSalaryAdvanceDialog(
+                        initialTab = "LIST",
+                        preferredQueue = "ACCOUNTANT"
+                    )
                 }
             }
         )
@@ -2292,6 +2307,21 @@ private fun HomePartnerFinanceCardView(
                 }
             }
         )
+        if (data.vendorFinance != null && data.salaryAdvanceAccountant != null) {
+            val sa = data.salaryAdvanceAccountant
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "Hàng đợi Ứng lương Kế toán",
+                subtitle = "${sa.openCount} đơn mở · ${sa.pendingReviewCount} chờ đối chiếu chứng từ",
+                isExternalWeb = false,
+                onClick = {
+                    viewModel.openSalaryAdvanceDialog(
+                        initialTab = "LIST",
+                        preferredQueue = "ACCOUNTANT"
+                    )
+                }
+            )
+        }
         data.vendorFinance?.hotSubledgers?.take(4)?.forEach { ledger ->
             val targetPath = if (ledger.partnerKind == "VENDOR") {
                 "/finance/vendors/${Uri.encode(ledger.partnerId)}"
