@@ -620,7 +620,8 @@ data class HomeSummaryPayload(
     val cardAttendanceSelf: HomeCardAttendanceSelf?,
     val cardPartnerFinance: HomeCardPartnerFinance?,
     val cardAdmin: HomeCardAdmin?,
-    val cardBod0Pii: HomeCardBod0Pii?
+    val cardBod0Pii: HomeCardBod0Pii?,
+    val myAssetsSummary: HomeMyAssetsSummary? = null
 ) {
     fun businessCardData(cardId: String): Any? = when (cardId) {
         "card_crm_operate" -> cardCrmOperate
@@ -808,6 +809,16 @@ object HomeContract {
         "vendor" to "Đối tác Vendor"
     )
 
+    val APPROVAL_SKIP_REASON_LABELS: Map<String, String> = mapOf(
+        "SELF_REQUESTER_IS_APPROVER" to "Người đề xuất là cấp duyệt bước này"
+    )
+
+    fun formatApprovalSkipReasonVi(code: String?): String {
+        val clean = code?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (clean.isEmpty()) return ""
+        return APPROVAL_SKIP_REASON_LABELS[clean] ?: clean
+    }
+
     val QUICK_LAUNCH_CATALOG: List<QuickLaunchCatalogEntry> = listOf(
         QuickLaunchCatalogEntry("direct-entry", 1, "card_recruit_ops", "Nhập hồ sơ", "Nhập hồ sơ", "/direct-entry"),
         QuickLaunchCatalogEntry("crm-leads", 2, "card_crm_operate", "Hồ sơ & CS", "Hồ sơ & Chăm sóc", "/crm/leads"),
@@ -831,7 +842,8 @@ object HomeContract {
         QuickLaunchCatalogEntry("bulletins", 20, "profile_banner", "Bản tin HRP", "Bản tin HRPartner", "/bulletins"),
         QuickLaunchCatalogEntry("admin-users", 21, "card_admin", "Người dùng", "Người dùng", "/admin/organization/persons"),
         QuickLaunchCatalogEntry("admin-permission-groups", 22, "card_admin", "Nhóm quyền", "Nhóm quyền", "/admin/access/groups"),
-        QuickLaunchCatalogEntry("admin-settings-appearance", 23, "card_admin", "Cài đặt", "Cài đặt", "/admin/settings/appearance")
+        QuickLaunchCatalogEntry("admin-settings-appearance", 23, "card_admin", "Cài đặt", "Cài đặt", "/admin/settings/appearance"),
+        QuickLaunchCatalogEntry("my-assets", 24, "profile_banner", "Tài sản của tôi", "Tài sản của tôi", "/assets?tab=my-holdings")
     )
 
     val QUICK_LAUNCH_COLD_START_BY_CARD: Map<String, List<String>> = mapOf(
@@ -1113,6 +1125,7 @@ object HomeContract {
             "leave" -> caps.canAccessLeave
             "attendance-explanations" -> caps.canAccessLeave
             "bulletins" -> true
+            "my-assets" -> true
             "admin-users" -> caps.canViewAdmin || caps.isFullAdmin
             "admin-permission-groups" -> caps.canViewAdmin || caps.isFullAdmin
             "admin-settings-appearance" -> caps.canViewAdmin || caps.isFullAdmin
@@ -1447,7 +1460,8 @@ object HomeContract {
             cardAttendanceSelf = data.optJSONObject("card_attendance_self")?.let(::parseCardAttendanceSelf),
             cardPartnerFinance = data.optJSONObject("card_partner_finance")?.let(::parseCardPartnerFinance),
             cardAdmin = data.optJSONObject("card_admin")?.let(::parseCardAdmin),
-            cardBod0Pii = data.optJSONObject("card_bod_0pii")?.let(::parseCardBod0Pii)
+            cardBod0Pii = data.optJSONObject("card_bod_0pii")?.let(::parseCardBod0Pii),
+            myAssetsSummary = AssetHoldingsContract.parseMyAssetsSummaryOrNull(data.optJSONObject("my_assets_summary"))
         )
     }
 

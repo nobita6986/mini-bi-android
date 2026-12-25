@@ -23,6 +23,11 @@ data class SalaryAdvanceManagedProjectOption(
     val accountantDisplayName: String?
 )
 
+data class SalaryAdvanceRequestCreatorOption(
+    val userId: String,
+    val displayName: String
+)
+
 data class SalaryAdvanceActorContext(
     val appUserId: String,
     val displayName: String,
@@ -32,7 +37,8 @@ data class SalaryAdvanceActorContext(
     val isFullAdmin: Boolean,
     val isBod: Boolean,
     val managedProjects: List<SalaryAdvanceManagedProjectOption>,
-    val authorizationDate: String
+    val authorizationDate: String,
+    val requestCreators: List<SalaryAdvanceRequestCreatorOption> = emptyList()
 ) {
     val activeManagedProjects: List<SalaryAdvanceManagedProjectOption>
         get() = managedProjects.filter { it.active }
@@ -78,7 +84,11 @@ data class SalaryAdvanceWorkerOption(
     val advance30dSummary: SalaryAdvanceWorker30dSummary?,
     val isBorrowedId: Boolean = false,
     val borrowedHolderFullName: String? = null,
-    val borrowedHolderCccdMasked: String? = null
+    val borrowedHolderCccdMasked: String? = null,
+    val workerCode: String? = null,
+    val offLeaveDate: String? = null,
+    val offDaysSinceLeave: Int? = null,
+    val isRecentOffEligible: Boolean = false
 )
 
 data class SalaryAdvanceWorkerListResponse(
@@ -95,7 +105,11 @@ data class SalaryAdvanceWorkerEligibilityView(
     val reasonLabels: List<String>,
     val blockingMessage: String?,
     val portraitStatusLabel: String,
-    val hasPortrait: Boolean
+    val hasPortrait: Boolean,
+    val offLeaveDate: String? = null,
+    val offDaysSinceLeave: Int? = null,
+    val isRecentOffEligible: Boolean = false,
+    val badgeTone: String = "success" // "success" | "warning" | "error"
 )
 
 data class SalaryAdvanceWorkerBankTransferView(
@@ -130,7 +144,9 @@ data class SalaryAdvanceWorkerHistoryItem(
     val evidenceReviewedAt: String?,
     val createdByDisplayName: String,
     val decidedByDisplayName: String?,
-    val evidenceReviewedByDisplayName: String?
+    val evidenceReviewedByDisplayName: String?,
+    val currentEvidenceVersion: Int? = null,
+    val evidenceKind: String? = null
 )
 
 data class SalaryAdvanceWorkerHistoryResponse(
@@ -201,6 +217,13 @@ data class SalaryAdvanceWorkerPortraitMeta(
     val mimeType: String,
     val sizeBytes: Long,
     val checksumSha256: String
+)
+
+data class SalaryAdvanceWorkerBankQrMeta(
+    val documentId: String,
+    val version: Int,
+    val mimeType: String,
+    val sizeBytes: Long
 )
 
 data class SalaryAdvanceCurrentEvidenceMeta(
@@ -278,7 +301,13 @@ data class SalaryAdvanceRequestSummary(
     val updatedAt: String,
     val isBorrowedId: Boolean = false,
     val borrowedHolderFullName: String? = null,
-    val borrowedHolderCccdMasked: String? = null
+    val borrowedHolderCccdMasked: String? = null,
+    val workerBankQr: SalaryAdvanceWorkerBankQrMeta? = null,
+    val canConfirmDisbursed: Boolean = false,
+    val disbursedByUserId: String? = null,
+    val disbursedByDisplayName: String? = null,
+    val disbursedAt: String? = null,
+    val disbursedNote: String? = null
 )
 
 data class SalaryAdvanceRequestListResponse(
@@ -472,7 +501,7 @@ object SalaryAdvanceContract {
     )
 
     private val WORKER_INELIGIBLE_REASON_LABELS = mapOf(
-        "WORKER_STATUS_OFF" to "NLĐ đã nghỉ việc (OFF)",
+        "WORKER_STATUS_OFF" to "NLĐ đã nghỉ việc (OFF) quá 31 ngày",
         "WORKER_STATUS_UNCONFIRMED" to "Trạng thái làm việc chưa xác nhận (UNCONFIRMED)",
         "WORKER_VENDOR_RECRUITED" to "Người lao động do Vendor tuyển dụng không thuộc diện ứng lương trên BI",
         "WORKER_MULTI_PROJECT_ON" to "NLĐ đang ON tại từ 2 dự án trở lên",
@@ -516,12 +545,14 @@ object SalaryAdvanceContract {
 
     fun isProjectWorkerHiddenFromPicker(worker: SalaryAdvanceWorkerOption?): Boolean {
         if (worker == null) return true
-        if (worker.employmentStatus.equals("OFF", ignoreCase = true)) return true
+        if (worker.employmentStatus.equals("OFF", ignoreCase = true) && !worker.isRecentOffEligible) return true
+        if (worker.employmentStatus.equals("UNCONFIRMED", ignoreCase = true)) return true
         if (worker.providerType.equals("vendor", ignoreCase = true)) return true
         if (
             worker.ineligibleReasons.any {
-                it.equals("WORKER_STATUS_OFF", ignoreCase = true) ||
-                    it.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true)
+                (it.equals("WORKER_STATUS_OFF", ignoreCase = true) && !worker.isRecentOffEligible) ||
+                    it.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true) ||
+                    it.equals("WORKER_STATUS_UNCONFIRMED", ignoreCase = true)
             }
         ) {
             return true
@@ -548,8 +579,11 @@ object SalaryAdvanceContract {
      * Never recalculates duplicate CCCD or permissions on the client.
      */
     fun describeWorkerEligibility(worker: SalaryAdvanceWorkerOption): SalaryAdvanceWorkerEligibilityView {
-        val reasons = worker.ineligibleReasons.distinct()
-        val isEligible = worker.isEligible && reasons.isEmpty()
+        val reasons = worker.ineligibleReasons
+            .distinct()
+            .filterNot { it.equals("WORKER_STATUS_OFF", ignoreCase = true) && worker.isRecentOffEligible }
+        val isRecentOffWorker = worker.employmentStatus.equals("OFF", ignoreCase = true) && worker.isRecentOffEligible
+        val isEligible = (worker.isEligible || isRecentOffWorker) && reasons.isEmpty()
         val reasonLabels = reasons.map { getWorkerIneligibleReasonLabel(it) }
         val portraitStatusLabel = if (worker.hasPortrait) {
             "Đã có ảnh chân dung"
@@ -571,18 +605,37 @@ object SalaryAdvanceContract {
                 reasonLabels = effectiveReasonLabels,
                 blockingMessage = "Không thể ứng lương cho NLĐ này: $joined.",
                 portraitStatusLabel = portraitStatusLabel,
-                hasPortrait = worker.hasPortrait
+                hasPortrait = worker.hasPortrait,
+                offLeaveDate = worker.offLeaveDate,
+                offDaysSinceLeave = worker.offDaysSinceLeave,
+                isRecentOffEligible = worker.isRecentOffEligible,
+                badgeTone = "error"
             )
+        }
+
+        val statusLabel = if (isRecentOffWorker) {
+            val leaveDateUi = formatWorkDateVi(worker.offLeaveDate, fallbackLabel = "")
+            if (leaveDateUi.isNotEmpty()) {
+                "Đã nghỉ ≤ 31 ngày (nghỉ $leaveDateUi)"
+            } else {
+                "Đã nghỉ ≤ 31 ngày"
+            }
+        } else {
+            "Đủ điều kiện (ON)"
         }
 
         return SalaryAdvanceWorkerEligibilityView(
             isEligible = true,
-            statusLabel = "Đủ điều kiện (ON)",
+            statusLabel = statusLabel,
             reasonCodes = emptyList(),
             reasonLabels = emptyList(),
             blockingMessage = null,
             portraitStatusLabel = portraitStatusLabel,
-            hasPortrait = worker.hasPortrait
+            hasPortrait = worker.hasPortrait,
+            offLeaveDate = worker.offLeaveDate,
+            offDaysSinceLeave = worker.offDaysSinceLeave,
+            isRecentOffEligible = worker.isRecentOffEligible,
+            badgeTone = if (isRecentOffWorker) "warning" else "success"
         )
     }
 
@@ -1022,6 +1075,22 @@ object SalaryAdvanceContract {
             }
         }
 
+        val creatorsArr = data.optJSONArray("request_creators") ?: JSONArray()
+        val requestCreators = buildList {
+            for (i in 0 until creatorsArr.length()) {
+                val obj = creatorsArr.optJSONObject(i) ?: continue
+                val userId = obj.optString("user_id").trim()
+                if (userId.isEmpty()) continue
+                val displayName = obj.optNullableString("display_name") ?: userId
+                add(
+                    SalaryAdvanceRequestCreatorOption(
+                        userId = userId,
+                        displayName = displayName
+                    )
+                )
+            }
+        }
+
         return SalaryAdvanceActorContext(
             appUserId = data.optString("app_user_id").trim(),
             displayName = data.optString("display_name").trim(),
@@ -1031,7 +1100,8 @@ object SalaryAdvanceContract {
             isFullAdmin = data.optBoolean("is_full_admin", false),
             isBod = data.optBoolean("is_bod", false),
             managedProjects = managedProjects,
-            authorizationDate = data.optString("authorization_date").trim()
+            authorizationDate = data.optString("authorization_date").trim(),
+            requestCreators = requestCreators
         )
     }
 
@@ -1100,6 +1170,24 @@ object SalaryAdvanceContract {
                     bankAccount?.hasBankAccount == true && bankAccount.isSelfOwned
                 }
 
+                val eligObj = obj.optJSONObject("eligibility") ?: obj.optJSONObject("eligibility_summary")
+                val offLeaveDate = obj.optNullableString("off_leave_date")
+                    ?: eligObj?.optNullableString("off_leave_date")
+                val offDaysSinceLeave = when {
+                    obj.has("off_days_since_leave") && !obj.isNull("off_days_since_leave") ->
+                        obj.optInt("off_days_since_leave", 0).coerceAtLeast(0)
+                    eligObj != null && eligObj.has("off_days_since_leave") && !eligObj.isNull("off_days_since_leave") ->
+                        eligObj.optInt("off_days_since_leave", 0).coerceAtLeast(0)
+                    else -> null
+                }
+                val isRecentOffEligible = when {
+                    obj.has("is_recent_off_eligible") && !obj.isNull("is_recent_off_eligible") ->
+                        obj.optBoolean("is_recent_off_eligible", false)
+                    eligObj != null && eligObj.has("is_recent_off_eligible") && !eligObj.isNull("is_recent_off_eligible") ->
+                        eligObj.optBoolean("is_recent_off_eligible", false)
+                    else -> false
+                }
+
                 add(
                     SalaryAdvanceWorkerOption(
                         workerEntryId = workerEntryId,
@@ -1121,7 +1209,11 @@ object SalaryAdvanceContract {
                         advance30dSummary = parseWorker30dSummary(obj.optJSONObject("advance_30d_summary")),
                         isBorrowedId = obj.optBoolean("is_borrowed_id", false),
                         borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name"),
-                        borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
+                        borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked"),
+                        workerCode = obj.optNullableString("worker_code"),
+                        offLeaveDate = offLeaveDate,
+                        offDaysSinceLeave = offDaysSinceLeave,
+                        isRecentOffEligible = isRecentOffEligible
                     )
                 )
             }
@@ -1162,7 +1254,11 @@ object SalaryAdvanceContract {
                         evidenceReviewedAt = obj.optNullableString("evidence_reviewed_at"),
                         createdByDisplayName = obj.optNullableString("created_by_display_name").orEmpty(),
                         decidedByDisplayName = obj.optNullableString("decided_by_display_name"),
-                        evidenceReviewedByDisplayName = obj.optNullableString("evidence_reviewed_by_display_name")
+                        evidenceReviewedByDisplayName = obj.optNullableString("evidence_reviewed_by_display_name"),
+                        currentEvidenceVersion = if (obj.has("current_evidence_version") && !obj.isNull("current_evidence_version")) {
+                            obj.optInt("current_evidence_version", 0).takeIf { it >= 1 }
+                        } else null,
+                        evidenceKind = obj.optNullableString("evidence_kind")
                     )
                 )
             }
@@ -1253,6 +1349,8 @@ object SalaryAdvanceContract {
             append(' ')
             append(normalizeVietnameseForSearch(worker.employeeCode))
             append(' ')
+            append(normalizeVietnameseForSearch(worker.workerCode))
+            append(' ')
             append(normalizeVietnameseForSearch(worker.recruiterDisplayName))
             append(' ')
             append(normalizeVietnameseForSearch(worker.recruiterCode))
@@ -1285,10 +1383,25 @@ object SalaryAdvanceContract {
             "REQUEST_REJECTED" -> "Kế toán từ chối yêu cầu"
             "REQUEST_WITHDRAWN" -> "QLDA đã rút yêu cầu"
             "HANDLED_EXTERNALLY_MARKED" -> "Đánh dấu xử lý ngoài hệ thống"
+            "DISBURSEMENT_CONFIRMED" -> "Xác nhận đã chi tiền"
             "EVIDENCE_UPLOADED" -> "Tải lên ảnh chứng từ nhận tiền"
             "EVIDENCE_REVIEWED" -> "Kế toán xác nhận đã đối chiếu chứng từ"
             "EVIDENCE_RETAKE_REQUESTED" -> "Kế toán yêu cầu gửi lại ảnh chứng từ"
             else -> eventType.orEmpty()
+        }
+    }
+
+    fun eventTypeTone(eventType: String?): String {
+        return when (eventType?.trim()?.uppercase(Locale.ROOT)) {
+            "DISBURSEMENT_CONFIRMED",
+            "REQUEST_APPROVED",
+            "EVIDENCE_REVIEWED" -> "success"
+            "REQUEST_REJECTED",
+            "REQUEST_WITHDRAWN",
+            "EVIDENCE_RETAKE_REQUESTED" -> "error"
+            "INFO_REQUESTED",
+            "HANDLED_EXTERNALLY_MARKED" -> "warning"
+            else -> "neutral"
         }
     }
 
@@ -1343,6 +1456,7 @@ object SalaryAdvanceContract {
         projectFilter: String = "ALL",
         requestStateFilter: String = "ALL",
         evidenceStateFilter: String = "ALL",
+        createdByUserId: String? = null,
         search: String? = null,
         cursor: String? = null,
         pageSize: Int = 25,
@@ -1364,6 +1478,10 @@ object SalaryAdvanceContract {
         val cleanEvState = evidenceStateFilter.trim().uppercase(Locale.ROOT)
         if (cleanEvState.isNotEmpty() && cleanEvState != "ALL") {
             base.addQueryParameter("evidence_review_state", cleanEvState)
+        }
+        val cleanCreator = createdByUserId?.trim().orEmpty()
+        if (cleanCreator.isNotEmpty() && !cleanCreator.equals("ALL", ignoreCase = true)) {
+            base.addQueryParameter("created_by_user_id", cleanCreator)
         }
         val cleanSearch = search?.trim().orEmpty()
         if (cleanSearch.isNotEmpty()) {
@@ -1394,6 +1512,16 @@ object SalaryAdvanceContract {
             .addPathSegment(requestId.trim())
             .addPathSegment("worker-portrait")
             .addQueryParameter("expected_document_id", expectedDocumentId.trim())
+            .build()
+        return "${built.encodedPath}?${built.encodedQuery}"
+    }
+
+    fun buildWorkerBankQrPreviewPath(requestId: String, documentId: String): String {
+        val built = "https://placeholder.local/api/salary-advance/requests".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addPathSegment(requestId.trim())
+            .addPathSegment("bank-qr")
+            .addQueryParameter("doc", documentId.trim())
             .build()
         return "${built.encodedPath}?${built.encodedQuery}"
     }
@@ -1469,6 +1597,17 @@ object SalaryAdvanceContract {
                 mimeType = p.optString("mime_type", "image/jpeg").trim(),
                 sizeBytes = p.optLong("size_bytes", 0L),
                 checksumSha256 = p.optString("checksum_sha256").trim()
+            )
+        }
+
+        val bankQrObj = obj.optJSONObject("worker_bank_qr")
+        val workerBankQr = bankQrObj?.let { qr ->
+            val docId = qr.optString("document_id").trim()
+            if (docId.isEmpty()) null else SalaryAdvanceWorkerBankQrMeta(
+                documentId = docId,
+                version = qr.optInt("version", 1).coerceAtLeast(1),
+                mimeType = qr.optString("mime_type", "image/jpeg").trim().ifEmpty { "image/jpeg" },
+                sizeBytes = qr.optLong("size_bytes", 0L).coerceAtLeast(0L)
             )
         }
 
@@ -1558,8 +1697,46 @@ object SalaryAdvanceContract {
             updatedAt = obj.optString("updated_at").trim(),
             isBorrowedId = obj.optBoolean("is_borrowed_id", false),
             borrowedHolderFullName = obj.optNullableString("borrowed_holder_full_name"),
-            borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked")
+            borrowedHolderCccdMasked = obj.optNullableString("borrowed_holder_cccd_masked"),
+            workerBankQr = workerBankQr,
+            canConfirmDisbursed = obj.optBoolean(
+                "can_confirm_disbursed",
+                obj.optJSONObject("allowed_actions")?.optBoolean("can_confirm_disbursed", false) ?: false
+            ),
+            disbursedByUserId = obj.optNullableString("disbursed_by_user_id"),
+            disbursedByDisplayName = obj.optNullableString("disbursed_by_display_name"),
+            disbursedAt = obj.optNullableString("disbursed_at"),
+            disbursedNote = obj.optNullableString("disbursed_note")
         )
+    }
+
+    fun buildTransitionActionPayload(
+        action: String,
+        expectedVersion: Int,
+        noteOrMessageText: String?,
+        idempotencyKey: String
+    ): JSONObject {
+        val cleanAction = action.trim().uppercase(Locale.ROOT)
+        val cleanKey = idempotencyKey.trim()
+        val cleanNote = noteOrMessageText?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanAction == "CONFIRM_DISBURSED") {
+            JSONObject().apply {
+                put("action", "CONFIRM_DISBURSED")
+                put("expected_version", expectedVersion)
+                put("note", cleanNote ?: JSONObject.NULL)
+            }
+        } else {
+            JSONObject().apply {
+                put("action", cleanAction)
+                put("expected_version", expectedVersion)
+                if (cleanNote != null) {
+                    put("message_text", cleanNote)
+                } else {
+                    put("message_text", JSONObject.NULL)
+                }
+                put("idempotency_key", cleanKey)
+            }
+        }
     }
 
     fun parseRequestListResponse(data: JSONObject): SalaryAdvanceRequestListResponse {
@@ -1735,6 +1912,7 @@ class SalaryAdvanceService(
         projectFilter: String = "ALL",
         requestStateFilter: String = "ALL",
         evidenceStateFilter: String = "ALL",
+        createdByUserId: String? = null,
         search: String? = null,
         cursor: String? = null,
         pageSize: Int = 25,
@@ -1745,6 +1923,7 @@ class SalaryAdvanceService(
             projectFilter = projectFilter,
             requestStateFilter = requestStateFilter,
             evidenceStateFilter = evidenceStateFilter,
+            createdByUserId = createdByUserId,
             search = search,
             cursor = cursor,
             pageSize = pageSize,
@@ -1913,17 +2092,12 @@ class SalaryAdvanceService(
         idempotencyKey: String
     ): SalaryAdvanceRequestDetail {
         val cleanKey = idempotencyKey.trim()
-        val cleanMessage = messageText?.trim()?.takeIf { it.isNotEmpty() }
-        val body = JSONObject().apply {
-            put("action", action.trim().uppercase(Locale.ROOT))
-            put("expected_version", expectedVersion)
-            if (cleanMessage != null) {
-                put("message_text", cleanMessage)
-            } else {
-                put("message_text", JSONObject.NULL)
-            }
-            put("idempotency_key", cleanKey)
-        }
+        val body = SalaryAdvanceContract.buildTransitionActionPayload(
+            action = action,
+            expectedVersion = expectedVersion,
+            noteOrMessageText = messageText,
+            idempotencyKey = cleanKey
+        )
         val root = httpClient.postJson(
             path = "/api/salary-advance/requests/${requestId.trim()}/actions",
             bodyJson = body,

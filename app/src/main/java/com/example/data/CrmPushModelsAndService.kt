@@ -37,6 +37,17 @@ data class CrmPushPayload(
     val serverHost: String?
 )
 
+data class AssetPushPayload(
+    val eventType: String, // "asset_handover_pending" | "asset_handover_acknowledged"
+    val assetId: String?,
+    val assetCode: String?,
+    val holdingId: String?,
+    val title: String,
+    val body: String,
+    val deepLinkPath: String,
+    val serverHost: String?
+)
+
 object CrmPushContract {
     const val PLATFORM_ANDROID_FCM = "android_fcm"
     const val PUSH_DEVICES_PATH = "/api/push/devices"
@@ -45,21 +56,32 @@ object CrmPushContract {
     const val EVENT_CRM_INBOX_ASSIGNED = "crm_inbox_assigned"
     const val EVENT_CRM_INBOX_SYNC = "crm_inbox_sync"
 
+    const val EVENT_ASSET_HANDOVER_PENDING = "asset_handover_pending"
+    const val EVENT_ASSET_HANDOVER_ACKNOWLEDGED = "asset_handover_acknowledged"
+
     val KNOWN_EVENT_TYPES: Set<String> = setOf(
         EVENT_CRM_INBOX_MESSAGE,
         EVENT_CRM_INBOX_ASSIGNED,
         EVENT_CRM_INBOX_SYNC
     )
 
+    val KNOWN_ASSET_EVENT_TYPES: Set<String> = setOf(
+        EVENT_ASSET_HANDOVER_PENDING,
+        EVENT_ASSET_HANDOVER_ACKNOWLEDGED
+    )
+
     const val CHANNEL_ID_CRM_INBOX = "crm_inbox_messages"
+    const val CHANNEL_ID_ASSET_NOTIFICATIONS = "hrp_bi_asset_notifications"
     const val GROUP_KEY_CRM_INBOX = "vn.hrpartner.bi.CRM_INBOX_GROUP"
     const val SUMMARY_NOTIFICATION_ID = 41_000
+    const val ASSET_NOTIFICATION_BASE_ID = 52_000
     const val KEY_CRM_QUICK_REPLY = "key_crm_quick_reply"
     const val SHORTCUT_ID_PREFIX = "crm_conv_"
     const val SHORTCUT_CATEGORY_CRM_INBOX = "vn.hrpartner.bi.category.CRM_INBOX_CONVERSATION"
 
     const val ACTION_OPEN_CRM_INBOX_CONVERSATION = "vn.hrpartner.bi.ACTION_OPEN_CRM_INBOX_CONVERSATION"
     const val ACTION_CRM_QUICK_REPLY = "vn.hrpartner.bi.ACTION_CRM_QUICK_REPLY"
+    const val ACTION_OPEN_MY_ASSETS = "vn.hrpartner.bi.ACTION_OPEN_MY_ASSETS"
 
     const val EXTRA_CONVERSATION_ID = "extra_crm_conversation_id"
     const val EXTRA_CARE_CYCLE_ID = "extra_crm_care_cycle_id"
@@ -69,6 +91,12 @@ object CrmPushContract {
     const val EXTRA_SHORTCUT_ID = "extra_crm_shortcut_id"
     const val EXTRA_FROM_BUBBLE = "extra_crm_from_bubble"
     const val EXTRA_SERVER_HOST = "extra_crm_server_host"
+
+    const val EXTRA_OPEN_MY_ASSETS = "extra_open_my_assets"
+    const val EXTRA_ASSET_ID = "extra_asset_id"
+    const val EXTRA_ASSET_CODE = "extra_asset_code"
+    const val EXTRA_HOLDING_ID = "extra_holding_id"
+    const val EXTRA_ASSET_DEEP_LINK_PATH = "extra_asset_deep_link_path"
 
     fun isEligibleForPush(actor: AppActor?, crmAccess: CrmAccess?): Boolean {
         if (actor == null || actor.isPartner) return false
@@ -95,6 +123,21 @@ object CrmPushContract {
             ((digest[2].toInt() and 0xFF) shl 8) or
             (digest[3].toInt() and 0xFF)
         return SUMMARY_NOTIFICATION_ID + 1 + (positive % 8_999)
+    }
+
+    fun notificationIdForAssetPush(payload: AssetPushPayload): Int {
+        val seed = listOfNotNull(
+            payload.holdingId?.takeIf { it.isNotBlank() },
+            payload.assetId?.takeIf { it.isNotBlank() },
+            payload.assetCode?.takeIf { it.isNotBlank() },
+            payload.eventType
+        ).joinToString(":")
+        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+        val positive = ((digest[0].toInt() and 0x7F) shl 24) or
+            ((digest[1].toInt() and 0xFF) shl 16) or
+            ((digest[2].toInt() and 0xFF) shl 8) or
+            (digest[3].toInt() and 0xFF)
+        return ASSET_NOTIFICATION_BASE_ID + 1 + (positive % 7_999)
     }
 
     fun buildRegisterDevicePayload(
@@ -182,6 +225,52 @@ object CrmPushContract {
             unreadCount = unreadCount,
             conversationUnreadCount = conversationUnreadCount,
             canQuickReply = canQuickReply,
+            serverHost = serverHost
+        )
+    }
+
+    /**
+     * Forward-compatible parser for Asset Handover FCM data-only payloads
+     * (`asset_handover_pending`, `asset_handover_acknowledged`).
+     */
+    fun parseAssetFcmDataPayload(data: Map<String, String>): AssetPushPayload? {
+        val rawEventType = data["event_type"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (rawEventType !in KNOWN_ASSET_EVENT_TYPES) return null
+
+        val assetId = data["asset_id"]?.trim()?.takeIf { it.isNotEmpty() }
+        val assetCode = data["asset_code"]?.trim()?.takeIf { it.isNotEmpty() }
+        val holdingId = data["holding_id"]?.trim()?.takeIf { it.isNotEmpty() }
+        val defaultTitle = if (rawEventType == EVENT_ASSET_HANDOVER_PENDING) {
+            "Bàn giao tài sản & CCDC mới"
+        } else {
+            "Đã xác nhận bàn giao tài sản"
+        }
+        val title = data["title"]?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTitle
+        val defaultBody = buildString {
+            if (!assetCode.isNullOrEmpty()) {
+                append("Mã tài sản: ").append(assetCode).append(" — ")
+            }
+            append(
+                if (rawEventType == EVENT_ASSET_HANDOVER_PENDING) {
+                    "Vui lòng mở ứng dụng để kiểm tra và xác nhận nhận bàn giao."
+                } else {
+                    "Bàn giao tài sản đã được người nhận xác nhận trên hệ thống."
+                }
+            )
+        }
+        val body = data["body"]?.trim()?.takeIf { it.isNotEmpty() } ?: defaultBody
+        val deepLinkPath = data["deep_link_path"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "/assets?tab=my-holdings"
+        val serverHost = data["server_host"]?.trim()?.takeIf { it.isNotEmpty() }
+
+        return AssetPushPayload(
+            eventType = rawEventType,
+            assetId = assetId,
+            assetCode = assetCode,
+            holdingId = holdingId,
+            title = title,
+            body = body,
+            deepLinkPath = deepLinkPath,
             serverHost = serverHost
         )
     }
@@ -504,6 +593,22 @@ class PushDeviceSyncManager(
             !snap.activeSessionUserId.isNullOrBlank() &&
                 !snap.activeSessionIsPartner &&
                 !snap.activeSessionIsPureBodViewer &&
+                hasStoredCookiesProvider(currentServerUrl)
+        }
+    }
+
+    /**
+     * Session gate for internal HRP Asset Handover push notifications (`asset_handover_pending`, `asset_handover_acknowledged`).
+     * Allows all internal HRP staff accounts (`!isPartner`), while blocking external Partners and logged-out states.
+     */
+    fun isCurrentSessionEligibleForAssetPush(currentServerUrl: String): Boolean {
+        val snap = stateStore.snapshot()
+        val liveActor = activeActorProvider()
+        return if (liveActor != null) {
+            !liveActor.isPartner
+        } else {
+            !snap.activeSessionUserId.isNullOrBlank() &&
+                !snap.activeSessionIsPartner &&
                 hasStoredCookiesProvider(currentServerUrl)
         }
     }

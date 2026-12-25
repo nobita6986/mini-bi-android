@@ -456,6 +456,7 @@ fun DirectEntryNewWorkersScreen(
             "CCCD_FRONT" -> draftRows[index].cccdFrontStage
             "CCCD_BACK" -> draftRows[index].cccdBackStage
             "EMPLOYMENT_CONTRACT" -> draftRows[index].contractStage
+            "BANK_QR" -> draftRows[index].bankQrStage
             else -> null
         }
         draftRows[index] = draftRows[index].copy(uploadingSlot = documentType, slotError = null)
@@ -473,6 +474,7 @@ fun DirectEntryNewWorkersScreen(
                         "CCCD_FRONT" -> cur.copy(cccdFrontStage = staged, uploadingSlot = null, slotError = null)
                         "CCCD_BACK" -> cur.copy(cccdBackStage = staged, uploadingSlot = null, slotError = null)
                         "EMPLOYMENT_CONTRACT" -> cur.copy(contractStage = staged, uploadingSlot = null, slotError = null)
+                        "BANK_QR" -> cur.copy(bankQrStage = staged, uploadingSlot = null, slotError = null)
                         else -> cur.copy(uploadingSlot = null)
                     }
                 }
@@ -857,6 +859,7 @@ fun DirectEntryNewWorkersScreen(
                         "CCCD_FRONT" -> cur.copy(cccdFrontStage = null)
                         "CCCD_BACK" -> cur.copy(cccdBackStage = null)
                         "EMPLOYMENT_CONTRACT" -> cur.copy(contractStage = null)
+                        "BANK_QR" -> cur.copy(bankQrStage = null)
                         else -> cur
                     }
                 }
@@ -2440,6 +2443,19 @@ private fun WorkerMultiEntryCard(
                                     draft.contractStage?.let { onClearStage("EMPLOYMENT_CONTRACT", it) }
                                 }
                             )
+
+                            DocumentUploadSlotCard(
+                                title = "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)",
+                                subtitle = "Định dạng JPG hoặc PNG (tối đa 10 MB)",
+                                staged = draft.bankQrStage,
+                                uploading = draft.uploadingSlot == "BANK_QR",
+                                onPickClick = { onPickFile("BANK_QR") },
+                                onCaptureCameraClick = { onCaptureCamera("BANK_QR") },
+                                slotTestTagPrefix = "row_${rowNumber}_slot_BANK_QR",
+                                onClearClick = {
+                                    draft.bankQrStage?.let { onClearStage("BANK_QR", it) }
+                                }
+                            )
                         }
 
                         Column(
@@ -2485,10 +2501,17 @@ private fun WorkerMultiEntryCard(
 
                                     OutlinedTextField(
                                         value = draft.bankAccountNumber,
-                                        onValueChange = { onUpdate(draft.copy(bankAccountNumber = sanitizeSingleLineInput(it, 64))) },
-                                        label = { Text("STK (Số tài khoản)") },
+                                        onValueChange = {
+                                            onUpdate(
+                                                draft.copy(
+                                                    bankAccountNumber = DirectEntryContract.sanitizePaymentAccountNumberInput(it)
+                                                )
+                                            )
+                                        },
+                                        label = { Text("Số tài khoản (chữ không dấu / số)") },
                                         textStyle = LocalTextStyle.current.tabularNums(),
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                                         shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -3273,6 +3296,8 @@ fun WorkersAndDirectEntryScreen(
     val crmHandoffsSheetOpen by viewModel.crmHandoffsSheetOpen.collectAsStateWithLifecycle()
     val crmMutationBusy by viewModel.crmMutationBusy.collectAsStateWithLifecycle()
     val loanDecisionBusy by viewModel.temporaryLoanDecisionBusy.collectAsStateWithLifecycle()
+    val adminDeleteBusy by viewModel.adminDeleteEpisodeBusy.collectAsStateWithLifecycle()
+    val adminDeleteError by viewModel.adminDeleteEpisodeError.collectAsStateWithLifecycle()
     var showTransferNotificationsDialog by remember { mutableStateOf(false) }
 
     val visibleTabs = remember(actor) { resolveVisibleWorkerTabs(actor) }
@@ -4060,6 +4085,20 @@ fun WorkersAndDirectEntryScreen(
                 ) { file ->
                     shareOrViewCachedFile(context, file, "*/*")
                 }
+            },
+            adminDeleteBusy = adminDeleteBusy,
+            adminDeleteError = adminDeleteError,
+            onClearAdminDeleteError = { viewModel.clearAdminDeleteEpisodeError() },
+            onAdminDeleteEpisode = if (detail.canAdminDeleteEpisode || matchingWorker?.canAdminDeleteEpisode == true) {
+                { reason ->
+                    viewModel.adminDeleteWorkerEpisode(
+                        entryId = detail.entryId,
+                        expectedVersion = detail.version,
+                        reason = reason
+                    )
+                }
+            } else {
+                null
             }
         )
     }
@@ -4845,7 +4884,11 @@ internal fun WorkerEntryDetailDialog(
     onDirectEdit: (() -> Unit)? = null,
     onProposeChange: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onDownloadDocument: ((downloadPath: String) -> Unit)? = null
+    onDownloadDocument: ((downloadPath: String) -> Unit)? = null,
+    adminDeleteBusy: Boolean = false,
+    adminDeleteError: String? = null,
+    onClearAdminDeleteError: (() -> Unit)? = null,
+    onAdminDeleteEpisode: ((reason: String) -> Unit)? = null
 ) {
     val cleanBase = serverBaseUrl.trim().trimEnd('/')
     val statusLabel = DirectEntryContract.workStatusUiLabel(detail.employmentStatus)
@@ -4861,6 +4904,97 @@ internal fun WorkerEntryDetailDialog(
         else -> SemanticColors.SurfaceSubtle to SemanticColors.TextSecondary
     }
     var revisionsExpanded by remember(detail.entryId) { mutableStateOf(false) }
+    var showAdminDeleteDialog by remember(detail.entryId) { mutableStateOf(false) }
+    var adminDeleteReason by remember(detail.entryId) { mutableStateOf("") }
+    var localAdminDeleteError by remember(detail.entryId) { mutableStateOf<String?>(null) }
+    val detailScrollState = rememberScrollState()
+    if (showAdminDeleteDialog && onAdminDeleteEpisode != null) {
+        val effectiveAdminDeleteErr = localAdminDeleteError ?: adminDeleteError
+        Dialog(
+            onDismissRequest = { if (!adminDeleteBusy) showAdminDeleteDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+                color = SemanticColors.SurfaceLight,
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .testTag("worker_detail_admin_delete_dialog")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Xác nhận xóa đợt làm việc",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "Bạn sắp xóa đợt làm việc ${detail.employeeCode} của NLĐ ${detail.displayName}. Thao tác này không thể hoàn tác.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.TextPrimary
+                    )
+                    OutlinedTextField(
+                        value = adminDeleteReason,
+                        onValueChange = {
+                            localAdminDeleteError = null
+                            onClearAdminDeleteError?.invoke()
+                            adminDeleteReason = sanitizeMultiLineInput(it, 500)
+                        },
+                        label = { Text("Lý do xóa đợt làm việc (3–500 ký tự) *") },
+                        enabled = !adminDeleteBusy,
+                        minLines = 2,
+                        maxLines = 4,
+                        isError = !effectiveAdminDeleteErr.isNullOrBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("worker_detail_admin_delete_reason_input")
+                    )
+                    if (!effectiveAdminDeleteErr.isNullOrBlank()) {
+                        Text(
+                            text = effectiveAdminDeleteErr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("worker_detail_admin_delete_error")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !adminDeleteBusy,
+                            onClick = { showAdminDeleteDialog = false }
+                        ) {
+                            Text("Hủy")
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            enabled = !adminDeleteBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("worker_detail_admin_delete_confirm_button"),
+                            onClick = {
+                                val trimmed = adminDeleteReason.trim()
+                                if (trimmed.length !in 3..500 || DirectEntryContract.hasControlCharacter(trimmed)) {
+                                    localAdminDeleteError = "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
+                                    return@Button
+                                }
+                                onAdminDeleteEpisode(trimmed)
+                            }
+                        ) {
+                            Text(if (adminDeleteBusy) "Đang xóa…" else "Xóa đợt làm việc")
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SemanticColors.SurfaceLight,
@@ -4970,7 +5104,7 @@ internal fun WorkerEntryDetailDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(detailScrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 WorkerDetailGroupTile(title = "Cá nhân & Định danh") {
@@ -5095,6 +5229,14 @@ internal fun WorkerEntryDetailDialog(
                             tabular = true
                         )
                     }
+                    if (detail.employmentStatus.equals("OFF", ignoreCase = true)) {
+                        val explicitLeaveDateUi = detail.employmentLeaveDate?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            DirectEntryContract.isoDateToUiDate(it)
+                        }
+                        if (!explicitLeaveDateUi.isNullOrEmpty()) {
+                            DetailItemRow("Ngày nghỉ", explicitLeaveDateUi, tabular = true)
+                        }
+                    }
                     if (!detail.employmentLeaveReason.isNullOrBlank()) {
                         DetailItemRow("Lý do nghỉ", detail.employmentLeaveReason.trim())
                     }
@@ -5117,6 +5259,7 @@ internal fun WorkerEntryDetailDialog(
                                 "CCCD_FRONT" -> "CCCD mặt trước"
                                 "CCCD_BACK" -> "CCCD mặt sau"
                                 "EMPLOYMENT_CONTRACT" -> "Hợp đồng lao động"
+                                "BANK_QR" -> "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)"
                                 else -> doc.documentType
                             }
                             val docStatusLabel = when (doc.uploadStatus) {
@@ -5260,6 +5403,57 @@ internal fun WorkerEntryDetailDialog(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (detail.canAdminDeleteEpisode && onAdminDeleteEpisode != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SemanticColors.ErrorBg,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Quản trị đợt làm việc (BoD / Admin)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.ErrorText
+                            )
+                            Text(
+                                text = "Chỉ xóa đợt làm việc nhập nhầm khi chưa phát sinh ứng lương, chấm công/bảng lương hoặc điều động tăng cường hoạt động.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextSecondary
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    localAdminDeleteError = null
+                                    onClearAdminDeleteError?.invoke()
+                                    showAdminDeleteDialog = true
+                                },
+                                enabled = !adminDeleteBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("worker_detail_admin_delete_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Xóa đợt làm việc", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -5679,10 +5873,10 @@ internal fun WorkerProposeChangeDialog(
                         }
                         OutlinedTextField(
                             value = accountNumber,
-                            onValueChange = { accountNumber = it.filter { ch -> ch.isDigit() }.take(64) },
-                            label = { Text("Số tài khoản (chỉ chữ số) *") },
+                            onValueChange = { accountNumber = DirectEntryContract.sanitizePaymentAccountNumberInput(it) },
+                            label = { Text("Số tài khoản (chữ không dấu / số) *") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -6850,15 +7044,15 @@ internal fun WorkerPrivilegedEditDialog(
                             OutlinedTextField(
                                 value = form.accountNumber,
                                 onValueChange = {
-                                    form = form.copy(accountNumber = it.filter { ch -> ch.isDigit() }.take(64))
+                                    form = form.copy(accountNumber = DirectEntryContract.sanitizePaymentAccountNumberInput(it))
                                 },
-                                label = { Text("Số tài khoản (chỉ gồm chữ số)") },
+                                label = { Text("Số tài khoản (chữ không dấu / số)") },
                                 isError = fieldErrors.containsKey("account_number"),
                                 supportingText = fieldErrors["account_number"]?.let { msg ->
                                     { Text(msg) }
                                 },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("direct_edit_account_number_input")
@@ -7013,7 +7207,7 @@ internal fun WorkerPrivilegedEditDialog(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Tệp chỉ tải lên sau khi thông tin hồ sơ đã lưu thành công (tối đa 10 MB/tệp; ảnh chân dung: JPEG/PNG; CCCD & HĐLĐ: JPEG/PNG/PDF).",
+                                text = "Tệp chỉ tải lên sau khi thông tin hồ sơ đã lưu thành công (tối đa 10 MB/tệp; ảnh chân dung & mã QR: JPEG/PNG; CCCD & HĐLĐ: JPEG/PNG/PDF).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -7121,7 +7315,7 @@ internal fun WorkerPrivilegedEditDialog(
                                                     Text("Chọn ảnh", style = MaterialTheme.typography.labelSmall)
                                                 }
 
-                                                if (spec.type != "WORKER_PORTRAIT") {
+                                                if (!DirectEntryContract.isImageOnlyDocumentType(spec.type)) {
                                                     OutlinedButton(
                                                         onClick = {
                                                             focusManager.clearFocus()
@@ -7882,6 +8076,7 @@ internal fun SalaryAdvanceWorkspaceScreen(
     val listProjectFilter by viewModel.salaryAdvanceListProjectFilter.collectAsStateWithLifecycle()
     val listStateFilter by viewModel.salaryAdvanceListStateFilter.collectAsStateWithLifecycle()
     val listEvidenceFilter by viewModel.salaryAdvanceListEvidenceFilter.collectAsStateWithLifecycle()
+    val listCreatorFilter by viewModel.salaryAdvanceListCreatorFilter.collectAsStateWithLifecycle()
     val listSearch by viewModel.salaryAdvanceListSearch.collectAsStateWithLifecycle()
 
     val activeDetail by viewModel.salaryAdvanceActiveDetail.collectAsStateWithLifecycle()
@@ -7995,10 +8190,12 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         projectFilter = listProjectFilter,
                         stateFilter = listStateFilter,
                         evidenceFilter = listEvidenceFilter,
+                        creatorFilter = listCreatorFilter,
                         searchQuery = listSearch,
                         onProjectFilterChange = { viewModel.updateSalaryAdvanceListProjectFilter(it) },
                         onStateFilterChange = { viewModel.updateSalaryAdvanceListStateFilter(it) },
                         onEvidenceFilterChange = { viewModel.updateSalaryAdvanceListEvidenceFilter(it) },
+                        onCreatorFilterChange = { viewModel.updateSalaryAdvanceListCreatorFilter(it) },
                         onSearchChange = { viewModel.updateSalaryAdvanceListSearch(it) },
                         onRefresh = { viewModel.refreshSalaryAdvanceRequests() },
                         onLoadMore = { viewModel.loadMoreSalaryAdvanceRequests() },
@@ -8031,6 +8228,9 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         onSendMessage = { viewModel.postSalaryAdvanceMessage() },
                         onActionNoteDraftChange = { viewModel.updateSalaryAdvanceActionNoteDraft(it) },
                         onSubmitTransitionAction = { act -> viewModel.submitSalaryAdvanceTransitionAction(act) },
+                        onSubmitTransitionActionWithNote = { act, note ->
+                            viewModel.submitSalaryAdvanceTransitionAction(act, noteOverride = note)
+                        },
                         onEvidenceCaptionChange = { viewModel.updateSalaryAdvanceEvidenceCaptionDraft(it) },
                         onUploadEvidenceUri = { uri -> viewModel.uploadSalaryAdvanceEvidenceUri(uri) },
                         onUploadEvidenceUris = { uris -> viewModel.uploadSalaryAdvanceEvidenceUris(uris) }
@@ -8095,7 +8295,8 @@ internal fun SalaryAdvanceWorkspaceScreen(
             onUpdateDateRange = { from, to -> viewModel.updateSalaryAdvanceHistoryDateRange(from, to) },
             onApplyCustomRange = { viewModel.applySalaryAdvanceHistoryCustomRange() },
             onLoadMore = { viewModel.loadMoreSalaryAdvanceWorkerHistory() },
-            onDismiss = { viewModel.closeSalaryAdvanceWorkerHistory() }
+            onDismiss = { viewModel.closeSalaryAdvanceWorkerHistory() },
+            serverUrl = serverUrl
         )
     }
 }
@@ -8385,8 +8586,14 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontWeight = FontWeight.Bold
                                                 )
+                                                val collapsedCodePart = buildString {
+                                                    append("Mã NLĐ: ").append(selectedWorker.employeeCode)
+                                                    selectedWorker.workerCode?.takeIf { it.isNotBlank() }?.let { wc ->
+                                                        append(" · ").append(wc)
+                                                    }
+                                                }
                                                 Text(
-                                                    text = "Mã NLĐ: ${selectedWorker.employeeCode} · Ngày đầu: ${SalaryAdvanceContract.formatWorkDateVi(selectedWorker.firstWorkDate)}",
+                                                    text = "$collapsedCodePart · Ngày đầu: ${SalaryAdvanceContract.formatWorkDateVi(selectedWorker.firstWorkDate)}",
                                                     style = MaterialTheme.typography.labelSmall.tabularNums(),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -8503,10 +8710,11 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                             filteredWorkers.forEach { worker ->
                                                 val isSelected = worker.workerEntryId == selectedWorkerId
                                                 val itemEligibility = SalaryAdvanceContract.describeWorkerEligibility(worker)
-                                                val badgeColor = if (itemEligibility.isEligible) {
-                                                    SemanticColors.SuccessLight
-                                                } else {
-                                                    MaterialTheme.colorScheme.error
+                                                val isWarningTone = itemEligibility.badgeTone == "warning"
+                                                val badgeColor = when {
+                                                    isWarningTone -> SemanticColors.WarningLight
+                                                    itemEligibility.isEligible -> SemanticColors.SuccessLight
+                                                    else -> MaterialTheme.colorScheme.error
                                                 }
 
                                                 Surface(
@@ -8561,14 +8769,28 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                                     modifier = Modifier.weight(1f)
                                                                 )
                                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                                HrpStatusBadge(
-                                                                    text = itemEligibility.statusLabel,
-                                                                    tint = badgeColor
-                                                                )
+                                                                if (isWarningTone) {
+                                                                    HrpStatusBadge(
+                                                                        text = itemEligibility.statusLabel,
+                                                                        containerColor = SemanticColors.WarningBg,
+                                                                        contentColor = SemanticColors.WarningText
+                                                                    )
+                                                                } else {
+                                                                    HrpStatusBadge(
+                                                                        text = itemEligibility.statusLabel,
+                                                                        tint = badgeColor
+                                                                    )
+                                                                }
                                                             }
 
+                                                            val codeSubtitle = buildString {
+                                                                append("Mã NLĐ: ").append(worker.employeeCode)
+                                                                worker.workerCode?.takeIf { it.isNotBlank() }?.let { wc ->
+                                                                    append(" · ").append(wc)
+                                                                }
+                                                            }
                                                             Text(
-                                                                text = "Mã NLĐ: ${worker.employeeCode} · Ngày đầu: ${SalaryAdvanceContract.formatWorkDateVi(worker.firstWorkDate)}",
+                                                                text = "$codeSubtitle · Ngày đầu: ${SalaryAdvanceContract.formatWorkDateVi(worker.firstWorkDate)}",
                                                                 style = MaterialTheme.typography.labelSmall.tabularNums(),
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                                 maxLines = 1,
@@ -9066,10 +9288,12 @@ private fun SalaryAdvanceRequestListTabContent(
     projectFilter: String,
     stateFilter: String,
     evidenceFilter: String,
+    creatorFilter: String = "ALL",
     searchQuery: String,
     onProjectFilterChange: (String) -> Unit,
     onStateFilterChange: (String) -> Unit,
     onEvidenceFilterChange: (String) -> Unit,
+    onCreatorFilterChange: (String) -> Unit = {},
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -9078,12 +9302,14 @@ private fun SalaryAdvanceRequestListTabContent(
 ) {
     val haptic = LocalHapticFeedback.current
     val activeProjects = remember(context) { context.activeManagedProjects }
+    val requestCreators = remember(context) { context.requestCreators }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
-    val activeFilterCount = remember(projectFilter, stateFilter, evidenceFilter) {
+    val activeFilterCount = remember(projectFilter, stateFilter, evidenceFilter, creatorFilter) {
         var count = 0
         if (projectFilter != "ALL") count++
         if (stateFilter != "ALL") count++
         if (evidenceFilter != "ALL") count++
+        if (creatorFilter != "ALL") count++
         count
     }
     val selectedProjectLabel = remember(activeProjects, projectFilter) {
@@ -9091,6 +9317,13 @@ private fun SalaryAdvanceRequestListTabContent(
             "Tất cả dự án quản lý"
         } else {
             activeProjects.firstOrNull { it.projectId == projectFilter }?.displayName ?: "Tất cả dự án quản lý"
+        }
+    }
+    val selectedCreatorLabel = remember(requestCreators, creatorFilter) {
+        if (creatorFilter == "ALL") {
+            "Tất cả người tạo"
+        } else {
+            requestCreators.firstOrNull { it.userId == creatorFilter }?.displayName ?: "Tất cả người tạo"
         }
     }
 
@@ -9172,6 +9405,38 @@ private fun SalaryAdvanceRequestListTabContent(
                         }
                     }
 
+                    if (requestCreators.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .testTag("salary_advance_list_creator_chips"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Người tạo:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            HrpTonalChip(
+                                label = "Tất cả",
+                                selected = creatorFilter == "ALL",
+                                onClick = { onCreatorFilterChange("ALL") },
+                                testTag = "salary_advance_list_creator_chip_ALL"
+                            )
+                            requestCreators.forEach { creator ->
+                                HrpTonalChip(
+                                    label = creator.displayName,
+                                    selected = creatorFilter == creator.userId,
+                                    onClick = { onCreatorFilterChange(creator.userId) },
+                                    testTag = "salary_advance_list_creator_chip_${creator.userId}"
+                                )
+                            }
+                        }
+                    }
+
                     AnimatedVisibility(visible = filtersExpanded) {
                         Column(
                             modifier = Modifier
@@ -9193,6 +9458,23 @@ private fun SalaryAdvanceRequestListTabContent(
                                 onSelect = { onProjectFilterChange(it.id) },
                                 testTag = "salary_advance_list_project_filter"
                             )
+
+                            if (requestCreators.isNotEmpty()) {
+                                KeyedSelectDropdownField(
+                                    label = "Người tạo",
+                                    selectedLabel = selectedCreatorLabel,
+                                    placeholder = "Tất cả người tạo",
+                                    options = buildList {
+                                        add(DropdownOptionItem(id = "ALL", label = "Tất cả người tạo"))
+                                        requestCreators.forEach { creator ->
+                                            add(DropdownOptionItem(id = creator.userId, label = creator.displayName))
+                                        }
+                                    },
+                                    enabled = !loading,
+                                    onSelect = { onCreatorFilterChange(it.id) },
+                                    testTag = "salary_advance_list_creator_filter"
+                                )
+                            }
 
                             Text(
                                 text = "Trạng thái yêu cầu",
@@ -9492,6 +9774,10 @@ private fun SalaryAdvanceRequestDetailTabContent(
     onSendMessage: () -> Unit,
     onActionNoteDraftChange: (String) -> Unit,
     onSubmitTransitionAction: (String) -> Unit,
+    onSubmitTransitionActionWithNote: (action: String, note: String?) -> Unit = { action, note ->
+        if (note != null) onActionNoteDraftChange(note)
+        onSubmitTransitionAction(action)
+    },
     onEvidenceCaptionChange: (String) -> Unit,
     onUploadEvidenceUri: (Uri) -> Unit,
     onUploadEvidenceUris: (List<Uri>) -> Unit = { uris -> uris.firstOrNull()?.let(onUploadEvidenceUri) }
@@ -9499,6 +9785,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
     val context = LocalContext.current
     var cameraTempUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var localCameraError by remember { mutableStateOf<String?>(null) }
+    var showConfirmDisbursedDialog by remember { mutableStateOf(false) }
+    var confirmDisbursedNote by remember { mutableStateOf("") }
+    var showRejectDialog by remember { mutableStateOf(false) }
+    var rejectReasonInput by remember { mutableStateOf("") }
+    var localRejectError by remember { mutableStateOf<String?>(null) }
+    var zoomedQrUrl by remember { mutableStateOf<String?>(null) }
 
     val multiImagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
@@ -9823,6 +10115,93 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         }
                     }
 
+                    val bankQr = req.workerBankQr
+                    if (bankQr != null || req.paymentMethod.equals("BANK_TRANSFER", ignoreCase = true)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(cornerRadius = 10.dp)
+                                .testTag("salary_advance_worker_bank_qr_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (bankQr != null) {
+                                    val bankQrUrl = "${serverUrl.trimEnd('/')}${
+                                        SalaryAdvanceContract.buildWorkerBankQrPreviewPath(
+                                            requestId = req.requestId,
+                                            documentId = bankQr.documentId
+                                        )
+                                    }"
+                                    AsyncImage(
+                                        model = bankQrUrl,
+                                        contentDescription = "Ảnh mã QR nhận tiền",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .clickable { zoomedQrUrl = bankQrUrl }
+                                            .testTag("salary_advance_worker_bank_qr_preview")
+                                    )
+                                    Text(
+                                        text = "Phiên bản v${bankQr.version} · ${SalaryAdvanceContract.formatFileSizeBytes(bankQr.sizeBytes)} · Nhấn vào ảnh để phóng to",
+                                        style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Hồ sơ NLĐ hiện chưa có ảnh mã QR nhận tiền.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!req.disbursedAt.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SemanticColors.SuccessBg,
+                            border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("salary_advance_disbursed_info_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Đã xác nhận chi tiền",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.SuccessText
+                                )
+                                Text(
+                                    text = "Người xác nhận: ${SalaryAdvanceContract.resolveActorDisplayName(req.disbursedByDisplayName)} · Lúc: ${SalaryAdvanceContract.formatDateTimeVi(req.disbursedAt)}",
+                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                    color = SemanticColors.TextPrimary
+                                )
+                                if (!req.disbursedNote.isNullOrBlank()) {
+                                    Text(
+                                        text = "Ghi chú chi tiền: ${req.disbursedNote}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Lưới thông tin 2 cột gọn gàng
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -9956,7 +10335,74 @@ private fun SalaryAdvanceRequestDetailTabContent(
                 }
             }
 
-            // 2. Thao tác phản hồi bổ sung thông tin (PROVIDE_INFO) hoặc Rút yêu cầu (WITHDRAW) của QLDA
+            // 2a. Thao tác Kế toán / Duyệt chi (Xác nhận đã chi tiền CONFIRM_DISBURSED & Từ chối / Hủy đơn REJECT theo đúng quyền backend)
+            if (req.canConfirmDisbursed || req.allowedActions.canReject) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hrpCardSurface()
+                        .testTag("salary_advance_accountant_actions_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Xác nhận chi tiền & Xử lý đơn",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (req.canConfirmDisbursed) {
+                                Button(
+                                    onClick = {
+                                        confirmDisbursedNote = ""
+                                        showConfirmDisbursedDialog = true
+                                    },
+                                    enabled = !anyBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("salary_advance_confirm_disbursed_button")
+                                ) {
+                                    Text(if (actionSubmitting) "Đang xử lý…" else "Xác nhận đã chi tiền")
+                                }
+                            }
+                            if (req.allowedActions.canReject) {
+                                val rejectLabel = if (req.requestState.equals("APPROVED", ignoreCase = true)) {
+                                    "Hủy đơn"
+                                } else {
+                                    "Từ chối"
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        rejectReasonInput = ""
+                                        localRejectError = null
+                                        showRejectDialog = true
+                                    },
+                                    enabled = !anyBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("salary_advance_reject_button")
+                                ) {
+                                    Text(rejectLabel)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. Thao tác phản hồi bổ sung thông tin (PROVIDE_INFO) hoặc Rút yêu cầu (WITHDRAW) của QLDA
             if (req.allowedActions.canProvideInfo || req.allowedActions.canWithdraw) {
                 Box(
                     modifier = Modifier
@@ -10197,12 +10643,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         )
                     }
 
-                    // Khung tải lên ảnh chứng từ nhận tiền (dành cho QLDA khi được phép — hỗ trợ cả CK mượn CCCD)
+                    // Khung tải lên ảnh chứng từ nhận tiền / Bill chuyển khoản (theo đúng cờ allowedActions.canUploadEvidence từ máy chủ)
                     if (req.allowedActions.canUploadEvidence) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                         Text(
                             text = if (req.isBorrowedId || req.paymentMethod.equals("BANK_TRANSFER", ignoreCase = true)) {
-                                "Tải lên ảnh chứng từ / chứng minh mối quan hệ (JPEG/PNG ≤ 10MB · tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh/lần gửi)"
+                                "Tải lên ảnh Bill chuyển khoản / chứng từ (tùy chọn · JPEG/PNG ≤ 10MB · tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh/lần gửi)"
                             } else {
                                 "Tải lên ảnh NLĐ nhận tiền mặt (JPEG/PNG ≤ 10MB · tối đa ${SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH} ảnh/lần gửi)"
                             },
@@ -10366,10 +10812,17 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val evToneColor = when (SalaryAdvanceContract.eventTypeTone(ev.eventType)) {
+                                        "success" -> SemanticColors.SuccessLight
+                                        "error" -> MaterialTheme.colorScheme.error
+                                        "warning" -> SemanticColors.WarningLight
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
                                     Text(
                                         text = "#${ev.eventSeq} · ${SalaryAdvanceContract.eventTypeLabel(ev.eventType)}",
                                         style = MaterialTheme.typography.labelMedium.tabularNums(),
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = evToneColor
                                     )
                                     Text(
                                         text = SalaryAdvanceContract.formatDateTimeVi(ev.createdAt),
@@ -10400,6 +10853,203 @@ private fun SalaryAdvanceRequestDetailTabContent(
                     }
                 }
             }
+
+            if (showConfirmDisbursedDialog) {
+                Dialog(
+                    onDismissRequest = { if (!actionSubmitting) showConfirmDisbursedDialog = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+                        color = SemanticColors.SurfaceLight,
+                        modifier = Modifier
+                            .fillMaxWidth(0.95f)
+                            .testTag("salary_advance_confirm_disbursed_dialog")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Xác nhận đã chi tiền",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Xác nhận đã chi ${SalaryAdvanceContract.formatVndAmount(req.requestedAmountVnd)} cho NLĐ ${req.workerDisplayName} (${SalaryAdvanceContract.paymentMethodLabel(req.paymentMethod)}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextPrimary
+                            )
+                            Text(
+                                text = "Lưu ý: Việc tải ảnh Bill / biên lai chuyển khoản là tùy chọn (không bắt buộc).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SemanticColors.InfoText
+                            )
+                            OutlinedTextField(
+                                value = confirmDisbursedNote,
+                                onValueChange = { confirmDisbursedNote = sanitizeMultiLineInput(it, 1000) },
+                                label = { Text("Ghi chú chi tiền (tùy chọn)") },
+                                enabled = !actionSubmitting,
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("salary_advance_confirm_disbursed_note_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    enabled = !actionSubmitting,
+                                    onClick = { showConfirmDisbursedDialog = false }
+                                ) {
+                                    Text("Đóng")
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    enabled = !actionSubmitting,
+                                    modifier = Modifier.testTag("salary_advance_confirm_disbursed_submit_button"),
+                                    onClick = {
+                                        val cleanNote = confirmDisbursedNote.trim().ifEmpty { null }
+                                        showConfirmDisbursedDialog = false
+                                        onSubmitTransitionActionWithNote("CONFIRM_DISBURSED", cleanNote)
+                                    }
+                                ) {
+                                    Text("Xác nhận đã chi")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showRejectDialog) {
+                val isApprovedCancel = req.requestState.equals("APPROVED", ignoreCase = true)
+                Dialog(
+                    onDismissRequest = { if (!actionSubmitting) showRejectDialog = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(HrpDesignTokens.RadiusHero),
+                        color = SemanticColors.SurfaceLight,
+                        modifier = Modifier
+                            .fillMaxWidth(0.95f)
+                            .testTag("salary_advance_reject_dialog")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = if (isApprovedCancel) "Xác nhận hủy đơn ứng lương" else "Từ chối yêu cầu ứng lương",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "Vui lòng nhập lý do ${if (isApprovedCancel) "hủy đơn" else "từ chối"} yêu cầu ứng lương của ${req.workerDisplayName}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.TextPrimary
+                            )
+                            OutlinedTextField(
+                                value = rejectReasonInput,
+                                onValueChange = {
+                                    localRejectError = null
+                                    rejectReasonInput = sanitizeMultiLineInput(it, 1000)
+                                },
+                                label = { Text("Lý do *") },
+                                enabled = !actionSubmitting,
+                                isError = !localRejectError.isNullOrBlank(),
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("salary_advance_reject_reason_input")
+                            )
+                            if (!localRejectError.isNullOrBlank()) {
+                                Text(
+                                    text = localRejectError!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    enabled = !actionSubmitting,
+                                    onClick = { showRejectDialog = false }
+                                ) {
+                                    Text("Đóng")
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    enabled = !actionSubmitting,
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.testTag("salary_advance_reject_submit_button"),
+                                    onClick = {
+                                        val cleanReason = rejectReasonInput.trim()
+                                        if (cleanReason.isEmpty()) {
+                                            localRejectError = "Vui lòng nhập lý do."
+                                            return@Button
+                                        }
+                                        showRejectDialog = false
+                                        onSubmitTransitionActionWithNote("REJECT", cleanReason)
+                                    }
+                                ) {
+                                    Text(if (isApprovedCancel) "Hủy đơn" else "Từ chối")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            zoomedQrUrl?.let { qrUrl ->
+                Dialog(onDismissRequest = { zoomedQrUrl = null }) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Ảnh mã QR nhận tiền",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            AsyncImage(
+                                model = qrUrl,
+                                contentDescription = "Ảnh mã QR phóng to",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(340.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(onClick = { zoomedQrUrl = null }) {
+                                    Text("Đóng")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -10423,8 +11073,10 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
     onApplyCustomRange: () -> Unit,
     onLoadMore: () -> Unit,
     onDismiss: () -> Unit,
-    renderInDialog: Boolean = true
+    renderInDialog: Boolean = true,
+    serverUrl: String = ""
 ) {
+    var zoomedHistoryEvidenceUrl by remember { mutableStateOf<String?>(null) }
     val workerDisplayName = historyResponse?.workerDisplayName?.ifBlank { null }
         ?: selectedWorker?.displayName.orEmpty()
     val workerEmployeeCode = historyResponse?.workerEmployeeCode?.ifBlank { null }
@@ -10710,6 +11362,34 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                                                     style = MaterialTheme.typography.bodySmall
                                                 )
                                             }
+                                            val histEvVer = item.currentEvidenceVersion
+                                            if (histEvVer != null && histEvVer >= 1 && serverUrl.isNotBlank()) {
+                                                val histPreviewUrl = "${serverUrl.trimEnd('/')}${
+                                                    SalaryAdvanceContract.buildEvidencePhotoPreviewPath(
+                                                        requestId = item.requestId,
+                                                        evidenceVersion = histEvVer
+                                                    )
+                                                }"
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = "Ảnh chứng từ đối chiếu (v$histEvVer) — nhấn để phóng to:",
+                                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                AsyncImage(
+                                                    model = histPreviewUrl,
+                                                    contentDescription = "Ảnh chứng từ lần ứng trước #${item.requestId.take(8)}",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(140.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(MaterialTheme.colorScheme.surface)
+                                                        .clickable { zoomedHistoryEvidenceUrl = histPreviewUrl }
+                                                        .testTag("salary_advance_history_evidence_preview_${item.requestId}")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -10756,6 +11436,44 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
         }
     } else {
         dialogBody()
+    }
+
+    zoomedHistoryEvidenceUrl?.let { evUrl ->
+        Dialog(onDismissRequest = { zoomedHistoryEvidenceUrl = null }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Đối chiếu ảnh chứng từ ứng lương trước đó",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    AsyncImage(
+                        model = evUrl,
+                        contentDescription = "Ảnh chứng từ phóng to",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Button(onClick = { zoomedHistoryEvidenceUrl = null }) {
+                            Text("Đóng")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

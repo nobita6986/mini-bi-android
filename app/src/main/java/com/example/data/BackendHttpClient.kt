@@ -142,7 +142,15 @@ class BackendHttpClient(
             "PRIVILEGED_EDIT_INVALID" to "Dữ liệu chỉnh sửa không hợp lệ (kiểm tra định dạng mã đợt, ngày làm việc, CCCD, danh mục đang hoạt động hoặc trạng thái làm việc).",
             "VERSION_CONFLICT" to "Dữ liệu đã thay đổi ở nơi khác. Vui lòng tải lại trước khi tiếp tục.",
             "DOCUMENT_VERSION_CONFLICT" to "Hồ sơ vừa được cập nhật ở nơi khác (lệch phiên bản). Vui lòng bấm Thử lại tệp này.",
-            "DOCUMENT_DENIED" to "Tài khoản không còn quyền tải tài liệu này."
+            "DOCUMENT_DENIED" to "Tài khoản không còn quyền tải tài liệu này.",
+            // BoD/Admin episode deletion business codes (Migration #388)
+            "EPISODE_HAS_SALARY_ADVANCES" to "Không thể xóa đợt làm việc đã phát sinh yêu cầu ứng lương.",
+            "EPISODE_HAS_ACTIVE_LOAN" to "Không thể xóa đợt làm việc đang có điều động tăng cường hoạt động.",
+            "EPISODE_HAS_PAYROLL_RECORDS" to "Không thể xóa đợt làm việc đã phát sinh dữ liệu chấm công hoặc bảng lương.",
+            "EPISODE_DELETE_REASON_INVALID" to "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự.",
+            "EPISODE_DELETE_FORBIDDEN" to "Bạn không có quyền xóa đợt làm việc này.",
+            "EPISODE_ALREADY_DELETED" to "Đợt làm việc này đã được xóa trước đó.",
+            "EPISODE_VERSION_CONFLICT" to "Dữ liệu đợt làm việc vừa thay đổi. Hệ thống đã tải lại phiên bản mới nhất."
         )
 
         // Note: NEVER add "MAINTENANCE_MODE" here — 503 MAINTENANCE_MODE passes through server `message` verbatim.
@@ -217,7 +225,8 @@ class BackendHttpClient(
             "MISMATCH_NOT_PENDING" to "Kết quả tiếp nhận này đã được xác nhận hoặc đối soát trước đó.",
             "DISPUTE_OPEN_CANNOT_ACKNOWLEDGE" to "Hồ sơ đang có khiếu nại ghi công chờ duyệt nên chưa thể bấm Đồng ý kết quả.",
             "DISPUTE_QLDA_ALREADY_RESPONDED" to "QLDA đã phản hồi khiếu nại ghi công này trước đó.",
-            "CRM_ADS_LOCKED" to "Trạng thái nguồn Ads của hồ sơ này đã bị khóa chỉnh sửa."
+            "CRM_ADS_LOCKED" to "Trạng thái nguồn Ads của hồ sơ này đã bị khóa chỉnh sửa.",
+            "SELF_REQUESTER_IS_APPROVER" to "Người đề xuất là cấp duyệt bước này"
         )
 
         internal fun extractErrorCodeAndMessage(bodyStr: String): Pair<String?, String?> {

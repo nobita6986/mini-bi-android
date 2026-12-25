@@ -56,6 +56,12 @@ sealed interface CrmPushForegroundEvent {
     data class RefreshInboxList(
         val conversationId: String
     ) : CrmPushForegroundEvent
+
+    data class RefreshAssetHoldings(
+        val assetId: String?,
+        val holdingId: String?,
+        val eventType: String
+    ) : CrmPushForegroundEvent
 }
 
 /**
@@ -113,6 +119,7 @@ object CrmPushNotificationManager {
     private val activeConversations = LinkedHashMap<String, CrmPushPayload>()
     private val messageHistories = LinkedHashMap<String, MutableList<CrmNotificationMessageEntry>>()
     private val publishedShortcutIds = LinkedHashSet<String>()
+    private val activeAssetNotificationIds = LinkedHashSet<Int>()
 
     private val AVATAR_PALETTE = intArrayOf(
         0xFF0369A1.toInt(), // Deep sky (Zalo OA feel)
@@ -145,6 +152,81 @@ object CrmPushNotificationManager {
                 nm.createNotificationChannel(channel)
             }
         }
+    }
+
+    fun ensureAssetNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            val appContext = context.applicationContext
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val existing = nm.getNotificationChannel(CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS,
+                    "Thông báo Tài sản & CCDC",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Thông báo bàn giao và xác nhận nhận tài sản, CCDC nội bộ HRP"
+                    setShowBadge(true)
+                    enableVibration(true)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    fun buildMainActivityAssetIntent(
+        context: Context,
+        payload: AssetPushPayload
+    ): Intent {
+        return Intent(context.applicationContext, MainActivity::class.java).apply {
+            action = CrmPushContract.ACTION_OPEN_MY_ASSETS
+            val encodedRef = Uri.encode(payload.holdingId ?: payload.assetId ?: payload.eventType)
+            data = Uri.parse("hrpbi://assets/my-holdings/$encodedRef")
+            putExtra(CrmPushContract.EXTRA_OPEN_MY_ASSETS, true)
+            payload.assetId?.let { putExtra(CrmPushContract.EXTRA_ASSET_ID, it) }
+            payload.assetCode?.let { putExtra(CrmPushContract.EXTRA_ASSET_CODE, it) }
+            payload.holdingId?.let { putExtra(CrmPushContract.EXTRA_HOLDING_ID, it) }
+            putExtra(CrmPushContract.EXTRA_ASSET_DEEP_LINK_PATH, payload.deepLinkPath)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+    }
+
+    fun showAssetHandoverNotification(
+        context: Context,
+        payload: AssetPushPayload
+    ): Notification {
+        val appContext = context.applicationContext
+        ensureAssetNotificationChannel(appContext)
+        val notificationId = CrmPushContract.notificationIdForAssetPush(payload)
+        val tapIntent = buildMainActivityAssetIntent(appContext, payload)
+        val tapPendingIntent = PendingIntent.getActivity(
+            appContext,
+            notificationId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(appContext, CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(payload.title)
+            .setContentText(payload.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(payload.body))
+            .setSubText("Tài sản & CCDC")
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(tapPendingIntent)
+            .build()
+        synchronized(lock) {
+            activeAssetNotificationIds.add(notificationId)
+        }
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(notificationId, notification)
+        }
+        return notification
     }
 
     internal fun extractInitials(displayName: String): String {
@@ -652,19 +734,24 @@ object CrmPushNotificationManager {
 
     private fun cancelAllCrmNotifications(appContext: Context) {
         val trackedIds: List<Int>
+        val trackedAssetIds: List<Int>
         synchronized(lock) {
             trackedIds = activeConversations.keys.map(CrmPushContract::notificationIdForConversation)
+            trackedAssetIds = activeAssetNotificationIds.toList()
             activeConversations.clear()
             messageHistories.clear()
+            activeAssetNotificationIds.clear()
         }
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             trackedIds.forEach { nm.cancel(it) }
+            trackedAssetIds.forEach { nm.cancel(it) }
             nm.cancel(CrmPushContract.SUMMARY_NOTIFICATION_ID)
             nm.activeNotifications?.forEach { sbn ->
                 val isCrmGroup = sbn.notification?.group == CrmPushContract.GROUP_KEY_CRM_INBOX
                 val isCrmChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_CRM_INBOX
+                    (sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_CRM_INBOX ||
+                        sbn.notification?.channelId == CrmPushContract.CHANNEL_ID_ASSET_NOTIFICATIONS)
                 if (isCrmGroup || isCrmChannel || sbn.id == CrmPushContract.SUMMARY_NOTIFICATION_ID) {
                     nm.cancel(sbn.tag, sbn.id)
                 }
@@ -752,6 +839,7 @@ object CrmPushNotificationManager {
             activeConversations.clear()
             messageHistories.clear()
             publishedShortcutIds.clear()
+            activeAssetNotificationIds.clear()
         }
     }
 }
@@ -791,11 +879,31 @@ class CrmFirebaseMessagingService : FirebaseMessagingService() {
             context: Context,
             data: Map<String, String>
         ) {
-            val payload = CrmPushContract.parseFcmDataPayload(data) ?: return
             val appContext = context.applicationContext
             val repo = MiniBiRepository.getSharedInstance(appContext)
             val currentServerUrl = runCatching { repo.resolveEffectiveServerUrl() }
                 .getOrElse { repo.defaultServerBaseUrlSnapshot }
+
+            val assetPayload = CrmPushContract.parseAssetFcmDataPayload(data)
+            if (assetPayload != null) {
+                if (!repo.pushDeviceSyncManager.isCurrentSessionEligibleForAssetPush(currentServerUrl)) {
+                    return
+                }
+                if (!CrmPushContract.doesServerHostMatch(assetPayload.serverHost, currentServerUrl)) {
+                    return
+                }
+                CrmPushNotificationManager.showAssetHandoverNotification(appContext, assetPayload)
+                CrmPushRuntimeBridge.emit(
+                    CrmPushForegroundEvent.RefreshAssetHoldings(
+                        assetId = assetPayload.assetId,
+                        holdingId = assetPayload.holdingId,
+                        eventType = assetPayload.eventType
+                    )
+                )
+                return
+            }
+
+            val payload = CrmPushContract.parseFcmDataPayload(data) ?: return
 
             // Guard 1: fail-closed HRP staff session gate (blocks Partner, CRM_BOD_VIEWER, and unresolved /api/crm/access)
             if (!repo.pushDeviceSyncManager.isCurrentSessionEligibleForCrmPush(currentServerUrl)) {

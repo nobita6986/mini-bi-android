@@ -62,12 +62,15 @@ object DirectEntryContract {
     const val TEMPORARY_LOAN_INTAKE_ENABLED: Boolean = false
     const val MAX_STAGE_BYTES = 10L * 1024L * 1024L
     const val SYSTEM_VENDOR_COLLABORATOR_ID = "__system_vendor__"
+    const val PAYMENT_ACCOUNT_INVALID_MESSAGE_VI =
+        "Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không chứa dấu cách)."
 
     val ALLOWED_STAGE_DOCUMENT_TYPES = setOf(
         "WORKER_PORTRAIT",
         "CCCD_FRONT",
         "CCCD_BACK",
-        "EMPLOYMENT_CONTRACT"
+        "EMPLOYMENT_CONTRACT",
+        "BANK_QR"
     )
 
     val ALLOWED_WORKER_SCOPES = setOf(
@@ -120,6 +123,11 @@ object DirectEntryContract {
             type = "EMPLOYMENT_CONTRACT",
             label = "Hợp đồng lao động",
             acceptMimeTypes = listOf("image/jpeg", "image/png", "application/pdf")
+        ),
+        DirectEditDocumentTypeSpec(
+            type = "BANK_QR",
+            label = "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)",
+            acceptMimeTypes = listOf("image/jpeg", "image/png")
         )
     )
 
@@ -132,7 +140,16 @@ object DirectEntryContract {
     private val DMY_FLEX_DATE_REGEX = Regex("^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})$")
     private val CANONICAL_NATIONAL_ID_REGEX = Regex("^(\\d{9}|\\d{12})$")
     private val CCCD_12_DIGITS_REGEX = Regex("^\\d{12}$")
-    private val PAYMENT_ACCOUNT_DIGITS_REGEX = Regex("^\\d{1,64}$")
+    private val PAYMENT_ACCOUNT_DIGITS_REGEX = Regex("^[A-Za-z0-9]{1,64}$")
+
+    fun isValidPaymentAccountNumber(raw: String): Boolean =
+        PAYMENT_ACCOUNT_DIGITS_REGEX.matches(raw.trim())
+
+    fun sanitizePaymentAccountNumberInput(raw: String): String =
+        raw.filter { ch -> (ch in '0'..'9') || (ch in 'A'..'Z') || (ch in 'a'..'z') }.take(64)
+
+    fun isImageOnlyDocumentType(documentType: String?): Boolean =
+        documentType?.trim()?.uppercase(Locale.ROOT) in setOf("WORKER_PORTRAIT", "BANK_QR")
     private val SAFE_CATALOG_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     private val EMPLOYEE_CODE_REGEX = Regex("^hrp-(\\d{4})-(\\d{6})$")
     private val LABOR_TYPE_KEY_REGEX = Regex("^[A-Z][A-Z0-9_]{0,63}$")
@@ -272,6 +289,7 @@ object DirectEntryContract {
             "CCCD_FRONT" -> "CCCD mặt trước"
             "CCCD_BACK" -> "CCCD mặt sau"
             "EMPLOYMENT_CONTRACT" -> "Hợp đồng lao động"
+            "BANK_QR" -> "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)"
             else -> "Tài liệu đính kèm"
         }
     }
@@ -598,6 +616,9 @@ object DirectEntryContract {
         if (acc.isEmpty() && bank.isEmpty() && holder.isEmpty()) {
             return JSONObject.NULL
         }
+        if (acc.isNotEmpty() && !PAYMENT_ACCOUNT_DIGITS_REGEX.matches(acc)) {
+            throw invalid("PAYMENT_DETAILS_INVALID", PAYMENT_ACCOUNT_INVALID_MESSAGE_VI)
+        }
         if (acc.length > 64 || hasControlCharacter(acc) ||
             bank.length > 256 || hasControlCharacter(bank) ||
             holder.length > 256 || hasControlCharacter(holder)
@@ -710,6 +731,9 @@ object DirectEntryContract {
                 }
                 draft.contractStage?.stageId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     docStages.put("EMPLOYMENT_CONTRACT", it)
+                }
+                draft.bankQrStage?.stageId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    docStages.put("BANK_QR", it)
                 }
                 if (docStages.length() > 0) {
                     put("document_stage_ids", docStages)
@@ -871,7 +895,7 @@ object DirectEntryContract {
                 throw invalid("PAYMENT_INVALID", "Cần nhập đủ Số tài khoản, Ngân hàng từ danh mục và Chủ tài khoản.")
             }
             if (!PAYMENT_ACCOUNT_DIGITS_REGEX.matches(acc)) {
-                throw invalid("PAYMENT_INVALID", "Số tài khoản chỉ được gồm chữ số (1–64 chữ số).")
+                throw invalid("PAYMENT_INVALID", PAYMENT_ACCOUNT_INVALID_MESSAGE_VI)
             }
             if (!SAFE_CATALOG_ID_REGEX.matches(bank)) {
                 throw invalid("PAYMENT_INVALID", "Mã ngân hàng không hợp lệ.")
@@ -1653,7 +1677,7 @@ object DirectEntryContract {
         }
 
         if (trimmedAccount.isNotEmpty() && !PAYMENT_ACCOUNT_DIGITS_REGEX.matches(trimmedAccount)) {
-            throw invalid("PAYMENT_INVALID", "Số tài khoản ngân hàng chỉ gồm chữ số (tối đa 64 ký tự).")
+            throw invalid("PAYMENT_INVALID", PAYMENT_ACCOUNT_INVALID_MESSAGE_VI)
         }
         if (trimmedHolder.isNotEmpty() && (trimmedHolder.length > 256 || hasControlCharacter(trimmedHolder) || isFormulaLikeCell(trimmedHolder))) {
             throw invalid("PAYMENT_INVALID", "Tên chủ tài khoản không hợp lệ (tối đa 256 ký tự).")
@@ -2015,8 +2039,7 @@ object DirectEntryContract {
 
         val cleanAccount = form.accountNumber.trim()
         if (cleanAccount.isNotEmpty() && !PAYMENT_ACCOUNT_DIGITS_REGEX.matches(cleanAccount)) {
-            errors["account_number"] =
-                "Số tài khoản chỉ được chứa chữ số (1–64 chữ số), không chứa dấu cách hay ký tự chữ."
+            errors["account_number"] = PAYMENT_ACCOUNT_INVALID_MESSAGE_VI
         }
 
         val cleanBankText = form.bankQueryText.trim()
@@ -2069,9 +2092,9 @@ object DirectEntryContract {
                 pay.optString("bank_id", "").trim().isNotEmpty()
             return if (!hasBankId && pay?.optString("state") == "provided") {
                 "Không lưu được Thông tin tài khoản ngân hàng: Máy chủ từ chối giá trị ngân hàng hoặc thiếu thông tin. " +
-                    "Cách sửa: Hãy nhập Số tài khoản (chỉ gồm chữ số), bấm chọn một Ngân hàng từ danh sách gợi ý VietQR (ví dụ: Vietcombank, BIDV, Techcombank...) và nhập Tên chủ tài khoản rồi bấm Lưu thay đổi."
+                    "Cách sửa: Hãy nhập Số tài khoản (chữ không dấu / số), bấm chọn một Ngân hàng từ danh sách gợi ý VietQR (ví dụ: Vietcombank, BIDV, Techcombank...) và nhập Tên chủ tài khoản rồi bấm Lưu thay đổi."
             } else {
-                "Không lưu được Thông tin tài khoản ngân hàng: Máy chủ hiện tại từ chối cập nhật trường ngân hàng (kiểm tra Số tài khoản chỉ gồm chữ số, chọn Ngân hàng trong danh sách gợi ý VietQR và nhập Tên chủ tài khoản; hoặc kiểm tra máy chủ đã cập nhật bản hỗ trợ sửa trực tiếp ngân hàng chưa)."
+                "Không lưu được Thông tin tài khoản ngân hàng: Máy chủ hiện tại từ chối cập nhật trường ngân hàng (kiểm tra Số tài khoản chỉ gồm chữ cái không dấu và chữ số, chọn Ngân hàng trong danh sách gợi ý VietQR và nhập Tên chủ tài khoản; hoặc kiểm tra máy chủ đã cập nhật bản hỗ trợ sửa trực tiếp ngân hàng chưa)."
             }
         }
 
@@ -2102,7 +2125,7 @@ object DirectEntryContract {
         }
         if ("payment" in keys) {
             hints.add(
-                "• Thông tin tài khoản ngân hàng: Kiểm tra Số tài khoản (chỉ gồm chữ số), chọn Ngân hàng từ danh sách gợi ý VietQR và nhập Tên chủ tài khoản."
+                "• Thông tin tài khoản ngân hàng: Kiểm tra Số tài khoản (chữ không dấu / số), chọn Ngân hàng từ danh sách gợi ý VietQR và nhập Tên chủ tài khoản."
             )
         }
 
@@ -2210,10 +2233,17 @@ object DirectEntryContract {
         }
         val emp = patch.optJSONObject("employment_status")
         if (emp != null) {
+            val nextStatus = emp.optString("status", next.employmentStatus)
+            val nextEff = emp.optString("effective_date", next.employmentEffectiveDate)
             next = next.copy(
-                employmentStatus = emp.optString("status", next.employmentStatus),
-                employmentEffectiveDate = emp.optString("effective_date", next.employmentEffectiveDate),
-                employmentLeaveReason = emp.optNullableString("leave_reason")
+                employmentStatus = nextStatus,
+                employmentEffectiveDate = nextEff,
+                employmentLeaveReason = emp.optNullableString("leave_reason"),
+                employmentLeaveDate = if (nextStatus.equals("OFF", ignoreCase = true)) {
+                    emp.optNullableString("leave_date") ?: nextEff.ifBlank { next.employmentLeaveDate }
+                } else {
+                    null
+                }
             )
         }
         if (patch.has("is_borrowed_id")) {
@@ -2255,6 +2285,7 @@ object DirectEntryContract {
             "CCCD_FRONT" -> "CCCD mặt trước"
             "CCCD_BACK" -> "CCCD mặt sau"
             "EMPLOYMENT_CONTRACT" -> "Hợp đồng lao động"
+            "BANK_QR" -> "Ảnh mã QR nhận tiền (Bank / ZaloPay / MoMo)"
             else -> "Tài liệu đính kèm"
         }
     }
@@ -2264,7 +2295,7 @@ object DirectEntryContract {
         return when (code) {
             "DOCUMENT_FILE_REQUIRED" -> "$label: Chưa chọn tệp."
             "DOCUMENT_SIZE_INVALID", "DOCUMENT_TOO_LARGE" -> "$label: Dung lượng tệp phải lớn hơn 0 và tối đa 10 MB."
-            "DOCUMENT_MIME_INVALID" -> if (docType == "WORKER_PORTRAIT") {
+            "DOCUMENT_MIME_INVALID" -> if (isImageOnlyDocumentType(docType)) {
                 "$label: Chỉ chấp nhận ảnh JPEG hoặc PNG."
             } else {
                 "$label: Chỉ chấp nhận JPEG, PNG hoặc PDF."
@@ -2529,7 +2560,14 @@ object DirectEntryContract {
                         borrowedHolderCccdMasked = item.optNullableString("borrowed_holder_cccd_masked"),
                         suggestedOffDate = item.optNullableString("suggested_off_date"),
                         subsequentEpisodeFirstWorkDate = item.optNullableString("subsequent_episode_first_work_date"),
-                        subsequentEpisodeProjectName = item.optNullableString("subsequent_episode_project_name")
+                        subsequentEpisodeProjectName = item.optNullableString("subsequent_episode_project_name"),
+                        canAdminDeleteEpisode = item.optBoolean(
+                            "can_admin_delete_episode",
+                            actionsObj.optBoolean(
+                                "can_admin_delete_episode",
+                                actionsObj.optBoolean("admin_delete_episode", false)
+                            )
+                        )
                     )
                 )
             }
@@ -2649,11 +2687,19 @@ object DirectEntryContract {
             }
         }
 
-        val statusObj = entry.optJSONObject("employment_status") ?: throw contractInvalid("EMPLOYMENT_STATUS_MISSING")
+        val empObj = entry.optJSONObject("employment")
+        val statusObj = entry.optJSONObject("employment_status")
+            ?: empObj
+            ?: throw contractInvalid("EMPLOYMENT_STATUS_MISSING")
         val statusCode = statusObj.optString("status", "").trim()
         val effectiveDate = statusObj.optString("effective_date", "").trim()
         val statusVersion = statusObj.optInt("version", 1)
+        val leaveDate = statusObj.optNullableString("leave_date")
+            ?: empObj?.optNullableString("leave_date")
+            ?: entry.optNullableString("leave_date")
         val leaveReason = statusObj.optNullableString("leave_reason")
+            ?: empObj?.optNullableString("leave_reason")
+            ?: entry.optNullableString("leave_reason")
 
         val portraitObj = entry.optJSONObject("worker_portrait")
         val portraitCurrent = portraitObj?.optJSONObject("current")
@@ -2676,6 +2722,10 @@ object DirectEntryContract {
                     (docType == "CCCD_FRONT" || docType == "CCCD_BACK") &&
                         doc.optString("mime_type", "").startsWith("image/") ->
                         "/api/direct-entry/entries/$entryId/documents/$docId/cccd-preview"
+                    docType == "BANK_QR" &&
+                        doc.optString("mime_type", "").startsWith("image/") ->
+                        doc.optNullableString("preview_path")
+                            ?: "/api/direct-entry/entries/$entryId/documents/$docId/download"
                     else -> null
                 }
                 val downloadPath = if (isReady) {
@@ -2750,6 +2800,7 @@ object DirectEntryContract {
             employmentEffectiveDate = effectiveDate,
             employmentStatusVersion = statusVersion,
             employmentLeaveReason = leaveReason,
+            employmentLeaveDate = leaveDate,
             portraitPreviewPath = portraitPreviewPath,
             portraitDownloadPath = portraitDownloadPath,
             documents = documents,
@@ -2788,7 +2839,53 @@ object DirectEntryContract {
             subsequentEpisodeFirstWorkDate = entry.optNullableString("subsequent_episode_first_work_date")
                 ?: statusObj.optNullableString("subsequent_episode_first_work_date"),
             subsequentEpisodeProjectName = entry.optNullableString("subsequent_episode_project_name")
-                ?: statusObj.optNullableString("subsequent_episode_project_name")
+                ?: statusObj.optNullableString("subsequent_episode_project_name"),
+            canAdminDeleteEpisode = entry.optBoolean(
+                "can_admin_delete_episode",
+                json.optBoolean(
+                    "can_admin_delete_episode",
+                    (entry.optJSONObject("allowed_actions") ?: json.optJSONObject("allowed_actions"))
+                        ?.optBoolean("can_admin_delete_episode", false) ?: false
+                )
+            )
+        )
+    }
+
+    fun buildAdminDeleteEpisodePayload(
+        expectedVersion: Int,
+        reason: String,
+        idempotencyKey: String
+    ): JSONObject {
+        if (expectedVersion < 1) {
+            throw invalid("VERSION_REQUIRED", "Thiếu phiên bản đối chiếu (expected_version) khi cập nhật hồ sơ.")
+        }
+        val trimmedReason = reason.trim()
+        if (trimmedReason.length !in 3..500 || hasControlCharacter(trimmedReason)) {
+            throw invalid(
+                "EPISODE_DELETE_REASON_INVALID",
+                "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
+            )
+        }
+        val cleanKey = idempotencyKey.trim()
+        if (!UUID_REGEX.matches(cleanKey)) {
+            throw invalid("IDEMPOTENCY_KEY_INVALID", "Khóa chống gửi trùng (Idempotency-Key) không hợp lệ.")
+        }
+        return JSONObject()
+            .put("expected_version", expectedVersion)
+            .put("reason", trimmedReason)
+            .put("idempotency_key", cleanKey)
+    }
+
+    fun parseAdminDeleteEpisodeResponse(
+        json: JSONObject,
+        expectedEntryId: String
+    ): AdminDeleteEpisodeResult {
+        val container = json.optJSONObject("data") ?: json
+        val returnedId = container.optNullableString("entry_id") ?: expectedEntryId.trim()
+        return AdminDeleteEpisodeResult(
+            entryId = returnedId,
+            deleted = container.optBoolean("deleted", true),
+            replayed = container.optBoolean("replayed", json.optBoolean("replayed", false))
         )
     }
 
@@ -4691,7 +4788,7 @@ class DirectEntryService(
                 message = "Loại tài liệu tải lên không hợp lệ: $documentType"
             )
         }
-        val allowedMimes = if (documentType == "WORKER_PORTRAIT") {
+        val allowedMimes = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
             setOf("image/jpeg", "image/png")
         } else {
             setOf("image/jpeg", "image/png", "application/pdf")
@@ -4701,8 +4798,8 @@ class DirectEntryService(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 415,
                 backendCode = "DOCUMENT_MIME_INVALID",
-                message = if (documentType == "WORKER_PORTRAIT") {
-                    "Ảnh chân dung chỉ chấp nhận JPEG hoặc PNG."
+                message = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
+                    "${DirectEntryContract.documentTypeUiLabel(documentType)} chỉ chấp nhận JPEG hoặc PNG."
                 } else {
                     "Tài liệu chỉ chấp nhận JPEG, PNG hoặc PDF."
                 }
@@ -4828,7 +4925,7 @@ class DirectEntryService(
                 message = "Loại tài liệu đính kèm không hợp lệ."
             )
         }
-        val allowedMimes = if (documentType == "WORKER_PORTRAIT") {
+        val allowedMimes = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
             setOf("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif")
         } else {
             setOf("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf")
@@ -4838,8 +4935,8 @@ class DirectEntryService(
                 kind = BackendFailureKind.INVALID_REQUEST,
                 statusCode = 415,
                 backendCode = "DOCUMENT_MIME_INVALID",
-                message = if (documentType == "WORKER_PORTRAIT") {
-                    "Ảnh chân dung chỉ chấp nhận JPEG hoặc PNG."
+                message = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
+                    "${DirectEntryContract.documentTypeUiLabel(documentType)} chỉ chấp nhận JPEG hoặc PNG."
                 } else {
                     "Tài liệu chỉ chấp nhận JPEG, PNG hoặc PDF."
                 }
@@ -4933,6 +5030,14 @@ class DirectEntryService(
                 statusCode = 400,
                 backendCode = "DOCUMENT_TYPE_INVALID",
                 message = "Loại tài liệu đính kèm không hợp lệ."
+            )
+        }
+        if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 415,
+                backendCode = "DOCUMENT_MIME_INVALID",
+                message = "${DirectEntryContract.documentTypeUiLabel(documentType)} chỉ chấp nhận ảnh JPEG hoặc PNG (không hỗ trợ PDF)."
             )
         }
         if (uris.isEmpty()) {
@@ -5125,7 +5230,7 @@ class DirectEntryService(
                 message = "Loại tài liệu đính kèm không hợp lệ."
             )
         }
-        val allowedMimes = if (documentType == "WORKER_PORTRAIT") {
+        val allowedMimes = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
             setOf("image/jpeg", "image/png")
         } else {
             setOf("image/jpeg", "image/png", "application/pdf")
@@ -5613,7 +5718,7 @@ class DirectEntryService(
             )
         }
         val cleanMime = mimeType.trim().lowercase(Locale.ROOT)
-        val allowedMimes = if (documentType == "WORKER_PORTRAIT") {
+        val allowedMimes = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
             setOf("image/jpeg", "image/png")
         } else {
             setOf("image/jpeg", "image/png", "application/pdf")
@@ -5622,7 +5727,7 @@ class DirectEntryService(
             return@withContext DirectEditSingleDocumentUploadResult(
                 ok = false,
                 entryVersion = currentEntryVersion,
-                message = if (documentType == "WORKER_PORTRAIT") {
+                message = if (DirectEntryContract.isImageOnlyDocumentType(documentType)) {
                     "$label: Chỉ chấp nhận JPEG hoặc PNG."
                 } else {
                     "$label: Chỉ chấp nhận JPEG, PNG hoặc PDF."
@@ -6313,5 +6418,46 @@ class DirectEntryService(
             requireOkTrue = true
         )
         DirectEntryContract.parseTemporaryLoanDecisionResponse(json)
+    }
+
+    suspend fun adminDeleteEpisode(
+        entryId: String,
+        expectedVersion: Int,
+        reason: String,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): AdminDeleteEpisodeResult = withContext(Dispatchers.IO) {
+        val cleanEntryId = entryId.trim()
+        if (!DirectEntryContract.isUuid(cleanEntryId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "ENTRY_ID_INVALID",
+                message = "Mã hồ sơ người lao động không hợp lệ."
+            )
+        }
+        val cleanReason = reason.trim()
+        val intentSignature = "admin_delete_episode:$cleanEntryId:v$expectedVersion:$cleanReason"
+        val effectiveKey = idempotencyKey.trim().takeIf { DirectEntryContract.isUuid(it) }
+            ?: idempotencyStore.resolve(intentSignature)
+        val payload = DirectEntryContract.buildAdminDeleteEpisodePayload(
+            expectedVersion = expectedVersion,
+            reason = cleanReason,
+            idempotencyKey = effectiveKey
+        )
+        try {
+            val json = httpClient.postJson(
+                path = "/api/direct-entry/entries/$cleanEntryId/admin-delete",
+                bodyJson = payload,
+                idempotencyKey = effectiveKey,
+                requireOkTrue = true
+            )
+            idempotencyStore.clear(intentSignature)
+            DirectEntryContract.parseAdminDeleteEpisodeResponse(json, expectedEntryId = cleanEntryId)
+        } catch (e: BackendApiException) {
+            if (!idempotencyStore.shouldPreserveForRetry(e)) {
+                idempotencyStore.clear(intentSignature)
+            }
+            throw e
+        }
     }
 }

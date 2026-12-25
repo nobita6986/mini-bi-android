@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -80,6 +81,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.AppActor
+import com.example.data.AssetHoldingsContract
+import com.example.data.AssetNotificationItem
 import com.example.data.AttendanceAreaTab
 import com.example.data.BackendHttpClient
 import com.example.data.CrmContract
@@ -88,6 +91,9 @@ import com.example.data.CrmNotificationItem
 import com.example.data.CrmPendingHandoffItem
 import com.example.data.CrmQldaPendingDisputeItem
 import com.example.data.DirectEntryContract
+import com.example.data.HomeMyAssetsSummary
+import com.example.data.PersonAssetHoldingItem
+import com.example.data.PersonAssetHoldingsPayload
 import com.example.ui.TemporaryLoanDecisionTarget
 import com.example.data.HOME_QUICK_LAUNCH_MAX_PINS
 import com.example.data.HOME_QUICK_LAUNCH_MAX_SLOTS
@@ -257,6 +263,9 @@ internal fun executeHomeRouteAction(
             } else {
                 openBiWebCustomTab(context, serverUrl, clean) { viewModel.showBanner(it, isError = true) }
             }
+        }
+        pathOnly == "/assets" || pathOnly.startsWith("/assets/") -> {
+            viewModel.openMyAssetsSheet()
         }
         else -> {
             openBiWebCustomTab(context, serverUrl, clean) { viewModel.showBanner(it, isError = true) }
@@ -654,6 +663,19 @@ fun HomeWorkspaceSection(
                         ProfileBannerCardContent(
                             banner = banner,
                             onOpenProfile = { viewModel.openMyHrpProfileSheet() }
+                        )
+                    }
+                }
+            }
+
+            // 3b. Card "Tài sản của tôi" (`my_assets_summary`) when activeCount > 0 or unacknowledgedCount > 0
+            val myAssets = summary.myAssetsSummary
+            if (myAssets != null && (myAssets.activeCount > 0 || myAssets.unacknowledgedCount > 0)) {
+                item(key = "home_my_assets_summary_card") {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        MyAssetsHomeSummaryCard(
+                            summary = myAssets,
+                            onOpenMyAssets = { viewModel.openMyAssetsSheet() }
                         )
                     }
                 }
@@ -2757,9 +2779,14 @@ fun UnifiedNotificationsDialog(
     onClickCrmItem: (CrmNotificationItem) -> Unit,
     onApproveTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
     onRejectTemporaryLoan: ((WorkerTransferNotificationItem) -> Unit)? = null,
-    loanDecisionBusy: Boolean = false
+    loanDecisionBusy: Boolean = false,
+    assetItems: List<AssetNotificationItem> = emptyList(),
+    assetUnreadCount: Int = 0,
+    unacknowledgedAssetsCount: Int = 0,
+    onClickAssetItem: ((AssetNotificationItem) -> Unit)? = null,
+    onOpenMyAssets: (() -> Unit)? = null
 ) {
-    val totalUnread = transferUnreadCount + (if (isPureBodViewer) 0 else crmUnreadCount)
+    val totalUnread = transferUnreadCount + (if (isPureBodViewer) 0 else crmUnreadCount) + assetUnreadCount
     val visibleCrmItems = if (isPureBodViewer) emptyList() else crmItems
 
     AlertDialog(
@@ -2796,12 +2823,127 @@ fun UnifiedNotificationsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (visibleCrmItems.isEmpty() && transferItems.isEmpty()) {
+                if (onOpenMyAssets != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hrpMutedTile(
+                                cornerRadius = 10.dp,
+                                containerColor = if (unacknowledgedAssetsCount > 0) {
+                                    SemanticColors.WarningBg
+                                } else {
+                                    SemanticColors.SurfaceSubtle
+                                }
+                            )
+                            .clickable { onOpenMyAssets() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("unified_notif_open_my_assets_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Inventory2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Tài sản của tôi & Bàn giao",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.TextPrimary
+                            )
+                        }
+                        if (unacknowledgedAssetsCount > 0) {
+                            HrpStatusBadge(
+                                text = "$unacknowledgedAssetsCount chờ ký nhận",
+                                containerColor = SemanticColors.ErrorBg,
+                                contentColor = SemanticColors.ErrorText
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = SemanticColors.TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                if (visibleCrmItems.isEmpty() && transferItems.isEmpty() && assetItems.isEmpty()) {
                     Text(
                         text = "Hiện không có thông báo mới cần xử lý.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SemanticColors.TextSecondary
                     )
+                }
+                if (assetItems.isNotEmpty()) {
+                    Text(
+                        text = "Thông báo Tài sản & CCDC",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    assetItems.forEach { item ->
+                        val isUnread = !item.isRead
+                        val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(item.createdAt)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(
+                                    cornerRadius = 10.dp,
+                                    containerColor = if (isUnread) SemanticColors.WarningBg else SemanticColors.SurfaceSubtle
+                                )
+                                .clickable { onClickAssetItem?.invoke(item) }
+                                .padding(10.dp)
+                                .testTag("asset_notif_item_${item.notificationId}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                HrpStatusBadge(
+                                    text = AssetHoldingsContract.notificationTypeLabelVi(item.notificationType),
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                                if (isUnread) {
+                                    HrpStatusBadge(
+                                        text = "Mới",
+                                        containerColor = SemanticColors.ErrorBg,
+                                        contentColor = SemanticColors.ErrorText
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.TextPrimary
+                            )
+                            if (item.body.isNotBlank()) {
+                                Text(
+                                    text = item.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SemanticColors.TextSecondary
+                                )
+                            }
+                            if (timeUi.isNotBlank()) {
+                                Text(
+                                    text = timeUi,
+                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                    color = SemanticColors.TextMuted
+                                )
+                            }
+                        }
+                    }
                 }
                 if (visibleCrmItems.isNotEmpty()) {
                     Text(
@@ -3071,4 +3213,559 @@ fun TemporaryLoanDecisionDialog(
             }
         }
     )
+}
+
+@Composable
+fun MyAssetsHomeSummaryCard(
+    summary: HomeMyAssetsSummary,
+    onOpenMyAssets: () -> Unit
+) {
+    val hasPendingAck = summary.unacknowledgedCount > 0
+    Surface(
+        shape = RoundedCornerShape(HrpDesignTokens.RadiusCard),
+        color = if (hasPendingAck) SemanticColors.WarningBg else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasPendingAck) SemanticColors.WarningBorder else SemanticColors.SurfaceBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(HrpDesignTokens.RadiusCard))
+            .clickable { onOpenMyAssets() }
+            .testTag("home_my_assets_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (hasPendingAck) {
+                    SemanticColors.WarningLight.copy(alpha = 0.2f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Inventory2,
+                        contentDescription = null,
+                        tint = if (hasPendingAck) SemanticColors.WarningText else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Tài sản của tôi",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    if (hasPendingAck) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = SemanticColors.ErrorBg,
+                            modifier = Modifier.testTag("home_my_assets_unacknowledged_badge")
+                        ) {
+                            Text(
+                                text = "${summary.unacknowledgedCount} chờ ký nhận",
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                fontWeight = FontWeight.Bold,
+                                color = SemanticColors.ErrorText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                val valueSuffix = if (summary.totalEstimatedValueVnd > 0L) {
+                    " · Giá trị: ${com.example.data.HomeContract.formatVndVi(summary.totalEstimatedValueVnd)}"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "Đang giữ ${summary.activeCount} tài sản$valueSuffix",
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                    color = SemanticColors.TextSecondary
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Xem tài sản của tôi",
+                tint = SemanticColors.TextMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun MyAssetsBottomSheet(
+    holdingsPayload: PersonAssetHoldingsPayload?,
+    loading: Boolean,
+    errorMessage: String?,
+    activeTab: String,
+    acknowledgingHoldingId: String?,
+    assetNotifications: List<AssetNotificationItem>,
+    assetUnreadCount: Int,
+    onSelectTab: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onAcknowledgeHolding: (PersonAssetHoldingItem) -> Unit,
+    onClickNotification: (AssetNotificationItem) -> Unit,
+    onMarkAllNotificationsRead: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeHoldings = remember(holdingsPayload) {
+        holdingsPayload?.activeHoldings.orEmpty().sortedByDescending { it.isUnacknowledged }
+    }
+    val historicalHoldings = remember(holdingsPayload) {
+        holdingsPayload?.historicalHoldings.orEmpty()
+    }
+    val unackCount = holdingsPayload?.summary?.unacknowledgedCount
+        ?: activeHoldings.count { it.isUnacknowledged }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (acknowledgingHoldingId == null) onDismiss() },
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 680.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag("my_assets_bottom_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tài sản của tôi & Bàn giao",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val summary = holdingsPayload?.summary
+                    if (summary != null) {
+                        val valText = if (summary.totalEstimatedValueVnd > 0L) {
+                            " · ${com.example.data.HomeContract.formatVndVi(summary.totalEstimatedValueVnd)}"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "Đang giữ: ${summary.activeCount} · Chờ ký nhận: ${summary.unacknowledgedCount}$valText",
+                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                            color = SemanticColors.TextSecondary
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !loading && acknowledgingHoldingId == null,
+                    modifier = Modifier.testTag("my_assets_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Làm mới",
+                        tint = SemanticColors.TextSecondary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("ACTIVE", "Đang giữ (${activeHoldings.size})", unackCount),
+                    Triple("HISTORY", "Lịch sử (${historicalHoldings.size})", 0),
+                    Triple("NOTIFICATIONS", "Thông báo", assetUnreadCount)
+                ).forEach { (tabKey, label, badge) ->
+                    val selected = activeTab == tabKey
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            SemanticColors.SurfaceSubtle
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectTab(tabKey) }
+                            .testTag("my_assets_tab_$tabKey")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (badge > 0 && tabKey == "NOTIFICATIONS") "$label ($badge)" else label,
+                                style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else SemanticColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SemanticColors.ErrorBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("my_assets_error_banner")
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.ErrorText,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            if (loading && holdingsPayload == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    when (activeTab) {
+                        "HISTORY" -> {
+                            if (historicalHoldings.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Chưa có lịch sử tài sản đã thu hồi / hoàn trả.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextSecondary,
+                                        modifier = Modifier.padding(vertical = 12.dp)
+                                    )
+                                }
+                            } else {
+                                items(historicalHoldings, key = { it.holdingId }) { item ->
+                                    AssetHoldingItemCard(
+                                        item = item,
+                                        isActiveHolding = false,
+                                        isAcknowledging = false,
+                                        acknowledgeDisabled = true,
+                                        onAcknowledge = {}
+                                    )
+                                }
+                            }
+                        }
+
+                        "NOTIFICATIONS" -> {
+                            if (assetUnreadCount > 0) {
+                                item {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = onMarkAllNotificationsRead,
+                                            modifier = Modifier.testTag("my_assets_notif_mark_all_read_btn")
+                                        ) {
+                                            Text("Đánh dấu đã đọc tất cả")
+                                        }
+                                    }
+                                }
+                            }
+                            if (assetNotifications.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Chưa có thông báo bàn giao tài sản nào.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextSecondary,
+                                        modifier = Modifier.padding(vertical = 12.dp)
+                                    )
+                                }
+                            } else {
+                                items(assetNotifications, key = { it.notificationId }) { notif ->
+                                    val timeUi = DirectEntryContract.formatIsoTimestampHcmUi(notif.createdAt)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .hrpMutedTile(
+                                                cornerRadius = 12.dp,
+                                                containerColor = if (!notif.isRead) {
+                                                    SemanticColors.WarningBg
+                                                } else {
+                                                    SemanticColors.SurfaceSubtle
+                                                }
+                                            )
+                                            .clickable { onClickNotification(notif) }
+                                            .padding(12.dp)
+                                            .testTag("my_assets_notif_item_${notif.notificationId}"),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            HrpStatusBadge(
+                                                text = AssetHoldingsContract.notificationTypeLabelVi(notif.notificationType),
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.primary
+                                            )
+                                            if (!notif.isRead) {
+                                                HrpStatusBadge(
+                                                    text = "Mới",
+                                                    containerColor = SemanticColors.ErrorBg,
+                                                    contentColor = SemanticColors.ErrorText
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = notif.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (notif.body.isNotBlank()) {
+                                            Text(
+                                                text = notif.body,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.TextSecondary
+                                            )
+                                        }
+                                        if (timeUi.isNotBlank()) {
+                                            Text(
+                                                text = timeUi,
+                                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                                color = SemanticColors.TextMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            if (activeHoldings.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Hiện bạn chưa được bàn giao tài sản hoặc CCDC nào đang hoạt động.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.TextSecondary,
+                                        modifier = Modifier
+                                            .padding(vertical = 12.dp)
+                                            .testTag("my_assets_empty_active")
+                                    )
+                                }
+                            } else {
+                                items(activeHoldings, key = { it.holdingId }) { item ->
+                                    AssetHoldingItemCard(
+                                        item = item,
+                                        isActiveHolding = true,
+                                        isAcknowledging = acknowledgingHoldingId == item.holdingId,
+                                        acknowledgeDisabled = acknowledgingHoldingId != null,
+                                        onAcknowledge = { onAcknowledgeHolding(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssetHoldingItemCard(
+    item: PersonAssetHoldingItem,
+    isActiveHolding: Boolean,
+    isAcknowledging: Boolean,
+    acknowledgeDisabled: Boolean,
+    onAcknowledge: () -> Unit
+) {
+    val needsAck = isActiveHolding && item.isUnacknowledged
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (needsAck) SemanticColors.WarningBg.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (needsAck) 1.5.dp else 1.dp,
+            color = if (needsAck) SemanticColors.WarningBorder else SemanticColors.SurfaceBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("my_asset_holding_card_${item.holdingId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.displayName.ifBlank { "Tài sản ${item.assetCode}" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SemanticColors.TextPrimary
+                    )
+                    if (item.assetCode.isNotBlank()) {
+                        Text(
+                            text = "Mã TS: ${item.assetCode} · SL: ${item.assignedQuantity}",
+                            style = MaterialTheme.typography.labelMedium.tabularNums(),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (isActiveHolding) {
+                    if (needsAck) {
+                        HrpStatusBadge(
+                            text = "Chờ ký nhận",
+                            containerColor = SemanticColors.WarningBg,
+                            contentColor = SemanticColors.WarningText
+                        )
+                    } else {
+                        HrpStatusBadge(
+                            text = "Đã ký nhận",
+                            containerColor = SemanticColors.SuccessBg,
+                            contentColor = SemanticColors.SuccessText
+                        )
+                    }
+                } else {
+                    HrpStatusBadge(
+                        text = "Đã hoàn trả",
+                        containerColor = SemanticColors.SurfaceSubtle,
+                        contentColor = SemanticColors.TextSecondary
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                HrpStatusBadge(
+                    text = AssetHoldingsContract.assetClassLabelVi(item.assetClass),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.primary
+                )
+                item.warehouseName?.takeIf { it.isNotBlank() }?.let { wh ->
+                    HrpStatusBadge(
+                        text = "Kho: $wh",
+                        containerColor = SemanticColors.SurfaceSubtle,
+                        contentColor = SemanticColors.TextSecondary
+                    )
+                }
+                item.costCategoryCode?.takeIf { it.isNotBlank() }?.let { cat ->
+                    HrpStatusBadge(
+                        text = cat,
+                        containerColor = SemanticColors.SurfaceSubtle,
+                        contentColor = SemanticColors.TextSecondary
+                    )
+                }
+            }
+
+            val metaLines = buildList {
+                item.serialOrImei?.takeIf { it.isNotBlank() }?.let { add("Serial / IMEI: $it") }
+                if (!item.simPhoneNumber.isNullOrBlank()) {
+                    val carrierPart = item.simCarrier?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    add("Số SIM: ${item.simPhoneNumber}$carrierPart")
+                }
+                item.accountIdentifier?.takeIf { it.isNotBlank() }?.let { acc ->
+                    val seatPart = item.seatOrSubIdentifier?.takeIf { it.isNotBlank() }?.let { " · Seat: $it" }.orEmpty()
+                    add("Tài khoản: $acc$seatPart")
+                } ?: item.seatOrSubIdentifier?.takeIf { it.isNotBlank() }?.let { add("Seat / Thuê bao: $it") }
+                item.unitEstimatedValueVnd?.takeIf { it > 0L }?.let { unitVal ->
+                    add("Đơn giá ước tính: ${com.example.data.HomeContract.formatVndVi(unitVal)}")
+                }
+                val assignedTimeUi = DirectEntryContract.formatIsoTimestampHcmUi(item.assignedAt)
+                val assignerPart = item.assignedByDisplayName?.takeIf { it.isNotBlank() }
+                if (assignedTimeUi.isNotBlank() || assignerPart != null) {
+                    add(
+                        listOfNotNull(
+                            assignerPart?.let { "Người giao: $it" },
+                            assignedTimeUi.takeIf { it.isNotBlank() }?.let { "Giao lúc: $it" }
+                        ).joinToString(" · ")
+                    )
+                }
+                if (!item.acknowledgedAt.isNullOrBlank()) {
+                    val ackUi = DirectEntryContract.formatIsoTimestampHcmUi(item.acknowledgedAt)
+                    add("Đã ký nhận lúc: ${ackUi.ifBlank { item.acknowledgedAt }}")
+                }
+                if (!item.returnedAt.isNullOrBlank()) {
+                    val retUi = DirectEntryContract.formatIsoTimestampHcmUi(item.returnedAt)
+                    add("Thu hồi lúc: ${retUi.ifBlank { item.returnedAt }}")
+                }
+                item.handoverNote?.takeIf { it.isNotBlank() }?.let { add("Ghi chú bàn giao: $it") }
+            }
+
+            metaLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                    color = SemanticColors.TextSecondary
+                )
+            }
+
+            if (needsAck) {
+                Button(
+                    onClick = onAcknowledge,
+                    enabled = !acknowledgeDisabled,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("my_assets_ack_btn_${item.holdingId}")
+                ) {
+                    if (isAcknowledging) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Đang xác nhận…")
+                    } else {
+                        Text("Xác nhận đã nhận bàn giao", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
 }
