@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -657,6 +658,18 @@ fun MiniBiAppRoot(
     val myAssetsUnacknowledgedCount = myAssetHoldings?.summary?.unacknowledgedCount
         ?: homeSummary?.myAssetsSummary?.unacknowledgedCount
         ?: 0
+    val canShowSalaryAdvanceShortcut = !authenticatedActor.isPartner && (
+        SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(salaryAdvanceContext) ||
+            homeSummary?.cardPartnerFinance?.salaryAdvanceAccountant != null ||
+            homeSummary?.cardBod0Pii?.salaryAdvanceSupervisory != null ||
+            "managed" in authenticatedActor.safeAllowedWorkerTabs
+        )
+    val salaryAdvanceShortcutBadgeCount = salaryAdvanceContext?.badgeCounts?.let {
+        it.pm + it.accountant
+    } ?: (
+        (homeSummary?.cardPartnerFinance?.salaryAdvanceAccountant?.let { it.openCount + it.pendingReviewCount } ?: 0) +
+            (homeSummary?.cardBod0Pii?.salaryAdvanceSupervisory?.let { it.openCount + it.pendingReviewCount } ?: 0)
+        )
     val effectiveAssetBellCount = maxOf(assetNotificationUnreadCount, myAssetsUnacknowledgedCount)
     val unifiedBellBadgeCount = transferNotificationUnreadCount + effectiveCrmUnreadCount + effectiveAssetBellCount
     val showUnifiedNotificationBell = workerIdentitySupported ||
@@ -702,6 +715,13 @@ fun MiniBiAppRoot(
                     scope.launch { drawerState.close() }
                 },
                 onSelectTheme = { viewModel.setTheme(it) },
+                onOpenSalaryAdvance = if (canShowSalaryAdvanceShortcut) {
+                    {
+                        scope.launch { drawerState.close() }
+                        viewModel.openSalaryAdvanceDialog()
+                    }
+                } else null,
+                salaryAdvanceActionCount = salaryAdvanceShortcutBadgeCount,
                 onOpenMyAssets = {
                     scope.launch { drawerState.close() }
                     viewModel.openMyAssetsSheet()
@@ -1065,6 +1085,39 @@ fun MiniBiAppRoot(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    if (canShowSalaryAdvanceShortcut) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .hrpMutedTile(
+                                    cornerRadius = 12.dp,
+                                    containerColor = SemanticColors.SurfaceSubtle
+                                )
+                                .clickable {
+                                    moreOverflowSheetOpen = false
+                                    viewModel.openSalaryAdvanceDialog()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("overflow_nav_salary_advance"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = "Ứng lương NLĐ",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Ứng lương NLĐ",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

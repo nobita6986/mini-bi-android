@@ -10881,7 +10881,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                             return@OutlinedButton
                                         }
                                         localEvidenceReviewError = null
-                                        onSubmitEvidenceReview("RETAKE_REQUESTED", cleanNote)
+                                        onSubmitEvidenceReview("RETAKE_REQUIRED", cleanNote)
                                     },
                                     enabled = !anyBusy,
                                     shape = RoundedCornerShape(10.dp),

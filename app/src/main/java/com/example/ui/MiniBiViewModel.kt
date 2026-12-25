@@ -10191,18 +10191,26 @@ class MiniBiViewModel internal constructor(
         if (!detail.request.allowedActions.canReviewEvidence) return
         val currentEv = detail.request.currentEvidence ?: return
         val cleanDecision = decision.trim().uppercase(Locale.ROOT)
-        if (cleanDecision !in setOf("REVIEWED", "RETAKE_REQUESTED")) return
+        if (cleanDecision !in setOf("REVIEWED", "RETAKE_REQUIRED")) return
         val cleanNote = noteOverride?.trim().orEmpty()
-        if (cleanDecision == "RETAKE_REQUESTED" && cleanNote.isEmpty()) {
+        if (cleanDecision == "RETAKE_REQUIRED" && cleanNote.isEmpty()) {
             _salaryAdvanceEvidenceError.value =
                 "Vui lòng nhập lý do yêu cầu QLDA chụp / gửi lại ảnh chứng từ."
+            return
+        }
+        val cleanKind = currentEv.evidenceKind.trim().uppercase(Locale.ROOT).ifEmpty { "CASH_HANDOVER_PHOTO" }
+        val portrait = detail.request.workerPortrait
+        if (cleanKind == "CASH_HANDOVER_PHOTO" && cleanDecision == "REVIEWED" && portrait == null) {
+            _salaryAdvanceEvidenceError.value =
+                SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_WORKER_PORTRAIT_MISSING")
             return
         }
 
         val reqId = detail.request.requestId
         val expectedVersion = detail.request.version
-        val expectedEvVersion = currentEv.evidenceVersion
-        val expectedPortraitVersion = detail.request.workerPortrait?.version
+        val evidenceVersion = currentEv.evidenceVersion
+        val expectedPortraitDocId = portrait?.documentId
+        val expectedPortraitVersion = portrait?.version
         val key = salaryAdvanceEvidenceReviewIdempotencyKey
 
         _salaryAdvanceDetailError.value = null
@@ -10215,7 +10223,9 @@ class MiniBiViewModel internal constructor(
                 val updated = repository.salaryAdvanceService.reviewEvidence(
                     requestId = reqId,
                     expectedVersion = expectedVersion,
-                    expectedEvidenceVersion = expectedEvVersion,
+                    evidenceVersion = evidenceVersion,
+                    evidenceKind = cleanKind,
+                    expectedWorkerPortraitDocumentId = expectedPortraitDocId,
                     expectedWorkerPortraitVersion = expectedPortraitVersion,
                     decision = cleanDecision,
                     note = cleanNote.ifEmpty { null },

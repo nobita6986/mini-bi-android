@@ -580,20 +580,72 @@ class Pr142SyncTest {
         assertEquals(4, pureAccountantCtx.badgeCounts.accountant)
         assertEquals(2, pureAccountantCtx.badgeCounts.supervisory)
 
-        val reviewBodyBuilt = SalaryAdvanceContract.buildReviewEvidencePayload(
+        val expectedReviewAllowedKeys = setOf(
+            "expected_version",
+            "evidence_version",
+            "decision",
+            "evidence_kind",
+            "expected_worker_portrait_document_id",
+            "expected_worker_portrait_version",
+            "note",
+            "idempotency_key"
+        )
+        val cashReviewedPayload = SalaryAdvanceContract.buildReviewEvidencePayload(
             expectedVersion = 4,
-            expectedEvidenceVersion = 2,
+            evidenceVersion = 2,
+            evidenceKind = "CASH_HANDOVER_PHOTO",
+            expectedWorkerPortraitDocumentId = "11111111-2222-4333-8444-555555555599",
             expectedWorkerPortraitVersion = 1,
             decision = "REVIEWED",
             note = "Đối chiếu khớp ảnh chân dung",
             idempotencyKey = "sa-ev-rev-001"
         )
-        assertEquals(4, reviewBodyBuilt.getInt("expected_version"))
-        assertEquals(2, reviewBodyBuilt.getInt("expected_evidence_version"))
-        assertEquals(1, reviewBodyBuilt.getInt("expected_worker_portrait_version"))
-        assertEquals("REVIEWED", reviewBodyBuilt.getString("decision"))
-        assertEquals("Đối chiếu khớp ảnh chân dung", reviewBodyBuilt.getString("note"))
-        assertEquals("sa-ev-rev-001", reviewBodyBuilt.getString("idempotency_key"))
+        assertEquals(expectedReviewAllowedKeys, cashReviewedPayload.keys().asSequence().toSet())
+        assertFalse(cashReviewedPayload.has("expected_evidence_version"))
+        assertEquals(4, cashReviewedPayload.getInt("expected_version"))
+        assertEquals(2, cashReviewedPayload.getInt("evidence_version"))
+        assertEquals("CASH_HANDOVER_PHOTO", cashReviewedPayload.getString("evidence_kind"))
+        assertEquals("11111111-2222-4333-8444-555555555599", cashReviewedPayload.getString("expected_worker_portrait_document_id"))
+        assertEquals(1, cashReviewedPayload.getInt("expected_worker_portrait_version"))
+        assertEquals("REVIEWED", cashReviewedPayload.getString("decision"))
+        assertEquals("Đối chiếu khớp ảnh chân dung", cashReviewedPayload.getString("note"))
+        assertEquals("sa-ev-rev-001", cashReviewedPayload.getString("idempotency_key"))
+
+        val cashRetakeRequiredPayload = SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion = 4,
+            evidenceVersion = 2,
+            evidenceKind = "CASH_HANDOVER_PHOTO",
+            expectedWorkerPortraitDocumentId = "11111111-2222-4333-8444-555555555599",
+            expectedWorkerPortraitVersion = 1,
+            decision = "RETAKE_REQUIRED",
+            note = "Ảnh bị mờ mặt NLĐ, vui lòng chụp lại rõ mặt",
+            idempotencyKey = "sa-ev-rev-002"
+        )
+        assertEquals(expectedReviewAllowedKeys, cashRetakeRequiredPayload.keys().asSequence().toSet())
+        assertEquals("RETAKE_REQUIRED", cashRetakeRequiredPayload.getString("decision"))
+        assertEquals("Ảnh bị mờ mặt NLĐ, vui lòng chụp lại rõ mặt", cashRetakeRequiredPayload.getString("note"))
+
+        val bankReceiptReviewedPayload = SalaryAdvanceContract.buildReviewEvidencePayload(
+            expectedVersion = 5,
+            evidenceVersion = 1,
+            evidenceKind = "BANK_TRANSFER_RECEIPT",
+            expectedWorkerPortraitDocumentId = "11111111-2222-4333-8444-555555555599",
+            expectedWorkerPortraitVersion = 3,
+            decision = "REVIEWED",
+            note = null,
+            idempotencyKey = "sa-ev-rev-003"
+        )
+        assertEquals(expectedReviewAllowedKeys, bankReceiptReviewedPayload.keys().asSequence().toSet())
+        assertEquals("BANK_TRANSFER_RECEIPT", bankReceiptReviewedPayload.getString("evidence_kind"))
+        assertTrue(
+            "BANK_TRANSFER_RECEIPT MUST emit JSONObject.NULL for expected_worker_portrait_document_id",
+            bankReceiptReviewedPayload.isNull("expected_worker_portrait_document_id")
+        )
+        assertTrue(
+            "BANK_TRANSFER_RECEIPT MUST emit JSONObject.NULL for expected_worker_portrait_version",
+            bankReceiptReviewedPayload.isNull("expected_worker_portrait_version")
+        )
+        assertTrue(bankReceiptReviewedPayload.isNull("note"))
 
         // Pure Project Accountant without WORKERS tab tapping Home /salary-advances before context loads
         val accUserUuid = "aaaaaaaa-1111-4222-8333-444444444401"

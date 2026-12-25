@@ -2461,6 +2461,20 @@ private fun HomeBod0PiiCardView(
                 }
             }
         }
+        data.salaryAdvanceSupervisory?.let { sup ->
+            HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
+            HomeTappableRowItem(
+                title = "Giám sát Ứng lương NLĐ",
+                subtitle = "${sup.openCount} chờ duyệt · ${sup.pendingReviewCount} chờ đối chiếu",
+                isExternalWeb = false,
+                onClick = {
+                    viewModel.openSalaryAdvanceDialog(
+                        initialTab = "LIST",
+                        preferredQueue = "SUPERVISORY"
+                    )
+                }
+            )
+        }
         data.vendorFinanceOverdue?.let { vf ->
             HorizontalDivider(thickness = 0.5.dp, color = SemanticColors.HairlineDivider)
             HomeTappableRowItem(
@@ -2496,7 +2510,14 @@ private fun RenderQuietHomeCardBar(
             if (summary.cardManagerPeople?.canApproveLeave == true) "/leave?tab=approvals" else "/admin/attendance",
             summary.cardManagerPeople?.canApproveLeave != true
         )
-        "card_partner_finance" -> QuietCardMeta("Tài chính Đối tác", "Mở trên Web", "/finance/vendors", true)
+        "card_partner_finance" -> if (
+            summary.cardPartnerFinance?.vendorFinance == null &&
+            summary.cardPartnerFinance?.salaryAdvanceAccountant != null
+        ) {
+            QuietCardMeta("Ứng lương Kế toán", "Ứng lương", "/salary-advances", false)
+        } else {
+            QuietCardMeta("Tài chính Đối tác", "Mở trên Web", "/finance/vendors", true)
+        }
         "card_admin" -> QuietCardMeta("Quản trị Hệ thống", "Mở trên Web", "/admin/organization/persons", true)
         else -> return
     }

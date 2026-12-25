@@ -478,6 +478,7 @@ object SalaryAdvanceContract {
         "SALARY_ADVANCE_REQUEST_NOT_FOUND" to "Không tìm thấy yêu cầu ứng lương hoặc dữ liệu liên quan.",
         "SALARY_ADVANCE_EVIDENCE_NOT_FOUND" to "Không tìm thấy yêu cầu ứng lương hoặc dữ liệu liên quan.",
         "SALARY_ADVANCE_WORKER_PORTRAIT_NOT_FOUND" to "Không tìm thấy yêu cầu ứng lương hoặc dữ liệu liên quan.",
+        "SALARY_ADVANCE_WORKER_PORTRAIT_MISSING" to "Hồ sơ người lao động hiện chưa có ảnh chân dung chuẩn trong hệ thống để đối chiếu nhận tiền mặt.",
         "SALARY_ADVANCE_NOT_FOUND" to "Không tìm thấy yêu cầu ứng lương hoặc dữ liệu liên quan.",
         "SALARY_ADVANCE_PROJECT_INACTIVE" to "Dự án được chọn hiện không còn ở trạng thái hoạt động.",
         "SALARY_ADVANCE_PROJECT_ACCOUNTANT_UNASSIGNED" to "Dự án này chưa có Kế toán dự án đang hoạt động. Vui lòng liên hệ Admin cấu hình Kế toán dự án trước khi gửi yêu cầu.",
@@ -1848,24 +1849,33 @@ object SalaryAdvanceContract {
 
     fun buildReviewEvidencePayload(
         expectedVersion: Int,
-        expectedEvidenceVersion: Int,
+        evidenceVersion: Int,
+        evidenceKind: String,
+        expectedWorkerPortraitDocumentId: String?,
         expectedWorkerPortraitVersion: Int?,
         decision: String,
         note: String?,
         idempotencyKey: String
     ): JSONObject {
         val cleanDecision = decision.trim().uppercase(Locale.ROOT)
+        val cleanKind = evidenceKind.trim().uppercase(Locale.ROOT).ifEmpty { "CASH_HANDOVER_PHOTO" }
         val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
         val cleanKey = idempotencyKey.trim()
+        val isBankReceipt = cleanKind == "BANK_TRANSFER_RECEIPT"
+        val cleanPortraitDocId = expectedWorkerPortraitDocumentId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPortraitVersion = expectedWorkerPortraitVersion?.takeIf { it >= 1 }
         return JSONObject().apply {
             put("expected_version", expectedVersion)
-            put("expected_evidence_version", expectedEvidenceVersion)
-            if (expectedWorkerPortraitVersion != null && expectedWorkerPortraitVersion >= 1) {
-                put("expected_worker_portrait_version", expectedWorkerPortraitVersion)
-            } else {
-                put("expected_worker_portrait_version", JSONObject.NULL)
-            }
+            put("evidence_version", evidenceVersion)
             put("decision", cleanDecision)
+            put("evidence_kind", cleanKind)
+            if (isBankReceipt) {
+                put("expected_worker_portrait_document_id", JSONObject.NULL)
+                put("expected_worker_portrait_version", JSONObject.NULL)
+            } else {
+                put("expected_worker_portrait_document_id", cleanPortraitDocId ?: JSONObject.NULL)
+                put("expected_worker_portrait_version", cleanPortraitVersion ?: JSONObject.NULL)
+            }
             put("note", cleanNote ?: JSONObject.NULL)
             put("idempotency_key", cleanKey)
         }
@@ -2247,7 +2257,9 @@ class SalaryAdvanceService(
     suspend fun reviewEvidence(
         requestId: String,
         expectedVersion: Int,
-        expectedEvidenceVersion: Int,
+        evidenceVersion: Int,
+        evidenceKind: String,
+        expectedWorkerPortraitDocumentId: String?,
         expectedWorkerPortraitVersion: Int?,
         decision: String,
         note: String?,
@@ -2256,7 +2268,9 @@ class SalaryAdvanceService(
         val cleanKey = idempotencyKey.trim()
         val body = SalaryAdvanceContract.buildReviewEvidencePayload(
             expectedVersion = expectedVersion,
-            expectedEvidenceVersion = expectedEvidenceVersion,
+            evidenceVersion = evidenceVersion,
+            evidenceKind = evidenceKind,
+            expectedWorkerPortraitDocumentId = expectedWorkerPortraitDocumentId,
             expectedWorkerPortraitVersion = expectedWorkerPortraitVersion,
             decision = decision,
             note = note,
