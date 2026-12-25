@@ -14,6 +14,7 @@ import coil.ImageLoader
 import com.example.BuildConfig
 import com.example.data.ActorContractParser
 import com.example.data.AppActor
+import com.example.data.AssetNotificationItem
 import com.example.data.AttendanceAreaTab
 import com.example.data.AttendanceEntity
 import com.example.data.AttendanceExplanationApprovalInboxProjection
@@ -102,6 +103,8 @@ import com.example.data.PartnerRecruitmentSummary
 import com.example.data.PartnerWorkersPage
 import com.example.data.PendingDuplicateCccdSubmission
 import com.example.data.PendingEntryAttachmentTask
+import com.example.data.PersonAssetHoldingItem
+import com.example.data.PersonAssetHoldingsPayload
 import com.example.data.RecruitmentPostContentInput
 import com.example.data.RecruitmentPostContext
 import com.example.data.RecruitmentPostContract
@@ -1485,6 +1488,23 @@ class MiniBiViewModel internal constructor(
     private val _salaryAdvancePmBadgeCount = MutableStateFlow<Int?>(null)
     val salaryAdvancePmBadgeCount: StateFlow<Int?> = _salaryAdvancePmBadgeCount.asStateFlow()
 
+    private val _salaryAdvanceAccountantBadgeCount = MutableStateFlow<Int?>(null)
+    val salaryAdvanceAccountantBadgeCount: StateFlow<Int?> = _salaryAdvanceAccountantBadgeCount.asStateFlow()
+
+    private val _salaryAdvanceSupervisoryBadgeCount = MutableStateFlow<Int?>(null)
+    val salaryAdvanceSupervisoryBadgeCount: StateFlow<Int?> = _salaryAdvanceSupervisoryBadgeCount.asStateFlow()
+
+    private val _salaryAdvanceActiveQueue = MutableStateFlow("PM")
+    val salaryAdvanceActiveQueue: StateFlow<String> = _salaryAdvanceActiveQueue.asStateFlow()
+
+    private val _salaryAdvanceEvidenceReviewSubmitting = MutableStateFlow(false)
+    val salaryAdvanceEvidenceReviewSubmitting: StateFlow<Boolean> = _salaryAdvanceEvidenceReviewSubmitting.asStateFlow()
+
+    private var salaryAdvanceEvidenceReviewIdempotencyKey: String =
+        SalaryAdvanceContract.newIdempotencyKey("sa-ev-rev")
+
+    private val assetAcknowledgeIdempotencyKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val _salaryAdvanceListProjectFilter = MutableStateFlow("ALL")
     val salaryAdvanceListProjectFilter: StateFlow<String> = _salaryAdvanceListProjectFilter.asStateFlow()
 
@@ -1494,8 +1514,46 @@ class MiniBiViewModel internal constructor(
     private val _salaryAdvanceListEvidenceFilter = MutableStateFlow("ALL")
     val salaryAdvanceListEvidenceFilter: StateFlow<String> = _salaryAdvanceListEvidenceFilter.asStateFlow()
 
+    private val _salaryAdvanceListCreatorFilter = MutableStateFlow("ALL")
+    val salaryAdvanceListCreatorFilter: StateFlow<String> = _salaryAdvanceListCreatorFilter.asStateFlow()
+
     private val _salaryAdvanceListSearch = MutableStateFlow("")
     val salaryAdvanceListSearch: StateFlow<String> = _salaryAdvanceListSearch.asStateFlow()
+
+    private val _adminDeleteEpisodeBusy = MutableStateFlow(false)
+    val adminDeleteEpisodeBusy: StateFlow<Boolean> = _adminDeleteEpisodeBusy.asStateFlow()
+
+    private val _adminDeleteEpisodeError = MutableStateFlow<String?>(null)
+    val adminDeleteEpisodeError: StateFlow<String?> = _adminDeleteEpisodeError.asStateFlow()
+
+    private val _myAssetsSheetOpen = MutableStateFlow(false)
+    val myAssetsSheetOpen: StateFlow<Boolean> = _myAssetsSheetOpen.asStateFlow()
+
+    private val _myAssetsActiveTab = MutableStateFlow("ACTIVE") // "ACTIVE" | "HISTORY" | "NOTIFICATIONS"
+    val myAssetsActiveTab: StateFlow<String> = _myAssetsActiveTab.asStateFlow()
+
+    private val _myAssetHoldings = MutableStateFlow<PersonAssetHoldingsPayload?>(null)
+    val myAssetHoldings: StateFlow<PersonAssetHoldingsPayload?> = _myAssetHoldings.asStateFlow()
+
+    private val _myAssetsLoading = MutableStateFlow(false)
+    val myAssetsLoading: StateFlow<Boolean> = _myAssetsLoading.asStateFlow()
+
+    private val _myAssetsError = MutableStateFlow<String?>(null)
+    val myAssetsError: StateFlow<String?> = _myAssetsError.asStateFlow()
+
+    private val _myAssetsAcknowledgingHoldingId = MutableStateFlow<String?>(null)
+    val myAssetsAcknowledgingHoldingId: StateFlow<String?> = _myAssetsAcknowledgingHoldingId.asStateFlow()
+
+    private val _assetNotifications = MutableStateFlow<List<AssetNotificationItem>>(emptyList())
+    val assetNotifications: StateFlow<List<AssetNotificationItem>> = _assetNotifications.asStateFlow()
+
+    private val _assetNotificationUnreadCount = MutableStateFlow(0)
+    val assetNotificationUnreadCount: StateFlow<Int> = _assetNotificationUnreadCount.asStateFlow()
+
+    private var myAssetsFetchJob: Job? = null
+    private var myAssetsFetchToken: Long = 0L
+    private var assetNotificationsJob: Job? = null
+    private var assetNotificationsToken: Long = 0L
 
     private val _salaryAdvanceSelectedRequestId = MutableStateFlow<String?>(null)
     val salaryAdvanceSelectedRequestId: StateFlow<String?> = _salaryAdvanceSelectedRequestId.asStateFlow()
@@ -2015,9 +2073,18 @@ class MiniBiViewModel internal constructor(
             CrmPushRuntimeBridge.events.collect { event ->
                 val actor = currentActor.value ?: return@collect
                 if (actor.isPartner) return@collect
+                if (event is CrmPushForegroundEvent.RefreshAssetHoldings) {
+                    loadHomeSummary(fresh = true, actorOverride = actor)
+                    loadAssetNotifications(actorOverride = actor)
+                    if (_myAssetsSheetOpen.value) {
+                        loadMyAssetsAndNotifications(actorOverride = actor)
+                    }
+                    return@collect
+                }
                 val access = _crmAccess.value
                 if (access?.canOperateLeads != true || access.isPureBodViewer) return@collect
                 when (event) {
+                    is CrmPushForegroundEvent.RefreshAssetHoldings -> Unit
                     is CrmPushForegroundEvent.RefreshConversation -> {
                         val activeId = _crmInboxActiveConversationId.value
                         if (activeId != null && activeId == event.conversationId) {
@@ -2219,6 +2286,7 @@ class MiniBiViewModel internal constructor(
                     loadTransferNotifications(actorOverride = resolvedActor)
                     loadCrmAccess(actorOverride = resolvedActor)
                     loadCrmNotifications(actorOverride = resolvedActor)
+                    loadAssetNotifications(actorOverride = resolvedActor)
                 } else {
                     if (currentActor.value == null) {
                         resetPartnerPortalState()
@@ -2516,6 +2584,7 @@ class MiniBiViewModel internal constructor(
                     loadTransferNotifications(actorOverride = resolvedActor)
                     loadCrmAccess(actorOverride = resolvedActor)
                     loadCrmNotifications(actorOverride = resolvedActor)
+                    loadAssetNotifications(actorOverride = resolvedActor)
                 }.onFailure { err ->
                     err.rethrowIfCancelled()
                     if (sessionGeneration == loginGen) {
@@ -6776,6 +6845,97 @@ class MiniBiViewModel internal constructor(
         _selectedEntryDetail.value = null
         _selectedWorkerProfileDetail.value = null
         _workerProfileDetailLoading.value = false
+        _adminDeleteEpisodeBusy.value = false
+        _adminDeleteEpisodeError.value = null
+    }
+
+    fun clearAdminDeleteEpisodeError() {
+        _adminDeleteEpisodeError.value = null
+    }
+
+    fun adminDeleteWorkerEpisode(
+        entryId: String,
+        expectedVersion: Int,
+        reason: String
+    ) {
+        if (_adminDeleteEpisodeBusy.value) return
+        val cleanEntryId = entryId.trim()
+        if (!DirectEntryContract.isUuid(cleanEntryId)) return
+        val trimmedReason = reason.trim()
+        if (trimmedReason.length !in 3..500 || DirectEntryContract.hasControlCharacter(trimmedReason)) {
+            _adminDeleteEpisodeError.value = "Vui lòng nhập lý do xóa đợt làm việc từ 3 đến 500 ký tự."
+            return
+        }
+        val sessionGuard = captureMutationSessionGuard()
+        val deletedWorkerId = _selectedEntryDetail.value
+            ?.takeIf { it.entryId.equals(cleanEntryId, ignoreCase = true) }
+            ?.workerId
+            ?: _workerRows.value.firstOrNull { it.entryId.equals(cleanEntryId, ignoreCase = true) }?.workerId
+        _adminDeleteEpisodeBusy.value = true
+        _adminDeleteEpisodeError.value = null
+        viewModelScope.launch {
+            try {
+                repository.directEntryService.adminDeleteEpisode(
+                    entryId = cleanEntryId,
+                    expectedVersion = expectedVersion,
+                    reason = trimmedReason
+                )
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                _workerRows.value = _workerRows.value.filterNot { it.entryId.equals(cleanEntryId, ignoreCase = true) }
+                closeEntryDetail()
+                showBanner("Đã xóa đợt làm việc thành công.")
+                val activeTab = _activeWorkerTabKey.value
+                if (activeTab.isNotBlank()) {
+                    selectWorkerTab(activeTab)
+                }
+                val openStandaloneId = _standaloneWorkerProfileDetail.value?.workerId
+                if (!openStandaloneId.isNullOrBlank() &&
+                    (deletedWorkerId == null || openStandaloneId.equals(deletedWorkerId, ignoreCase = true))
+                ) {
+                    openStandaloneWorkerProfileDetail(openStandaloneId)
+                }
+                currentActor.value?.let { activeActor ->
+                    loadHomeSummary(fresh = true, actorOverride = activeActor)
+                }
+            } catch (e: BackendApiException) {
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                when (e.backendCode) {
+                    "EPISODE_ALREADY_DELETED" -> {
+                        _workerRows.value = _workerRows.value.filterNot { it.entryId.equals(cleanEntryId, ignoreCase = true) }
+                        closeEntryDetail()
+                        showBanner(e.message)
+                        val activeTab = _activeWorkerTabKey.value
+                        if (activeTab.isNotBlank()) {
+                            selectWorkerTab(activeTab)
+                        }
+                        val openStandaloneId = _standaloneWorkerProfileDetail.value?.workerId
+                        if (!openStandaloneId.isNullOrBlank() &&
+                            (deletedWorkerId == null || openStandaloneId.equals(deletedWorkerId, ignoreCase = true))
+                        ) {
+                            openStandaloneWorkerProfileDetail(openStandaloneId)
+                        }
+                    }
+                    "EPISODE_VERSION_CONFLICT", "VERSION_CONFLICT" -> {
+                        _adminDeleteEpisodeError.value = e.message
+                        openEntryDetail(cleanEntryId)
+                    }
+                    else -> {
+                        if (e.statusCode == 409) {
+                            openEntryDetail(cleanEntryId)
+                        }
+                        _adminDeleteEpisodeError.value = e.message
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                _adminDeleteEpisodeError.value = e.message ?: "Không thể xóa đợt làm việc."
+            } finally {
+                if (isMutationSessionStillValid(sessionGuard)) {
+                    _adminDeleteEpisodeBusy.value = false
+                }
+            }
+        }
     }
 
     fun openStandaloneWorkerProfileDetail(workerId: String, actorOverride: AppActor? = null) {
@@ -9061,9 +9221,14 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceRequestsHasMore.value = false
         _salaryAdvanceRequestsNextCursor.value = null
         _salaryAdvancePmBadgeCount.value = null
+        _salaryAdvanceAccountantBadgeCount.value = null
+        _salaryAdvanceSupervisoryBadgeCount.value = null
+        _salaryAdvanceActiveQueue.value = "PM"
+        _salaryAdvanceEvidenceReviewSubmitting.value = false
         _salaryAdvanceListProjectFilter.value = "ALL"
         _salaryAdvanceListStateFilter.value = "ALL"
         _salaryAdvanceListEvidenceFilter.value = "ALL"
+        _salaryAdvanceListCreatorFilter.value = "ALL"
         _salaryAdvanceListSearch.value = ""
         _salaryAdvanceSelectedRequestId.value = null
         _salaryAdvanceActiveDetail.value = null
@@ -9084,6 +9249,7 @@ class MiniBiViewModel internal constructor(
         salaryAdvanceLastSubmittedFingerprint = null
         salaryAdvanceMessageIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-msg")
         salaryAdvanceActionIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-act")
+        salaryAdvanceEvidenceReviewIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-rev")
         salaryAdvanceEvidenceReserveKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res")
         salaryAdvanceEvidenceFinalizeKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
     }
@@ -9112,7 +9278,7 @@ class MiniBiViewModel internal constructor(
         actor: AppActor? = null
     ) {
         val resolvedActor = resolveSessionActor(actor)
-        if (resolvedActor == null || !resolvedActor.canAttemptPmSalaryAdvanceContext()) {
+        if (resolvedActor == null || resolvedActor.isPartner || resolvedActor.appUserId.isBlank()) {
             _salaryAdvanceContext.value = null
             _salaryAdvanceContextLoading.value = false
             return
@@ -9132,7 +9298,7 @@ class MiniBiViewModel internal constructor(
                 if (isSessionValid(gen, targetActor.appUserId) &&
                     (ctx.appUserId.isBlank() || ctx.appUserId.equals(targetActor.appUserId, ignoreCase = true))
                 ) {
-                    _salaryAdvanceContext.value = ctx
+                    applyLoadedSalaryAdvanceContext(ctx)
                 }
             } catch (e: Exception) {
                 e.rethrowIfCancelled()
@@ -9147,18 +9313,99 @@ class MiniBiViewModel internal constructor(
         }
     }
 
-    fun openSalaryAdvanceDialog(initialTab: String = "CREATE") {
-        val ctx = _salaryAdvanceContext.value
-        if (!SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(ctx)) return
-        val activeProjects = ctx!!.activeManagedProjects
-        val defaultProject = activeProjects.firstOrNull { it.hasActiveAccountant }
-            ?: activeProjects.firstOrNull()
-        val initialProjectId = defaultProject?.projectId.orEmpty()
+    private fun applyLoadedSalaryAdvanceContext(ctx: SalaryAdvanceActorContext) {
+        _salaryAdvanceContext.value = ctx
+        _salaryAdvancePmBadgeCount.value = ctx.badgeCounts.pm
+        _salaryAdvanceAccountantBadgeCount.value = ctx.badgeCounts.accountant
+        _salaryAdvanceSupervisoryBadgeCount.value = ctx.badgeCounts.supervisory
+    }
 
-        _salaryAdvanceWorkspaceTab.value = if (initialTab == "LIST") "LIST" else "CREATE"
+    fun openSalaryAdvanceDialog(
+        initialTab: String = "CREATE",
+        preferredQueue: String? = null
+    ) {
+        val existingCtx = _salaryAdvanceContext.value
+        if (existingCtx != null) {
+            if (!SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(existingCtx)) {
+                if (preferredQueue != null) {
+                    showBanner(
+                        SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_ACCESS_DENIED"),
+                        isError = true
+                    )
+                }
+                return
+            }
+            openSalaryAdvanceWorkspaceWithContext(existingCtx, initialTab, preferredQueue)
+            return
+        }
+
+        val actor = resolveSessionActor(null) ?: return
+        if (actor.isPartner || actor.appUserId.isBlank()) return
+        launchDeduplicatedSessionJob(
+            key = "salary_advance_context_open",
+            actorOverride = actor,
+            force = true
+        ) { targetActor, gen ->
+            _salaryAdvanceContextLoading.value = true
+            try {
+                val ctx = repository.salaryAdvanceService.getContext()
+                if (!isSessionValid(gen, targetActor.appUserId) ||
+                    (ctx.appUserId.isNotBlank() && !ctx.appUserId.equals(targetActor.appUserId, ignoreCase = true))
+                ) {
+                    return@launchDeduplicatedSessionJob
+                }
+                applyLoadedSalaryAdvanceContext(ctx)
+                if (SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(ctx)) {
+                    openSalaryAdvanceWorkspaceWithContext(ctx, initialTab, preferredQueue)
+                } else {
+                    showBanner(
+                        SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_ACCESS_DENIED"),
+                        isError = true
+                    )
+                }
+            } catch (e: BackendApiException) {
+                if (isSessionValid(gen, targetActor.appUserId)) {
+                    showBanner(e.message, isError = true)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (isSessionValid(gen, targetActor.appUserId)) {
+                    showBanner(
+                        SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE"),
+                        isError = true
+                    )
+                }
+            } finally {
+                if (isSessionValid(gen, targetActor.appUserId)) {
+                    _salaryAdvanceContextLoading.value = false
+                }
+            }
+        }
+    }
+
+    private fun openSalaryAdvanceWorkspaceWithContext(
+        ctx: SalaryAdvanceActorContext,
+        initialTab: String,
+        preferredQueue: String?
+    ) {
+        val resolvedQueue = SalaryAdvanceContract.resolveDefaultQueue(ctx, preferredQueue)
+        val canCreate = SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(ctx)
+        val activeManagedProjects = ctx.activeManagedProjects
+        val defaultManagedProject = activeManagedProjects.firstOrNull { it.hasActiveAccountant }
+            ?: activeManagedProjects.firstOrNull()
+        val initialManagedProjectId = defaultManagedProject?.projectId.orEmpty()
+        val queueProjects = SalaryAdvanceContract.projectsForQueue(ctx, resolvedQueue)
+        val resolvedTab = if (!canCreate || resolvedQueue != "PM" || initialTab.equals("LIST", ignoreCase = true)) {
+            "LIST"
+        } else {
+            "CREATE"
+        }
+
+        _salaryAdvanceActiveQueue.value = resolvedQueue
+        _salaryAdvanceWorkspaceTab.value = resolvedTab
         _salaryAdvanceWorkerEligibilityFilter.value = "ALL"
         _salaryAdvanceWorkerPickerExpanded.value = true
-        _salaryAdvanceSelectedProjectId.value = initialProjectId
+        _salaryAdvanceSelectedProjectId.value = initialManagedProjectId
         _salaryAdvanceWorkerSearch.value = ""
         _salaryAdvanceSelectedWorkerId.value = ""
         _salaryAdvancePaymentMethod.value = ""
@@ -9169,9 +9416,11 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceWorkers.value = emptyList()
         _salaryAdvanceWorkersHasMore.value = false
         _salaryAdvanceWorkersNextCursor.value = null
-        _salaryAdvanceListProjectFilter.value = if (activeProjects.size == 1) initialProjectId else "ALL"
+        _salaryAdvanceListProjectFilter.value =
+            if (queueProjects.size == 1) queueProjects.first().projectId else "ALL"
         _salaryAdvanceListStateFilter.value = "ALL"
         _salaryAdvanceListEvidenceFilter.value = "ALL"
+        _salaryAdvanceListCreatorFilter.value = "ALL"
         _salaryAdvanceListSearch.value = ""
         _salaryAdvanceSelectedRequestId.value = null
         _salaryAdvanceActiveDetail.value = null
@@ -9183,13 +9432,29 @@ class MiniBiViewModel internal constructor(
         salaryAdvanceLastSubmittedFingerprint = null
         _salaryAdvanceDialogOpen.value = true
 
-        if (initialProjectId.isNotBlank()) {
+        if (canCreate && initialManagedProjectId.isNotBlank() && resolvedTab == "CREATE") {
             loadSalaryAdvanceProjectWorkers(
-                projectId = initialProjectId,
+                projectId = initialManagedProjectId,
                 search = "",
                 cursor = null,
                 append = false
             )
+        }
+        loadSalaryAdvanceRequests(append = false)
+    }
+
+    fun selectSalaryAdvanceQueue(queue: String) {
+        val ctx = _salaryAdvanceContext.value ?: return
+        val cleanQueue = queue.trim().uppercase(Locale.ROOT)
+        if (cleanQueue !in SalaryAdvanceContract.availableQueues(ctx)) return
+        if (_salaryAdvanceActiveQueue.value == cleanQueue && _salaryAdvanceRequests.value.isNotEmpty()) return
+        _salaryAdvanceActiveQueue.value = cleanQueue
+        val queueProjects = SalaryAdvanceContract.projectsForQueue(ctx, cleanQueue)
+        _salaryAdvanceListProjectFilter.value =
+            if (queueProjects.size == 1) queueProjects.first().projectId else "ALL"
+        _salaryAdvanceListCreatorFilter.value = "ALL"
+        if (cleanQueue != "PM" && _salaryAdvanceWorkspaceTab.value == "CREATE") {
+            _salaryAdvanceWorkspaceTab.value = "LIST"
         }
         loadSalaryAdvanceRequests(append = false)
     }
@@ -9199,6 +9464,7 @@ class MiniBiViewModel internal constructor(
             _salaryAdvanceCreateSubmitting.value ||
             _salaryAdvanceMessageSubmitting.value ||
             _salaryAdvanceActionSubmitting.value ||
+            _salaryAdvanceEvidenceReviewSubmitting.value ||
             _salaryAdvanceEvidenceUploading.value
         ) {
             return
@@ -9220,8 +9486,24 @@ class MiniBiViewModel internal constructor(
     fun switchSalaryAdvanceWorkspaceTab(tab: String) {
         val clean = tab.trim().uppercase(Locale.ROOT)
         if (clean !in setOf("CREATE", "LIST", "DETAIL")) return
+        if (clean == "CREATE" && !SalaryAdvanceContract.canShowPmSalaryAdvanceEntry(_salaryAdvanceContext.value)) {
+            return
+        }
         _salaryAdvanceWorkspaceTab.value = clean
-        if (clean == "LIST" && _salaryAdvanceRequests.value.isEmpty() && !_salaryAdvanceRequestsLoading.value) {
+        if (clean == "CREATE") {
+            if (_salaryAdvanceActiveQueue.value != "PM") {
+                _salaryAdvanceActiveQueue.value = "PM"
+            }
+            val projectId = _salaryAdvanceSelectedProjectId.value
+            if (projectId.isNotBlank() && _salaryAdvanceWorkers.value.isEmpty() && !_salaryAdvanceWorkersLoading.value) {
+                loadSalaryAdvanceProjectWorkers(
+                    projectId = projectId,
+                    search = _salaryAdvanceWorkerSearch.value.trim(),
+                    cursor = null,
+                    append = false
+                )
+            }
+        } else if (clean == "LIST" && _salaryAdvanceRequests.value.isEmpty() && !_salaryAdvanceRequestsLoading.value) {
             loadSalaryAdvanceRequests(append = false)
         }
     }
@@ -9557,6 +9839,15 @@ class MiniBiViewModel internal constructor(
         loadSalaryAdvanceRequests(append = false)
     }
 
+    fun updateSalaryAdvanceListCreatorFilter(creatorUserId: String) {
+        val clean = creatorUserId.trim().let {
+            if (it.isEmpty() || it.equals("ALL", ignoreCase = true)) "ALL" else it
+        }
+        if (_salaryAdvanceListCreatorFilter.value == clean) return
+        _salaryAdvanceListCreatorFilter.value = clean
+        loadSalaryAdvanceRequests(append = false)
+    }
+
     fun updateSalaryAdvanceListSearch(search: String) {
         val clean = search.replace("\n", " ").replace("\r", " ").take(120)
         _salaryAdvanceListSearch.value = clean
@@ -9590,18 +9881,21 @@ class MiniBiViewModel internal constructor(
             _salaryAdvanceRequestsError.value = null
         }
 
+        val activeQueue = _salaryAdvanceActiveQueue.value
         val projectFilter = _salaryAdvanceListProjectFilter.value
         val stateFilter = _salaryAdvanceListStateFilter.value
         val evidenceFilter = _salaryAdvanceListEvidenceFilter.value
+        val creatorFilter = _salaryAdvanceListCreatorFilter.value
         val search = _salaryAdvanceListSearch.value
 
         salaryAdvanceRequestsFetchJob = viewModelScope.launch {
             try {
                 val res = repository.salaryAdvanceService.listRequests(
-                    queue = "PM",
+                    queue = activeQueue,
                     projectFilter = projectFilter,
                     requestStateFilter = stateFilter,
                     evidenceStateFilter = evidenceFilter,
+                    createdByUserId = creatorFilter.takeIf { !it.equals("ALL", ignoreCase = true) },
                     search = search.trim().ifEmpty { null },
                     cursor = if (isAppend) cursor else null,
                     pageSize = 25,
@@ -9618,7 +9912,11 @@ class MiniBiViewModel internal constructor(
                 _salaryAdvanceRequestsHasMore.value = res.hasMore
                 _salaryAdvanceRequestsNextCursor.value = res.nextCursor
                 if (res.badgeCount != null) {
-                    _salaryAdvancePmBadgeCount.value = res.badgeCount
+                    when (activeQueue) {
+                        "ACCOUNTANT" -> _salaryAdvanceAccountantBadgeCount.value = res.badgeCount
+                        "SUPERVISORY" -> _salaryAdvanceSupervisoryBadgeCount.value = res.badgeCount
+                        else -> _salaryAdvancePmBadgeCount.value = res.badgeCount
+                    }
                 }
             } catch (e: BackendApiException) {
                 if (token != salaryAdvanceRequestsFetchToken) return@launch
@@ -9655,6 +9953,7 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceSelectedEvidenceVersion.value = null
         salaryAdvanceMessageIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-msg")
         salaryAdvanceActionIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-act")
+        salaryAdvanceEvidenceReviewIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-rev")
         salaryAdvanceEvidenceReserveKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res")
         salaryAdvanceEvidenceFinalizeKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
         loadSalaryAdvanceRequestDetail(cleanId)
@@ -9780,12 +10079,31 @@ class MiniBiViewModel internal constructor(
     }
 
     fun submitSalaryAdvanceTransitionAction(action: String, noteOverride: String? = null) {
-        if (_salaryAdvanceActionSubmitting.value) return
+        if (_salaryAdvanceActionSubmitting.value || _salaryAdvanceEvidenceReviewSubmitting.value) return
         val detail = _salaryAdvanceActiveDetail.value ?: return
         val cleanAction = action.trim().uppercase(Locale.ROOT)
         val note = (noteOverride ?: _salaryAdvanceActionNoteDraft.value).trim()
 
         when (cleanAction) {
+            "APPROVE" -> {
+                if (!detail.request.allowedActions.canApprove) return
+            }
+            "REQUEST_INFO" -> {
+                if (!detail.request.allowedActions.canRequestInfo) return
+                if (note.isEmpty()) {
+                    _salaryAdvanceDetailError.value =
+                        "Vui lòng nhập nội dung yêu cầu bổ sung thông tin gửi QLDA."
+                    return
+                }
+            }
+            "MARK_HANDLED_EXTERNALLY" -> {
+                if (!detail.request.allowedActions.canMarkHandledExternally) return
+                if (note.isEmpty()) {
+                    _salaryAdvanceDetailError.value =
+                        "Vui lòng nhập ghi chú khi đánh dấu xử lý ngoài hệ thống."
+                    return
+                }
+            }
             "PROVIDE_INFO" -> {
                 if (!detail.request.allowedActions.canProvideInfo) return
                 if (note.isEmpty()) {
@@ -9797,11 +10115,23 @@ class MiniBiViewModel internal constructor(
             "WITHDRAW" -> {
                 if (!detail.request.allowedActions.canWithdraw) return
             }
+            "CONFIRM_DISBURSED" -> {
+                if (!detail.request.canConfirmDisbursed) return
+            }
+            "REJECT" -> {
+                if (!detail.request.allowedActions.canReject) return
+                if (note.isEmpty()) {
+                    _salaryAdvanceDetailError.value =
+                        "Vui lòng nhập lý do từ chối / hủy yêu cầu ứng lương."
+                    return
+                }
+            }
             else -> return
         }
 
         val reqId = detail.request.requestId
         val expectedVersion = detail.request.version
+        val wasApprovedBeforeAction = detail.request.requestState.equals("APPROVED", ignoreCase = true)
         val key = salaryAdvanceActionIdempotencyKey
 
         _salaryAdvanceDetailError.value = null
@@ -9822,10 +10152,18 @@ class MiniBiViewModel internal constructor(
                 applyUpdatedSalaryAdvanceDetail(updated)
                 loadSalaryAdvanceRequests(append = false)
                 showBanner(
-                    if (cleanAction == "WITHDRAW") {
-                        "Đã rút yêu cầu ứng lương."
-                    } else {
-                        "Đã gửi bổ sung thông tin cho Kế toán."
+                    when (cleanAction) {
+                        "APPROVE" -> "Đã chấp thuận yêu cầu ứng lương."
+                        "REQUEST_INFO" -> "Đã gửi yêu cầu bổ sung thông tin cho QLDA."
+                        "MARK_HANDLED_EXTERNALLY" -> "Đã đánh dấu yêu cầu xử lý ngoài hệ thống."
+                        "WITHDRAW" -> "Đã rút yêu cầu ứng lương."
+                        "CONFIRM_DISBURSED" -> "Đã xác nhận chi tiền ứng lương."
+                        "REJECT" -> if (wasApprovedBeforeAction) {
+                            "Đã hủy đơn ứng lương."
+                        } else {
+                            "Đã từ chối yêu cầu ứng lương."
+                        }
+                        else -> "Đã gửi bổ sung thông tin cho Kế toán."
                     }
                 )
             } catch (e: BackendApiException) {
@@ -9843,6 +10181,81 @@ class MiniBiViewModel internal constructor(
                     SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE")
             } finally {
                 _salaryAdvanceActionSubmitting.value = false
+            }
+        }
+    }
+
+    fun submitSalaryAdvanceEvidenceReview(decision: String, noteOverride: String? = null) {
+        if (_salaryAdvanceEvidenceReviewSubmitting.value || _salaryAdvanceActionSubmitting.value) return
+        val detail = _salaryAdvanceActiveDetail.value ?: return
+        if (!detail.request.allowedActions.canReviewEvidence) return
+        val currentEv = detail.request.currentEvidence ?: return
+        val cleanDecision = decision.trim().uppercase(Locale.ROOT)
+        if (cleanDecision !in setOf("REVIEWED", "RETAKE_REQUIRED")) return
+        val cleanNote = noteOverride?.trim().orEmpty()
+        if (cleanDecision == "RETAKE_REQUIRED" && cleanNote.isEmpty()) {
+            _salaryAdvanceEvidenceError.value =
+                "Vui lòng nhập lý do yêu cầu QLDA chụp / gửi lại ảnh chứng từ."
+            return
+        }
+        val cleanKind = currentEv.evidenceKind.trim().uppercase(Locale.ROOT).ifEmpty { "CASH_HANDOVER_PHOTO" }
+        val portrait = detail.request.workerPortrait
+        if (cleanKind == "CASH_HANDOVER_PHOTO" && cleanDecision == "REVIEWED" && portrait == null) {
+            _salaryAdvanceEvidenceError.value =
+                SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_WORKER_PORTRAIT_MISSING")
+            return
+        }
+
+        val reqId = detail.request.requestId
+        val expectedVersion = detail.request.version
+        val evidenceVersion = currentEv.evidenceVersion
+        val expectedPortraitDocId = portrait?.documentId
+        val expectedPortraitVersion = portrait?.version
+        val key = salaryAdvanceEvidenceReviewIdempotencyKey
+
+        _salaryAdvanceDetailError.value = null
+        _salaryAdvanceEvidenceError.value = null
+        _salaryAdvanceConflictBanner.value = null
+        _salaryAdvanceEvidenceReviewSubmitting.value = true
+
+        viewModelScope.launch {
+            try {
+                val updated = repository.salaryAdvanceService.reviewEvidence(
+                    requestId = reqId,
+                    expectedVersion = expectedVersion,
+                    evidenceVersion = evidenceVersion,
+                    evidenceKind = cleanKind,
+                    expectedWorkerPortraitDocumentId = expectedPortraitDocId,
+                    expectedWorkerPortraitVersion = expectedPortraitVersion,
+                    decision = cleanDecision,
+                    note = cleanNote.ifEmpty { null },
+                    idempotencyKey = key
+                )
+                salaryAdvanceEvidenceReviewIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-rev")
+                applyUpdatedSalaryAdvanceDetail(updated)
+                loadSalaryAdvanceRequests(append = false)
+                showBanner(
+                    if (cleanDecision == "REVIEWED") {
+                        "Đã xác nhận đối chiếu chứng từ nhận tiền."
+                    } else {
+                        "Đã gửi yêu cầu QLDA chụp / tải lại ảnh chứng từ."
+                    }
+                )
+            } catch (e: BackendApiException) {
+                if (SalaryAdvanceContract.isConflictError(e.statusCode, e.backendCode)) {
+                    salaryAdvanceEvidenceReviewIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-rev")
+                    _salaryAdvanceConflictBanner.value = e.message
+                    loadSalaryAdvanceRequestDetail(reqId)
+                    loadSalaryAdvanceRequests(append = false)
+                } else {
+                    _salaryAdvanceEvidenceError.value = e.message
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                _salaryAdvanceEvidenceError.value =
+                    SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE")
+            } finally {
+                _salaryAdvanceEvidenceReviewSubmitting.value = false
             }
         }
     }
@@ -10622,14 +11035,25 @@ class MiniBiViewModel internal constructor(
         val actor = resolveSessionActor(actorOverride) ?: return
         val guard = captureMutationSessionGuard()
         val liveContext = _recruitmentPostContext.value
+        val resolvedCustomerName = content.general.customerName.trim().ifEmpty {
+            liveContext?.managedProjects
+                ?.firstOrNull { it.projectId == projectId.trim() }
+                ?.displayName
+                ?.trim()
+                .orEmpty()
+                .ifEmpty { projectId.trim() }
+        }
         val effectiveContent = if (liveContext?.hasActorPhoneField == true) {
             val dbPhone = liveContext.actorPhone?.trim().orEmpty()
-            if (dbPhone.isEmpty()) {
-                _recruitmentPostMutationError.value =
-                    RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
-                return
-            }
-            content.copy(general = content.general.copy(managerPhone = dbPhone))
+            val resolvedPhone = dbPhone.ifEmpty { RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE }
+            content.copy(
+                general = content.general.copy(
+                    customerName = resolvedCustomerName,
+                    managerPhone = resolvedPhone
+                )
+            )
+        } else if (resolvedCustomerName != content.general.customerName) {
+            content.copy(general = content.general.copy(customerName = resolvedCustomerName))
         } else {
             content
         }
@@ -10686,8 +11110,22 @@ class MiniBiViewModel internal constructor(
         val actor = resolveSessionActor(actorOverride) ?: return
         val guard = captureMutationSessionGuard()
         val cleanBriefId = briefId.trim()
+        val effectiveContent = if (content.general.customerName.trim().isEmpty()) {
+            val existingPost = _selectedRecruitmentPostDetail.value?.takeIf { it.briefId == cleanBriefId }
+                ?: _myRecruitmentPosts.value.firstOrNull { it.briefId == cleanBriefId }
+                ?: _recruitmentPosts.value.firstOrNull { it.briefId == cleanBriefId }
+            val fallbackCustomerName = existingPost?.project?.displayName?.trim().orEmpty()
+                .ifEmpty { existingPost?.general?.customerName?.trim().orEmpty() }
+            if (fallbackCustomerName.isNotEmpty()) {
+                content.copy(general = content.general.copy(customerName = fallbackCustomerName))
+            } else {
+                content
+            }
+        } else {
+            content
+        }
         val fingerprint = try {
-            val body = RecruitmentPostContract.buildUpdateBody(expectedVersion, content)
+            val body = RecruitmentPostContract.buildUpdateBody(expectedVersion, effectiveContent)
             "update|$cleanBriefId|${body.toString()}"
         } catch (e: BackendApiException) {
             _recruitmentPostMutationError.value = e.message
@@ -10703,7 +11141,7 @@ class MiniBiViewModel internal constructor(
                 val res = repository.recruitmentPostService.updateRecruitmentPost(
                     briefId = cleanBriefId,
                     expectedVersion = expectedVersion,
-                    content = content,
+                    content = effectiveContent,
                     idempotencyKey = idempotencyKey
                 )
                 if (!isMutationSessionStillValid(guard)) return@launch
@@ -11641,6 +12079,16 @@ class MiniBiViewModel internal constructor(
         _crmAccessError.value = null
         _crmNotifications.value = emptyList()
         _crmNotificationUnreadCount.value = 0
+        myAssetsFetchJob?.cancel()
+        assetNotificationsJob?.cancel()
+        _myAssetsSheetOpen.value = false
+        _myAssetsActiveTab.value = "ACTIVE"
+        _myAssetHoldings.value = null
+        _myAssetsLoading.value = false
+        _myAssetsError.value = null
+        _myAssetsAcknowledgingHoldingId.value = null
+        _assetNotifications.value = emptyList()
+        _assetNotificationUnreadCount.value = 0
         _crmActiveHubTab.value = "leads"
         _crmCatalogs.value = CrmCatalogs()
         _crmLeadsFilter.value = CrmLeadsFilterState()
@@ -11666,6 +12114,7 @@ class MiniBiViewModel internal constructor(
         pendingCrmDialSession = null
         _activeCrmQuickLogTarget.value = null
         stickyCrmIdempotencyKeys.clear()
+        assetAcknowledgeIdempotencyKeys.clear()
         stopCrmInboxListForegroundPolling()
         stopCrmInboxThreadForegroundPolling()
         crmInboxListJob?.cancel()
@@ -12239,6 +12688,197 @@ class MiniBiViewModel internal constructor(
         }
         if (_crmNotificationUnreadCount.value > 0) {
             markAllCrmNotificationsRead()
+        }
+        if (_assetNotificationUnreadCount.value > 0) {
+            markAllAssetNotificationsRead()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Asset Handover ("Tài sản của tôi") & Asset Notifications (Migration #386)
+    // -------------------------------------------------------------------------
+
+    fun openMyAssetsSheet(initialTab: String = "ACTIVE") {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val normalizedTab = initialTab.trim().uppercase(Locale.ROOT).let {
+            if (it in setOf("ACTIVE", "HISTORY", "NOTIFICATIONS")) it else "ACTIVE"
+        }
+        _myAssetsActiveTab.value = normalizedTab
+        _myAssetsError.value = null
+        _myAssetsSheetOpen.value = true
+        loadMyAssetsAndNotifications(actorOverride = actor)
+    }
+
+    fun closeMyAssetsSheet() {
+        if (_myAssetsAcknowledgingHoldingId.value != null) return
+        _myAssetsSheetOpen.value = false
+        _myAssetsError.value = null
+    }
+
+    fun selectMyAssetsTab(tab: String) {
+        val clean = tab.trim().uppercase(Locale.ROOT)
+        if (clean in setOf("ACTIVE", "HISTORY", "NOTIFICATIONS")) {
+            _myAssetsActiveTab.value = clean
+        }
+    }
+
+    fun loadAssetNotifications(actorOverride: AppActor? = null) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++assetNotificationsToken
+        assetNotificationsJob?.cancel()
+        assetNotificationsJob = viewModelScope.launch {
+            try {
+                val page = repository.assetHoldingsService.fetchNotifications(
+                    limit = 30,
+                    clearSessionOn401 = false
+                )
+                if (assetNotificationsToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _assetNotifications.value = page.items
+                    _assetNotificationUnreadCount.value = page.unreadCount
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    fun loadMyAssetsAndNotifications(actorOverride: AppActor? = null) {
+        val actor = resolveSessionActor(actorOverride) ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        val token = ++myAssetsFetchToken
+        myAssetsFetchJob?.cancel()
+        _myAssetsLoading.value = true
+        _myAssetsError.value = null
+        myAssetsFetchJob = viewModelScope.launch {
+            try {
+                val holdings = repository.assetHoldingsService.fetchPersonHoldings()
+                if (myAssetsFetchToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                _myAssetHoldings.value = holdings
+                _homeSummary.value?.let { cur ->
+                    _homeSummary.value = cur.copy(myAssetsSummary = holdings.summary)
+                }
+                val notifPage = runCatching {
+                    repository.assetHoldingsService.fetchNotifications(limit = 30, clearSessionOn401 = false)
+                }.onFailure { it.rethrowIfCancelled() }.getOrNull()
+                if (notifPage != null && myAssetsFetchToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _assetNotifications.value = notifPage.items
+                    _assetNotificationUnreadCount.value = notifPage.unreadCount
+                }
+            } catch (e: BackendApiException) {
+                if (myAssetsFetchToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                _myAssetsError.value = e.message
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (myAssetsFetchToken != token || !isSessionValid(expectedGen, expectedActorId)) return@launch
+                _myAssetsError.value = "Không thể tải danh sách tài sản của tôi."
+            } finally {
+                if (myAssetsFetchToken == token && isSessionValid(expectedGen, expectedActorId)) {
+                    _myAssetsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun acknowledgeAssetHolding(item: PersonAssetHoldingItem) {
+        if (_myAssetsAcknowledgingHoldingId.value != null) return
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val sessionGuard = captureMutationSessionGuard()
+        val stickyKey = "${item.holdingId.trim()}:${item.version}"
+        val idempotencyKey = assetAcknowledgeIdempotencyKeys.getOrPut(stickyKey) {
+            UUID.randomUUID().toString()
+        }
+        _myAssetsAcknowledgingHoldingId.value = item.holdingId
+        _myAssetsError.value = null
+        viewModelScope.launch {
+            try {
+                repository.assetHoldingsService.acknowledgeHolding(
+                    assetId = item.assetId,
+                    holdingId = item.holdingId,
+                    expectedVersion = item.version,
+                    idempotencyKey = idempotencyKey
+                )
+                assetAcknowledgeIdempotencyKeys.remove(stickyKey)
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                val label = listOfNotNull(
+                    item.displayName.takeIf { it.isNotBlank() },
+                    item.assetCode.takeIf { it.isNotBlank() }?.let { "($it)" }
+                ).joinToString(" ").ifBlank { "tài sản" }
+                showBanner("Đã xác nhận nhận bàn giao $label.")
+                loadMyAssetsAndNotifications(actorOverride = actor)
+                loadHomeSummary(fresh = true, actorOverride = actor)
+            } catch (e: BackendApiException) {
+                if (e.kind != BackendFailureKind.NETWORK && e.kind != BackendFailureKind.SERVER_UNAVAILABLE) {
+                    assetAcknowledgeIdempotencyKeys.remove(stickyKey)
+                }
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                _myAssetsError.value = e.message
+                showBanner(e.message, isError = true)
+                if (e.statusCode == 409 || e.kind == BackendFailureKind.CONFLICT) {
+                    loadMyAssetsAndNotifications(actorOverride = actor)
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (!isMutationSessionStillValid(sessionGuard)) return@launch
+                val msg = e.message ?: "Không thể xác nhận nhận bàn giao tài sản."
+                _myAssetsError.value = msg
+                showBanner(msg, isError = true)
+            } finally {
+                if (isMutationSessionStillValid(sessionGuard)) {
+                    _myAssetsAcknowledgingHoldingId.value = null
+                }
+            }
+        }
+    }
+
+    fun markAssetNotificationRead(notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                repository.assetHoldingsService.markNotificationsRead(
+                    notificationId = cleanId,
+                    markAll = false
+                )
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                _assetNotifications.value = _assetNotifications.value.map { item ->
+                    if (item.notificationId == cleanId) item.copy(isRead = true) else item
+                }
+                _assetNotificationUnreadCount.value = _assetNotifications.value.count { !it.isRead }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+            }
+        }
+    }
+
+    fun markAllAssetNotificationsRead() {
+        val actor = currentActor.value ?: return
+        if (actor.isPartner) return
+        val expectedGen = bindActorGeneration(actor)
+        val expectedActorId = actor.appUserId
+        viewModelScope.launch {
+            try {
+                repository.assetHoldingsService.markNotificationsRead(markAll = true)
+                if (!isSessionValid(expectedGen, expectedActorId)) return@launch
+                _assetNotifications.value = _assetNotifications.value.map { it.copy(isRead = true) }
+                _assetNotificationUnreadCount.value = 0
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                showBanner(
+                    (e as? BackendApiException)?.message ?: "Không thể đánh dấu đã đọc thông báo tài sản.",
+                    isError = true
+                )
+            }
         }
     }
 

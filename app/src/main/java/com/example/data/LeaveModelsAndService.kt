@@ -237,6 +237,16 @@ data class LeaveRequestDraftEvaluation(
 )
 
 object LeaveContract {
+    val APPROVAL_SKIP_REASON_LABELS: Map<String, String> = mapOf(
+        "SELF_REQUESTER_IS_APPROVER" to "Người đề xuất là cấp duyệt bước này"
+    )
+
+    fun formatApprovalSkipReasonVi(code: String?): String {
+        val clean = code?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (clean.isEmpty()) return ""
+        return APPROVAL_SKIP_REASON_LABELS[clean] ?: clean
+    }
+
     val SESSION_CODES = listOf("FULL", "AM", "PM")
     val LEAVE_TYPES = listOf(
         "ANNUAL",

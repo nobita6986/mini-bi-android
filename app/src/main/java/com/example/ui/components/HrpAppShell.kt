@@ -39,8 +39,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -279,9 +281,15 @@ fun <T> HrpShellDrawerSheet(
     onSelectTheme: (String) -> Unit,
     onLogout: () -> Unit,
     onChangePassword: (() -> Unit)? = null,
+    onOpenSalaryAdvance: (() -> Unit)? = null,
+    salaryAdvanceActionCount: Int = 0,
+    onOpenMyAssets: (() -> Unit)? = null,
+    myAssetsUnacknowledgedCount: Int = 0,
     hapticFeedback: HapticFeedback? = null,
     drawerBadgeTestTag: String = "drawer_brand_badge",
     drawerItemTestTagPrefix: String = "drawer_item_",
+    salaryAdvanceTestTag: String = "drawer_salary_advance_button",
+    myAssetsTestTag: String = "drawer_my_assets_button",
     changePasswordTestTag: String = "drawer_change_password_button",
     logoutTestTag: String = "drawer_logout_button"
 ) {
@@ -494,6 +502,90 @@ fun <T> HrpShellDrawerSheet(
                 .testTag("drawer_sticky_footer")
         ) {
             HorizontalDivider(color = SemanticColors.SurfaceBorder)
+
+            if (onOpenSalaryAdvance != null) {
+                NavigationDrawerItem(
+                    label = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Ứng lương NLĐ",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (salaryAdvanceActionCount > 0) {
+                                HrpStatusBadge(
+                                    text = "$salaryAdvanceActionCount cần xử lý",
+                                    containerColor = SemanticColors.WarningBg,
+                                    contentColor = SemanticColors.WarningText
+                                )
+                            }
+                        }
+                    },
+                    selected = false,
+                    onClick = {
+                        HrpHaptics.tick(hapticFeedback)
+                        onOpenSalaryAdvance()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Payments,
+                            contentDescription = "Ứng lương NLĐ",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .height(48.dp)
+                        .testTag(salaryAdvanceTestTag)
+                )
+            }
+
+            if (onOpenMyAssets != null) {
+                NavigationDrawerItem(
+                    label = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Tài sản của tôi",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (myAssetsUnacknowledgedCount > 0) {
+                                HrpStatusBadge(
+                                    text = "$myAssetsUnacknowledgedCount chờ ký nhận",
+                                    containerColor = SemanticColors.WarningBg,
+                                    contentColor = SemanticColors.WarningText
+                                )
+                            }
+                        }
+                    },
+                    selected = false,
+                    onClick = {
+                        HrpHaptics.tick(hapticFeedback)
+                        onOpenMyAssets()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Inventory2,
+                            contentDescription = "Tài sản của tôi",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .height(48.dp)
+                        .testTag(myAssetsTestTag)
+                )
+            }
 
             if (onChangePassword != null) {
                 NavigationDrawerItem(
