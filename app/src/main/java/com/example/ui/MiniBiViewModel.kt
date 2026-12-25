@@ -11035,14 +11035,25 @@ class MiniBiViewModel internal constructor(
         val actor = resolveSessionActor(actorOverride) ?: return
         val guard = captureMutationSessionGuard()
         val liveContext = _recruitmentPostContext.value
+        val resolvedCustomerName = content.general.customerName.trim().ifEmpty {
+            liveContext?.managedProjects
+                ?.firstOrNull { it.projectId == projectId.trim() }
+                ?.displayName
+                ?.trim()
+                .orEmpty()
+                .ifEmpty { projectId.trim() }
+        }
         val effectiveContent = if (liveContext?.hasActorPhoneField == true) {
             val dbPhone = liveContext.actorPhone?.trim().orEmpty()
-            if (dbPhone.isEmpty()) {
-                _recruitmentPostMutationError.value =
-                    RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
-                return
-            }
-            content.copy(general = content.general.copy(managerPhone = dbPhone))
+            val resolvedPhone = dbPhone.ifEmpty { RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE }
+            content.copy(
+                general = content.general.copy(
+                    customerName = resolvedCustomerName,
+                    managerPhone = resolvedPhone
+                )
+            )
+        } else if (resolvedCustomerName != content.general.customerName) {
+            content.copy(general = content.general.copy(customerName = resolvedCustomerName))
         } else {
             content
         }
@@ -11099,8 +11110,22 @@ class MiniBiViewModel internal constructor(
         val actor = resolveSessionActor(actorOverride) ?: return
         val guard = captureMutationSessionGuard()
         val cleanBriefId = briefId.trim()
+        val effectiveContent = if (content.general.customerName.trim().isEmpty()) {
+            val existingPost = _selectedRecruitmentPostDetail.value?.takeIf { it.briefId == cleanBriefId }
+                ?: _myRecruitmentPosts.value.firstOrNull { it.briefId == cleanBriefId }
+                ?: _recruitmentPosts.value.firstOrNull { it.briefId == cleanBriefId }
+            val fallbackCustomerName = existingPost?.project?.displayName?.trim().orEmpty()
+                .ifEmpty { existingPost?.general?.customerName?.trim().orEmpty() }
+            if (fallbackCustomerName.isNotEmpty()) {
+                content.copy(general = content.general.copy(customerName = fallbackCustomerName))
+            } else {
+                content
+            }
+        } else {
+            content
+        }
         val fingerprint = try {
-            val body = RecruitmentPostContract.buildUpdateBody(expectedVersion, content)
+            val body = RecruitmentPostContract.buildUpdateBody(expectedVersion, effectiveContent)
             "update|$cleanBriefId|${body.toString()}"
         } catch (e: BackendApiException) {
             _recruitmentPostMutationError.value = e.message
@@ -11116,7 +11141,7 @@ class MiniBiViewModel internal constructor(
                 val res = repository.recruitmentPostService.updateRecruitmentPost(
                     briefId = cleanBriefId,
                     expectedVersion = expectedVersion,
-                    content = content,
+                    content = effectiveContent,
                     idempotencyKey = idempotencyKey
                 )
                 if (!isMutationSessionStillValid(guard)) return@launch

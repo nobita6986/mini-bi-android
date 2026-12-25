@@ -364,6 +364,7 @@ object RecruitmentPostContract {
     const val AGE_MAX = 70
     const val MAX_EXPECTED_HEADCOUNT = 1_000_000
     const val UNPROVIDED_LABEL = "Chưa cung cấp"
+    const val DEFAULT_SUPPORT_HOTLINE = "0366 060 116"
 
     internal val UUID_PATTERN = Regex(
         "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"

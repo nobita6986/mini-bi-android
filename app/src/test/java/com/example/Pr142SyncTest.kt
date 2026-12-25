@@ -6,7 +6,11 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -31,11 +35,27 @@ import com.example.data.LeaveContract
 import com.example.data.MiniBiDatabase
 import com.example.data.MiniBiRepository
 import com.example.data.NewWorkerEntryDraft
+import com.example.data.RecruitmentPostCandidateSection
+import com.example.data.RecruitmentPostCompensationSection
+import com.example.data.RecruitmentPostContentInput
+import com.example.data.RecruitmentPostContext
+import com.example.data.RecruitmentPostContextIndustrialParkOption
+import com.example.data.RecruitmentPostContextLaborTypeOption
+import com.example.data.RecruitmentPostContextProvinceOption
+import com.example.data.RecruitmentPostContract
+import com.example.data.RecruitmentPostDocumentsSection
+import com.example.data.RecruitmentPostGeneralInput
+import com.example.data.RecruitmentPostProjectSummary
 import com.example.data.SalaryAdvanceContract
 import com.example.data.StagedDocumentRef
 import com.example.ui.MiniBiViewModel
+import com.example.ui.components.HrpImageLightboxTransformState
+import com.example.ui.components.HrpZoomableImageLightboxDialog
 import com.example.ui.screens.MyAssetsBottomSheet
 import com.example.ui.screens.MyAssetsHomeSummaryCard
+import com.example.ui.screens.RecruitmentPostDetailDialog
+import com.example.ui.screens.RecruitmentPostEditorDialog
+import com.example.ui.screens.RecruitmentPostEditorMode
 import com.example.ui.screens.WorkerEntryDetailDialog
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.runBlocking
@@ -1437,5 +1457,441 @@ class Pr142SyncTest {
             "Người đề xuất là cấp duyệt bước này",
             HomeContract.formatApprovalSkipReasonVi("SELF_REQUESTER_IS_APPROVER")
         )
+    }
+
+    // =========================================================================
+    // BI PR #145: Simplified Recruitment Post Form, Hotline Fallback & Lightbox
+    // =========================================================================
+
+    private fun samplePr145PostJson(
+        briefId: String,
+        projectId: String = "PRJ_LUX",
+        projectDisplayName: String = "Dự án Điện tử Luxshare",
+        customerName: String = "Dự án Điện tử Luxshare",
+        managerPhone: String = RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE
+    ): String = """
+        {
+          "brief_id": "$briefId",
+          "version": 1,
+          "status": "PUBLISHED",
+          "project": {"project_id": "$projectId", "display_name": "$projectDisplayName"},
+          "industrial_park": {"industrial_park_id": "20000000-0000-4000-8000-000000000001", "industrial_park_code": "KCN_VSIP", "display_name": "KCN VSIP", "active": true},
+          "province": {"province_id": "10000000-0000-4000-8000-000000000001", "province_code": "BN", "display_name": "Bắc Ninh"},
+          "published_at": "2026-12-25T08:00:00Z",
+          "updated_at": "2026-12-25T08:30:00Z",
+          "withdrawn_at": null,
+          "created_by_display_name": "Nguyễn QLDA",
+          "updated_by_display_name": "Nguyễn QLDA",
+          "withdrawn_by_display_name": null,
+          "general": {
+            "customer_name": "$customerName",
+            "investment_origin": null,
+            "manufacturing_industry": "Điện tử",
+            "job_description": "Lắp ráp linh kiện điện tử",
+            "environment_types": ["CLEAN_ROOM"],
+            "work_postures": ["SITTING"],
+            "shift_pattern": "TWO_SHIFTS",
+            "shift_details": null,
+            "manager_name": "Nguyễn QLDA",
+            "manager_phone": "$managerPhone",
+            "labor_types": [{"labor_type_key": "SEASONAL", "display_name": "Thời vụ"}],
+            "supply_schedule_text": null,
+            "expected_headcount": 30
+          },
+          "candidate": {
+            "age_min": 18,
+            "age_max": 40,
+            "gender_requirement": "ANY",
+            "education_requirement": "NONE",
+            "experience_required": false,
+            "experience_details": null,
+            "accept_former_customer_workers": true,
+            "entry_assessment_text": null,
+            "other_requirements_text": null
+          },
+          "compensation": {
+            "base_salary_vnd": "7500000",
+            "base_salary_conditions": null,
+            "attendance_bonus_vnd": null,
+            "attendance_bonus_conditions": null,
+            "living_allowance_vnd": null,
+            "living_allowance_conditions": null,
+            "seniority_allowance_vnd": null,
+            "seniority_allowance_conditions": null,
+            "eyesight_allowance_vnd": null,
+            "eyesight_allowance_conditions": null,
+            "other_allowance_text": null,
+            "average_income_min_vnd": null,
+            "average_income_max_vnd": null,
+            "salary_payment_schedule": null,
+            "salary_advance_available": false,
+            "salary_advance_amount_vnd": null,
+            "salary_advance_schedule": null,
+            "weekly_salary_available": false,
+            "weekly_salary_payment_schedule": null,
+            "day_shift_8h_vnd": null,
+            "day_shift_11h_vnd": null,
+            "night_shift_8h_vnd": null,
+            "night_shift_11h_vnd": null,
+            "sunday_day_11h_vnd": null,
+            "sunday_night_11h_vnd": null,
+            "holiday_day_11h_vnd": null,
+            "holiday_night_11h_vnd": null,
+            "ppe_provided": false,
+            "ppe_details": null,
+            "other_benefits": null
+          },
+          "documents": {
+            "require_original_cccd_and_copy": true,
+            "require_certified_resume": false,
+            "require_health_certificate_within_6_months": false,
+            "require_photo_3x4": true,
+            "require_degree_or_certificate": false,
+            "require_social_insurance_book": false,
+            "require_other_documents": false,
+            "other_documents_text": null
+          },
+          "allowed_actions": {
+            "can_edit": true,
+            "can_withdraw": true
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun `pr145 simplifiedRecruitmentForm_hotlineFallbackAndDetailCustomerDedupe`() {
+        val briefCreated = "88888888-1111-4222-8333-444444444401"
+        val userUuid = "cccccccc-1111-4222-8333-444444444403"
+        val createPayloads = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        val updatePayloads = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+
+        val pr145Server = MockWebServer()
+        pr145Server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                val m = request.method.orEmpty()
+                return when {
+                    p.startsWith("/api/auth/session") || p.startsWith("/api/direct-entry/session") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"actor":{"app_user_id":"$userUuid","display_name":"Nguyễn QLDA","capabilities":[],"scopes":[],"allowed_worker_tabs":["managed"]}}"""
+                        )
+                    p.startsWith("/api/recruitment-posts/context") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "ok": true,
+                              "data": {
+                                "can_create": true,
+                                "actor_phone": null,
+                                "managed_projects": [{"project_id": "PRJ_LUX", "display_name": "Dự án Điện tử Luxshare"}],
+                                "filter_projects": [{"project_id": "PRJ_LUX", "display_name": "Dự án Điện tử Luxshare"}],
+                                "provinces": [{"province_id": "10000000-0000-4000-8000-000000000001", "province_code": "BN", "display_name": "Bắc Ninh", "active": true}],
+                                "industrial_parks": [{"industrial_park_id": "20000000-0000-4000-8000-000000000001", "industrial_park_code": "KCN_VSIP", "province_id": "10000000-0000-4000-8000-000000000001", "display_name": "KCN VSIP", "active": true}],
+                                "labor_types": [{"labor_type_key": "SEASONAL", "display_name": "Thời vụ", "active": true}]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    p == "/api/recruitment-posts" && m == "POST" -> {
+                        createPayloads.add(JSONObject(request.body.readUtf8()))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"post":${samplePr145PostJson(briefCreated)},"changed":true,"replayed":false}}"""
+                        )
+                    }
+                    p == "/api/recruitment-posts/$briefCreated" && (m == "PATCH" || m == "PUT") -> {
+                        updatePayloads.add(JSONObject(request.body.readUtf8()))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"post":${samplePr145PostJson(briefCreated)},"changed":true,"replayed":false}}"""
+                        )
+                    }
+                    p.startsWith("/api/recruitment-posts") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"ok":true,"data":{"items":[${samplePr145PostJson(briefCreated)}],"page_size":10,"has_more":false,"next_cursor":null,"snapshot_token":"snap-145"}}"""
+                        )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"items":[],"unread_count":0}}""")
+                }
+            }
+        }
+        pr145Server.start()
+        try {
+            val repo = MiniBiRepository(
+                context = app,
+                database = database,
+                defaultServerUrl = pr145Server.url("/").toString().trimEnd('/'),
+                allowDebugUrlOverride = true,
+                cookieStorageFile = newTempFile("pr145_cookies"),
+                preferencesStorageFile = newTempFile("pr145_prefs.preferences_pb"),
+                cookieCipher = createTestCipher()
+            )
+            seedSessionCookie(repo, pr145Server)
+            val vm = MiniBiViewModel(app, repo)
+            activeViewModels.add(vm)
+            var loops = 0
+            while ((vm.sessionBootstrapping.value || vm.currentActor.value == null) && loops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                loops++
+            }
+            vm.loadRecruitmentPostContext()
+            loops = 0
+            while (vm.recruitmentPostContext.value == null && loops < 300) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10)
+                loops++
+            }
+            val loadedCtx = vm.recruitmentPostContext.value
+            assertNotNull(loadedCtx)
+            assertNull(loadedCtx!!.actorPhone)
+
+            // 1. UI Create with actor_phone == null -> submits 0366 060 116 & project display_name
+            val detailCaseMode = androidx.compose.runtime.mutableStateOf("EDITOR")
+            val sameCustomerItem = RecruitmentPostContract.parseDetailEnvelope(
+                JSONObject(
+                    """{"ok":true,"data":{"post":${
+                        samplePr145PostJson(
+                            briefId = briefCreated,
+                            projectDisplayName = "Dự án Điện tử Luxshare",
+                            customerName = "dự án điện tử luxshare"
+                        )
+                    }}}"""
+                )
+            )
+            val distinctCustomerItem = RecruitmentPostContract.parseDetailEnvelope(
+                JSONObject(
+                    """{"ok":true,"data":{"post":${
+                        samplePr145PostJson(
+                            briefId = briefCreated,
+                            projectDisplayName = "Dự án Điện tử Luxshare",
+                            customerName = "Công ty TNHH Luxshare ICT"
+                        )
+                    }}}"""
+                )
+            )
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    when (detailCaseMode.value) {
+                        "EDITOR" -> RecruitmentPostEditorDialog(
+                            mode = RecruitmentPostEditorMode.CREATE,
+                            context = loadedCtx,
+                            initialPost = null,
+                            defaultManagerName = "Nguyễn QLDA",
+                            viewModel = vm,
+                            onDismiss = {}
+                        )
+                        "DETAIL_SAME" -> RecruitmentPostDetailDialog(
+                            briefId = briefCreated,
+                            item = sameCustomerItem,
+                            loading = false,
+                            error = null,
+                            onRetry = {},
+                            onDismiss = {}
+                        )
+                        "DETAIL_DISTINCT" -> RecruitmentPostDetailDialog(
+                            briefId = briefCreated,
+                            item = distinctCustomerItem,
+                            loading = false,
+                            error = null,
+                            onRetry = {},
+                            onDismiss = {}
+                        )
+                    }
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("recruitment_editor_customer_name").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recruitment_editor_actor_phone_missing_warning").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("recruitment_editor_job_description")
+                .performScrollTo()
+                .performTextReplacement("Lắp ráp linh kiện điện tử phòng sạch")
+            composeTestRule.onNodeWithTag("recruitment_editor_submit_button")
+                .assertIsEnabled()
+                .performClick()
+
+            composeTestRule.waitUntil(timeoutMillis = 5_000) {
+                ShadowLooper.idleMainLooper()
+                createPayloads.isNotEmpty() && !vm.recruitmentPostMutationBusy.value
+            }
+            val createdGeneral = createPayloads.single().getJSONObject("content").getJSONObject("general")
+            assertEquals("0366 060 116", createdGeneral.getString("manager_phone"))
+            assertEquals("Dự án Điện tử Luxshare", createdGeneral.getString("customer_name"))
+
+            // Also verify submitUpdateRecruitmentPost fallback when customerName is blank
+            vm.submitUpdateRecruitmentPost(
+                briefId = briefCreated,
+                expectedVersion = 1,
+                content = RecruitmentPostContentInput(
+                    general = RecruitmentPostGeneralInput(
+                        customerName = "   ",
+                        investmentOrigin = null,
+                        manufacturingIndustry = "Điện tử",
+                        jobDescription = "Cập nhật mô tả công việc",
+                        environmentTypes = listOf("CLEAN_ROOM"),
+                        workPostures = listOf("SITTING"),
+                        shiftPattern = "TWO_SHIFTS",
+                        shiftDetails = null,
+                        managerName = "Nguyễn QLDA",
+                        managerPhone = "0366 060 116",
+                        laborTypeKeys = listOf("SEASONAL"),
+                        supplyScheduleText = null,
+                        expectedHeadcount = 30
+                    ),
+                    candidate = RecruitmentPostCandidateSection(
+                        ageMin = 18,
+                        ageMax = 40,
+                        genderRequirement = "ANY",
+                        educationRequirement = "NONE",
+                        experienceRequired = false,
+                        experienceDetails = null,
+                        acceptFormerCustomerWorkers = true,
+                        entryAssessmentText = null,
+                        otherRequirementsText = null
+                    ),
+                    compensation = RecruitmentPostCompensationSection(
+                        baseSalaryVnd = "7500000",
+                        baseSalaryConditions = null,
+                        attendanceBonusVnd = null,
+                        attendanceBonusConditions = null,
+                        livingAllowanceVnd = null,
+                        livingAllowanceConditions = null,
+                        seniorityAllowanceVnd = null,
+                        seniorityAllowanceConditions = null,
+                        eyesightAllowanceVnd = null,
+                        eyesightAllowanceConditions = null,
+                        otherAllowanceText = null,
+                        averageIncomeMinVnd = null,
+                        averageIncomeMaxVnd = null,
+                        salaryPaymentSchedule = null,
+                        salaryAdvanceAvailable = false,
+                        salaryAdvanceAmountVnd = null,
+                        salaryAdvanceSchedule = null,
+                        weeklySalaryAvailable = false,
+                        weeklySalaryPaymentSchedule = null,
+                        dayShift8hVnd = null,
+                        dayShift11hVnd = null,
+                        nightShift8hVnd = null,
+                        nightShift11hVnd = null,
+                        sundayDay11hVnd = null,
+                        sundayNight11hVnd = null,
+                        holidayDay11hVnd = null,
+                        holidayNight11hVnd = null,
+                        ppeProvided = false,
+                        ppeDetails = null,
+                        otherBenefits = null
+                    ),
+                    documents = RecruitmentPostDocumentsSection(
+                        requireOriginalCccdAndCopy = true,
+                        requireCertifiedResume = false,
+                        requireHealthCertificateWithin6Months = false,
+                        requirePhoto3x4 = true,
+                        requireDegreeOrCertificate = false,
+                        requireSocialInsuranceBook = false,
+                        requireOtherDocuments = false,
+                        otherDocumentsText = null
+                    )
+                )
+            )
+            composeTestRule.waitUntil(timeoutMillis = 5_000) {
+                ShadowLooper.idleMainLooper()
+                updatePayloads.isNotEmpty() && !vm.recruitmentPostMutationBusy.value
+            }
+            assertEquals(
+                "Dự án Điện tử Luxshare",
+                updatePayloads.single().getJSONObject("content").getJSONObject("general").getString("customer_name")
+            )
+
+            // 2. Detail dialog hides "Khách hàng" when customer_name == project.display_name (case-insensitive)
+            composeTestRule.runOnIdle { detailCaseMode.value = "DETAIL_SAME" }
+            composeTestRule.waitForIdle()
+            assertEquals(
+                0,
+                composeTestRule.onAllNodesWithText("Khách hàng:", substring = true).fetchSemanticsNodes().size
+            )
+            composeTestRule.onNodeWithText("Khu vực: KCN VSIP, Bắc Ninh").assertIsDisplayed()
+
+            // Shows "Khách hàng" when distinct
+            composeTestRule.runOnIdle { detailCaseMode.value = "DETAIL_DISTINCT" }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Khách hàng: Công ty TNHH Luxshare ICT").assertIsDisplayed()
+        } finally {
+            runCatching { pr145Server.shutdown() }
+        }
+    }
+
+    @Test
+    fun `pr145 operationalImageLightbox_zoomClampRotate90WrapAndReset`() {
+        // 1. Pure transform helper assertions
+        var state = HrpImageLightboxTransformState()
+        assertEquals(1f, state.scale, 0.0001f)
+        assertEquals(0f, state.rotationDegrees, 0.0001f)
+        assertTrue(state.isDefault)
+
+        // 90° rotation wrap: 0 -> 90 -> 180 -> 270 -> 0
+        state = state.rotate90()
+        assertEquals(90f, state.rotationDegrees, 0.0001f)
+        state = state.rotate90()
+        assertEquals(180f, state.rotationDegrees, 0.0001f)
+        state = state.rotate90()
+        assertEquals(270f, state.rotationDegrees, 0.0001f)
+        state = state.rotate90()
+        assertEquals(0f, state.rotationDegrees, 0.0001f)
+
+        // Zoom clamp 1f..4f, pan preservation & reset
+        assertEquals(1f, HrpImageLightboxTransformState.clampZoom(0.2f), 0.0001f)
+        assertEquals(4f, HrpImageLightboxTransformState.clampZoom(9.5f), 0.0001f)
+        assertEquals(1f, HrpImageLightboxTransformState.clampZoom(Float.NaN), 0.0001f)
+
+        state = state.applyGesture(zoomChange = 2.5f, panX = 35f, panY = -20f)
+        assertEquals(2.5f, state.scale, 0.0001f)
+        assertEquals(35f, state.offsetX, 0.0001f)
+        assertEquals(-20f, state.offsetY, 0.0001f)
+
+        val maxed = state.applyGesture(zoomChange = 5f, panX = 10f, panY = 10f)
+        assertEquals(4f, maxed.scale, 0.0001f)
+
+        val doubleTappedReset = maxed.toggleDoubleTapZoom()
+        assertEquals(1f, doubleTappedReset.scale, 0.0001f)
+        assertEquals(0f, doubleTappedReset.offsetX, 0.0001f)
+        assertEquals(0f, doubleTappedReset.offsetY, 0.0001f)
+
+        val doubleTappedZoom = doubleTappedReset.toggleDoubleTapZoom()
+        assertEquals(2f, doubleTappedZoom.scale, 0.0001f)
+
+        val resetState = doubleTappedZoom.rotate90().reset()
+        assertEquals(1f, resetState.scale, 0.0001f)
+        assertEquals(0f, resetState.rotationDegrees, 0.0001f)
+        assertTrue(resetState.isDefault)
+
+        // 2. Compose UI verification of HrpZoomableImageLightboxDialog controls
+        var dismissed = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                HrpZoomableImageLightboxDialog(
+                    imageUrl = "https://bi.hrpartner.vn/api/test/sample.jpg",
+                    title = "CCCD mặt trước",
+                    onDismiss = { dismissed = true },
+                    imageModel = android.R.drawable.ic_menu_gallery
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_status").assertTextEquals("100% · 0°")
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_reset_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_zoom_in_button").performClick()
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_status").assertTextEquals("150% · 0°")
+
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_rotate_button").performClick()
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_status").assertTextEquals("150% · 90°")
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_reset_button").assertIsEnabled()
+
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_reset_button").performClick()
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_status").assertTextEquals("100% · 0°")
+
+        composeTestRule.onNodeWithTag("hrp_image_lightbox_close_button").performClick()
+        assertTrue(dismissed)
     }
 }

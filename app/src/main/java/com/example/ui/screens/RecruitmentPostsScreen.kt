@@ -1786,12 +1786,22 @@ internal fun RecruitmentPostDetailDialog(
                             }
 
                             RecruitmentDetailSectionCard(title = "1. Thông tin chung dự án") {
-                                RecruitmentCompactPairRow(
-                                    leftLabel = "Khách hàng",
-                                    leftValue = s1.customerNameDisplay,
-                                    rightLabel = "Khu vực",
-                                    rightValue = "${s1.industrialParkName}, ${s1.provinceName}"
-                                )
+                                val hideCustomerRow = !isProvidedValue(s1.customerNameDisplay) ||
+                                    s1.customerNameDisplay.trim() == "—" ||
+                                    s1.customerNameDisplay.trim().equals(s1.projectName.trim(), ignoreCase = true)
+                                if (hideCustomerRow) {
+                                    RecruitmentCardMetaRow(
+                                        label = "Khu vực",
+                                        value = "${s1.industrialParkName}, ${s1.provinceName}"
+                                    )
+                                } else {
+                                    RecruitmentCompactPairRow(
+                                        leftLabel = "Khách hàng",
+                                        leftValue = s1.customerNameDisplay,
+                                        rightLabel = "Khu vực",
+                                        rightValue = "${s1.industrialParkName}, ${s1.provinceName}"
+                                    )
+                                }
                                 RecruitmentCompactPairRow(
                                     leftLabel = "Hình thức",
                                     leftValue = s1.laborTypesDisplay,

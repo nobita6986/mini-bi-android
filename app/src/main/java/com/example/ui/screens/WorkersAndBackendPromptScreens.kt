@@ -172,7 +172,9 @@ import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpIsoDateUtils
+import com.example.ui.components.HrpLightboxImageTarget
 import com.example.ui.components.HrpSegmentedTabGroup
+import com.example.ui.components.HrpZoomableImageLightboxDialog
 import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpSkeletonCard
 import com.example.ui.components.HrpSoftTonalButton
@@ -4912,6 +4914,7 @@ internal fun WorkerEntryDetailDialog(
     var showAdminDeleteDialog by remember(detail.entryId) { mutableStateOf(false) }
     var adminDeleteReason by remember(detail.entryId) { mutableStateOf("") }
     var localAdminDeleteError by remember(detail.entryId) { mutableStateOf<String?>(null) }
+    var workerDetailLightboxTarget by remember(detail.entryId) { mutableStateOf<HrpLightboxImageTarget?>(null) }
     val detailScrollState = rememberScrollState()
     if (showAdminDeleteDialog && onAdminDeleteEpisode != null) {
         val effectiveAdminDeleteErr = localAdminDeleteError ?: adminDeleteError
@@ -5026,6 +5029,13 @@ internal fun WorkerEntryDetailDialog(
                             .size(52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .border(1.dp, SemanticColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                            .clickable {
+                                workerDetailLightboxTarget = HrpLightboxImageTarget(
+                                    imageUrl = portraitUrl,
+                                    title = "Ảnh chân dung — ${detail.displayName.ifBlank { detail.employeeCode }}"
+                                )
+                            }
+                            .testTag("worker_detail_portrait_preview")
                     )
                 } else {
                     HrpInitialsAvatar(
@@ -5324,6 +5334,13 @@ internal fun WorkerEntryDetailDialog(
                                                 .height(140.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(SemanticColors.SurfaceLight)
+                                                .clickable {
+                                                    workerDetailLightboxTarget = HrpLightboxImageTarget(
+                                                        imageUrl = docPreviewUrl,
+                                                        title = docTypeLabel
+                                                    )
+                                                }
+                                                .testTag("worker_detail_doc_preview_${doc.documentType}")
                                         )
                                     }
                                 }
@@ -5493,6 +5510,13 @@ internal fun WorkerEntryDetailDialog(
             }
         }
     )
+    workerDetailLightboxTarget?.let { target ->
+        HrpZoomableImageLightboxDialog(
+            imageUrl = target.imageUrl,
+            title = target.title,
+            onDismiss = { workerDetailLightboxTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -9899,7 +9923,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
     var localEvidenceReviewError by remember { mutableStateOf<String?>(null) }
     var rejectReasonInput by remember { mutableStateOf("") }
     var localRejectError by remember { mutableStateOf<String?>(null) }
-    var zoomedQrUrl by remember { mutableStateOf<String?>(null) }
+    var salaryAdvanceLightboxTarget by remember { mutableStateOf<HrpLightboxImageTarget?>(null) }
 
     val multiImagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
@@ -10257,7 +10281,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                             .height(190.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(MaterialTheme.colorScheme.surface)
-                                            .clickable { zoomedQrUrl = bankQrUrl }
+                                            .clickable {
+                                                salaryAdvanceLightboxTarget = HrpLightboxImageTarget(
+                                                    imageUrl = bankQrUrl,
+                                                    title = "Ảnh mã QR nhận tiền — ${req.workerDisplayName}"
+                                                )
+                                            }
                                             .testTag("salary_advance_worker_bank_qr_preview")
                                     )
                                     Text(
@@ -10741,6 +10770,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     .height(170.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                    .clickable {
+                                        salaryAdvanceLightboxTarget = HrpLightboxImageTarget(
+                                            imageUrl = portraitUrl,
+                                            title = "Ảnh chân dung NLĐ — ${req.workerDisplayName}"
+                                        )
+                                    }
                                     .testTag("salary_advance_worker_portrait_preview")
                             )
                         } else {
@@ -10792,6 +10827,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 .height(200.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                .clickable {
+                                    salaryAdvanceLightboxTarget = HrpLightboxImageTarget(
+                                        imageUrl = evidenceUrl,
+                                        title = "Ảnh chứng từ nhận tiền (v${activeEvidenceItem.evidenceVersion}) — ${req.workerDisplayName}"
+                                    )
+                                }
                                 .testTag("salary_advance_evidence_photo_preview")
                         )
                         Text(
@@ -11426,42 +11467,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                 }
             }
 
-            zoomedQrUrl?.let { qrUrl ->
-                Dialog(onDismissRequest = { zoomedQrUrl = null }) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Ảnh mã QR nhận tiền",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            AsyncImage(
-                                model = qrUrl,
-                                contentDescription = "Ảnh mã QR phóng to",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(340.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Button(onClick = { zoomedQrUrl = null }) {
-                                    Text("Đóng")
-                                }
-                            }
-                        }
-                    }
-                }
+            salaryAdvanceLightboxTarget?.let { target ->
+                HrpZoomableImageLightboxDialog(
+                    imageUrl = target.imageUrl,
+                    title = target.title,
+                    onDismiss = { salaryAdvanceLightboxTarget = null }
+                )
             }
         }
     }
@@ -11489,7 +11500,7 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
     renderInDialog: Boolean = true,
     serverUrl: String = ""
 ) {
-    var zoomedHistoryEvidenceUrl by remember { mutableStateOf<String?>(null) }
+    var zoomedHistoryLightboxTarget by remember { mutableStateOf<HrpLightboxImageTarget?>(null) }
     val workerDisplayName = historyResponse?.workerDisplayName?.ifBlank { null }
         ?: selectedWorker?.displayName.orEmpty()
     val workerEmployeeCode = historyResponse?.workerEmployeeCode?.ifBlank { null }
@@ -11799,7 +11810,12 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                                                         .height(140.dp)
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(MaterialTheme.colorScheme.surface)
-                                                        .clickable { zoomedHistoryEvidenceUrl = histPreviewUrl }
+                                                        .clickable {
+                                                            zoomedHistoryLightboxTarget = HrpLightboxImageTarget(
+                                                                imageUrl = histPreviewUrl,
+                                                                title = "Đối chiếu chứng từ lần ứng #${item.requestId.take(8)} (v$histEvVer)"
+                                                            )
+                                                        }
                                                         .testTag("salary_advance_history_evidence_preview_${item.requestId}")
                                                 )
                                             }
@@ -11851,42 +11867,12 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
         dialogBody()
     }
 
-    zoomedHistoryEvidenceUrl?.let { evUrl ->
-        Dialog(onDismissRequest = { zoomedHistoryEvidenceUrl = null }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Đối chiếu ảnh chứng từ ứng lương trước đó",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    AsyncImage(
-                        model = evUrl,
-                        contentDescription = "Ảnh chứng từ phóng to",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Button(onClick = { zoomedHistoryEvidenceUrl = null }) {
-                            Text("Đóng")
-                        }
-                    }
-                }
-            }
-        }
+    zoomedHistoryLightboxTarget?.let { target ->
+        HrpZoomableImageLightboxDialog(
+            imageUrl = target.imageUrl,
+            title = target.title,
+            onDismiss = { zoomedHistoryLightboxTarget = null }
+        )
     }
 }
 
