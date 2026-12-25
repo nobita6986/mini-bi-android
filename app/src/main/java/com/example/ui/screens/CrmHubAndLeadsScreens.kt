@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -74,6 +75,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +99,7 @@ import com.example.data.CrmPhoneCheckResult
 import com.example.data.CrmRecordAttemptInput
 import com.example.data.CrmTagRef
 import com.example.data.CrmUpsertAppointmentInput
+import com.example.data.DirectEntryContract
 import com.example.data.HomeContract
 import com.example.data.PendingCrmDialSession
 import com.example.ui.MiniBiViewModel
@@ -414,13 +417,15 @@ fun CrmHubScreen(
             catalogs = catalogs,
             filter = filter,
             presets = presets,
-            onApplyFilter = { onlyOverdue, scheduleFilter, stage, tagIds ->
+            onApplyFilter = { onlyOverdue, scheduleFilter, stage, tagIds, sourceBranchId, sourceChannelAccountId ->
                 viewModel.updateCrmLeadsFilter { cur ->
                     cur.copy(
                         onlyOverdue = onlyOverdue,
                         scheduleFilter = scheduleFilter,
                         stage = stage,
                         tagIds = tagIds,
+                        sourceBranchId = sourceBranchId,
+                        sourceChannelAccountId = sourceChannelAccountId,
                         page = 1
                     )
                 }
@@ -653,7 +658,9 @@ private val CRM_STAGE_FILTER_OPTIONS = listOf(
 private fun countActiveCrmSheetFilters(filter: CrmLeadsFilterState): Int {
     val scheduleCount = if (filter.onlyOverdue || !filter.scheduleFilter.isNullOrBlank()) 1 else 0
     val stageCount = if (!filter.stage.isNullOrBlank()) 1 else 0
-    return scheduleCount + stageCount + filter.tagIds.size
+    val branchCount = if (!filter.sourceBranchId.isNullOrBlank()) 1 else 0
+    val channelCount = if (!filter.sourceChannelAccountId.isNullOrBlank()) 1 else 0
+    return scheduleCount + stageCount + branchCount + channelCount + filter.tagIds.size
 }
 
 private fun buildActiveCrmFilterSummaryVi(filter: CrmLeadsFilterState, catalogs: CrmCatalogs): String {
@@ -665,6 +672,16 @@ private fun buildActiveCrmFilterSummaryVi(filter: CrmLeadsFilterState, catalogs:
         }
         filter.stage?.takeIf { it.isNotBlank() }?.let { st ->
             add(CrmContract.stageLabelVi(st))
+        }
+        filter.sourceBranchId?.takeIf { it.isNotBlank() }?.let { bid ->
+            val label = catalogs.branches.firstOrNull { it.branchId == bid }?.let { b ->
+                if (b.branchCode.isNotBlank()) "${b.displayName} (${b.branchCode})" else b.displayName
+            } ?: bid
+            add(label)
+        }
+        filter.sourceChannelAccountId?.takeIf { it.isNotBlank() }?.let { cid ->
+            val label = catalogs.channels.firstOrNull { it.channelAccountId == cid }?.displayName ?: cid
+            add(label)
         }
         if (filter.tagIds.isNotEmpty()) {
             val tagNames = filter.tagIds.mapNotNull { id ->
@@ -701,12 +718,13 @@ private fun CrmLeadsWorkspaceContent(
     val activeFilterSummary = remember(filter, catalogs) { buildActiveCrmFilterSummaryVi(filter, catalogs) }
     val showSummaryStrip = remember(filter, access.canManageCrm) {
         val hasStageOrTags = !filter.stage.isNullOrBlank() || filter.tagIds.isNotEmpty()
+        val hasBranchOrChannel = !filter.sourceBranchId.isNullOrBlank() || !filter.sourceChannelAccountId.isNullOrBlank()
         val hasNonInlineSchedule = if (access.canManageCrm) {
             filter.onlyOverdue || !filter.scheduleFilter.isNullOrBlank()
         } else {
             !filter.scheduleFilter.isNullOrBlank() && filter.scheduleFilter != "TODAY"
         }
-        hasStageOrTags || hasNonInlineSchedule
+        hasStageOrTags || hasBranchOrChannel || hasNonInlineSchedule
     }
 
     Box(modifier = modifier) {
@@ -1005,6 +1023,8 @@ private fun CrmLeadsWorkspaceContent(
                                             scheduleFilter = null,
                                             stage = null,
                                             tagIds = emptyList(),
+                                            sourceBranchId = null,
+                                            sourceChannelAccountId = null,
                                             page = 1
                                         )
                                     }
@@ -1138,7 +1158,14 @@ private fun CrmFiltersBottomSheet(
     catalogs: CrmCatalogs,
     filter: CrmLeadsFilterState,
     presets: List<CrmFilterPreset>,
-    onApplyFilter: (onlyOverdue: Boolean, scheduleFilter: String?, stage: String?, tagIds: List<String>) -> Unit,
+    onApplyFilter: (
+        onlyOverdue: Boolean,
+        scheduleFilter: String?,
+        stage: String?,
+        tagIds: List<String>,
+        sourceBranchId: String?,
+        sourceChannelAccountId: String?
+    ) -> Unit,
     onApplyPreset: (CrmFilterPreset) -> Unit,
     onOpenManagePresets: () -> Unit,
     onDismiss: () -> Unit
@@ -1148,6 +1175,8 @@ private fun CrmFiltersBottomSheet(
     var draftScheduleFilter by remember(filter) { mutableStateOf(filter.scheduleFilter) }
     var draftStage by remember(filter) { mutableStateOf(filter.stage) }
     var draftTagIds by remember(filter) { mutableStateOf(filter.tagIds) }
+    var draftSourceBranchId by remember(filter) { mutableStateOf(filter.sourceBranchId) }
+    var draftSourceChannelAccountId by remember(filter) { mutableStateOf(filter.sourceChannelAccountId) }
     val activeTags = remember(catalogs.tags) { catalogs.tags.filter { it.active } }
 
     ModalBottomSheet(
@@ -1226,7 +1255,61 @@ private fun CrmFiltersBottomSheet(
                 }
             }
 
-            // 3. Nhãn màu
+            // 3. Chi nhánh nguồn & Fanpage / Kênh cụ thể
+            if (catalogs.branches.isNotEmpty()) {
+                val branchOptions = remember(catalogs.branches) {
+                    buildList {
+                        add(DropdownOptionItem(id = "", label = "Tất cả chi nhánh"))
+                        catalogs.branches.forEach { b ->
+                            val lbl = if (b.branchCode.isNotBlank()) {
+                                "${b.displayName} (${b.branchCode})"
+                            } else {
+                                b.displayName
+                            }
+                            add(DropdownOptionItem(id = b.branchId, label = lbl))
+                        }
+                    }
+                }
+                val selectedBranchLabel = branchOptions
+                    .firstOrNull { it.id == draftSourceBranchId.orEmpty() }
+                    ?.label ?: "Tất cả chi nhánh"
+                KeyedSelectDropdownField(
+                    label = "Chi nhánh nguồn",
+                    selectedLabel = selectedBranchLabel,
+                    placeholder = "Tất cả chi nhánh",
+                    options = branchOptions,
+                    onSelect = { opt -> draftSourceBranchId = opt.id.takeIf { it.isNotEmpty() } },
+                    testTag = "crm_filter_source_branch_dropdown"
+                )
+            }
+            if (catalogs.channels.isNotEmpty()) {
+                val channelOptions = remember(catalogs.channels) {
+                    buildList {
+                        add(DropdownOptionItem(id = "", label = "Tất cả Fanpage / Kênh"))
+                        catalogs.channels.forEach { ch ->
+                            val lbl = if (!ch.branchCode.isNullOrBlank()) {
+                                "${ch.displayName} · ${ch.branchCode}"
+                            } else {
+                                ch.displayName
+                            }
+                            add(DropdownOptionItem(id = ch.channelAccountId, label = lbl))
+                        }
+                    }
+                }
+                val selectedChannelLabel = channelOptions
+                    .firstOrNull { it.id == draftSourceChannelAccountId.orEmpty() }
+                    ?.label ?: "Tất cả Fanpage / Kênh"
+                KeyedSelectDropdownField(
+                    label = "Fanpage / Kênh cụ thể",
+                    selectedLabel = selectedChannelLabel,
+                    placeholder = "Tất cả Fanpage / Kênh",
+                    options = channelOptions,
+                    onSelect = { opt -> draftSourceChannelAccountId = opt.id.takeIf { it.isNotEmpty() } },
+                    testTag = "crm_filter_source_channel_dropdown"
+                )
+            }
+
+            // 4. Nhãn màu
             if (activeTags.isNotEmpty()) {
                 Text(
                     text = "Nhãn phân loại",
@@ -1311,6 +1394,8 @@ private fun CrmFiltersBottomSheet(
                         draftScheduleFilter = null
                         draftStage = null
                         draftTagIds = emptyList()
+                        draftSourceBranchId = null
+                        draftSourceChannelAccountId = null
                     },
                     minHeight = 44.dp,
                     cornerRadius = 12.dp,
@@ -1319,7 +1404,14 @@ private fun CrmFiltersBottomSheet(
                 )
                 Button(
                     onClick = {
-                        onApplyFilter(draftOnlyOverdue, draftScheduleFilter, draftStage, draftTagIds)
+                        onApplyFilter(
+                            draftOnlyOverdue,
+                            draftScheduleFilter,
+                            draftStage,
+                            draftTagIds,
+                            draftSourceBranchId,
+                            draftSourceChannelAccountId
+                        )
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1379,6 +1471,30 @@ fun CrmTelesaleLeadCard(
         }
     }
     val workerCodeClean = lead.workerCode?.trim()?.takeIf { it.isNotEmpty() }
+    val fanpageBranchBadge = remember(lead.sourceChannelName, lead.sourceBranchName) {
+        listOf(lead.sourceChannelName, lead.sourceBranchName)
+            .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .joinToString(" · ")
+            .takeIf { it.isNotEmpty() }
+    }
+    val adsSummary = remember(lead.latestEntryType, lead.latestFbCampaignName, lead.latestAdName, lead.latestAdId) {
+        CrmContract.formatCrmAdsSummary(
+            entryType = lead.latestEntryType,
+            campaignName = lead.latestFbCampaignName,
+            adName = lead.latestAdName,
+            adId = lead.latestAdId
+        )
+    }
+    val leadListEntryChip = remember(lead.latestEntryType, adsSummary.entryTypeLabel) {
+        if (lead.latestEntryType?.trim().equals("ORGANIC_INBOX", ignoreCase = true)) {
+            null
+        } else {
+            adsSummary.entryTypeLabel
+        }
+    }
+    val hasFanpageAttributionRow = fanpageBranchBadge != null ||
+        lead.unconfiguredFacebookPage ||
+        leadListEntryChip != null
     val hasCriticalBadge = lead.intakeStatus?.hasMismatch == true ||
         !lead.intakeStatus?.openDisputeId.isNullOrBlank() ||
         protectionBadge != null ||
@@ -1631,6 +1747,38 @@ fun CrmTelesaleLeadCard(
             }
         }
 
+        if (hasFanpageAttributionRow) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                fanpageBranchBadge?.let { badgeText ->
+                    HrpStatusBadge(
+                        text = badgeText,
+                        containerColor = SemanticColors.InfoBg,
+                        contentColor = SemanticColors.InfoText,
+                        modifier = Modifier.testTag("crm_lead_fanpage_branch_badge_${lead.careCycleId}")
+                    )
+                }
+                if (lead.unconfiguredFacebookPage) {
+                    HrpStatusBadge(
+                        text = "Page chưa gắn CN",
+                        containerColor = SemanticColors.WarningBg,
+                        contentColor = SemanticColors.WarningText,
+                        modifier = Modifier.testTag("crm_lead_unconfigured_page_badge_${lead.careCycleId}")
+                    )
+                }
+                leadListEntryChip?.let { chipText ->
+                    HrpStatusBadge(
+                        text = chipText,
+                        containerColor = SemanticColors.ChipNeutralBg,
+                        contentColor = SemanticColors.TextSecondary,
+                        modifier = Modifier.testTag("crm_lead_entry_type_chip_${lead.careCycleId}")
+                    )
+                }
+            }
+        }
+
         // Delicate alert micro-badges (e.g. `Web/OA mới tương tác`) paired horizontally with compact `[Gọi]` + `[Ghi nhanh]` pills on the right
         if (hasCriticalBadge) {
             Row(
@@ -1708,6 +1856,18 @@ fun CrmTelesaleLeadCard(
                     InlineLeadActionsCluster()
                 }
             }
+        }
+
+        if (adsSummary.headline != null) {
+            Text(
+                text = "Quảng cáo: ${adsSummary.headline}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                fontWeight = FontWeight.Medium,
+                color = SemanticColors.InfoText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("crm_lead_ads_headline_${lead.careCycleId}")
+            )
         }
 
         // Clean 1-line project name (+ optional callback date), paired with inline action pills when card has no status badges
@@ -2199,11 +2359,11 @@ fun CrmLead360BottomSheet(
     }
 
     // Appointment form state
-    var apptKind by remember { mutableStateOf("INTERVIEW") }
-    var apptPreset by remember { mutableStateOf("TOMORROW_9H") }
-    var apptProjectId by remember(cycle.targetProjectId) { mutableStateOf(cycle.targetProjectId) }
-    var apptHandoffPhone by remember { mutableStateOf("") }
-    var apptNote by remember { mutableStateOf("") }
+    var apptKind by remember(cycle.careCycleId) { mutableStateOf("INTERVIEW") }
+    var apptPreset by remember(cycle.careCycleId) { mutableStateOf("TOMORROW_9H") }
+    var apptProjectId by remember(cycle.careCycleId, cycle.targetProjectId) { mutableStateOf(cycle.targetProjectId) }
+    var apptHandoffPhone by remember(cycle.careCycleId) { mutableStateOf("") }
+    var apptNote by remember(cycle.careCycleId) { mutableStateOf("") }
 
     // CCCD Convert form state + 100% reuse of `CccdQrScannerDialog`
     val linkedProfile = detail.linkedWorkerProfile
@@ -2213,11 +2373,16 @@ fun CrmLead360BottomSheet(
         mutableStateOf(apptProjectId ?: cycle.targetProjectId)
     }
     var cccdInput by remember(cycle.careCycleId) { mutableStateOf("") }
-    var cccdNameInput by remember(detail.contact.fullName) { mutableStateOf(detail.contact.fullName) }
+    var cccdNameInput by remember(cycle.careCycleId, detail.contact.fullName) { mutableStateOf(detail.contact.fullName) }
     var cccdDobUi by remember(cycle.careCycleId) { mutableStateOf("") }
-    var cccdGender by remember(detail.contact.gender) { mutableStateOf(detail.contact.gender.orEmpty()) }
-    var cccdAddress by remember(detail.contact.areaText) { mutableStateOf(detail.contact.areaText.orEmpty()) }
-    var showCccdScanner by remember { mutableStateOf(false) }
+    var cccdGender by remember(cycle.careCycleId, detail.contact.gender) {
+        mutableStateOf(CrmContract.normalizeWorkerGenderOrNull(detail.contact.gender).orEmpty())
+    }
+    var cccdSecondaryPhone by remember(cycle.careCycleId) { mutableStateOf("") }
+    var cccdAddress by remember(cycle.careCycleId, detail.contact.areaText) { mutableStateOf(detail.contact.areaText.orEmpty()) }
+    var cccdHandoffNote by remember(cycle.careCycleId) { mutableStateOf("") }
+    var convertValidationError by remember(cycle.careCycleId) { mutableStateOf<String?>(null) }
+    var showCccdScanner by remember(cycle.careCycleId) { mutableStateOf(false) }
 
     // Mismatch inline dispute dialog state
     var showInlineDisputeDialog by remember { mutableStateOf(false) }
@@ -2286,6 +2451,73 @@ fun CrmLead360BottomSheet(
                     containerColor = stageBg360,
                     contentColor = stageFg360
                 )
+            }
+
+            val leadSourcesNewestFirst = remember(detail.leadSources) {
+                detail.leadSources.sortedByDescending { it.capturedAt }
+            }
+            val headerFanpageName = remember(cycle.sourceChannelName, leadSourcesNewestFirst) {
+                cycle.sourceChannelName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: leadSourcesNewestFirst.firstNotNullOfOrNull { it.rawContext?.resolvedPageName }
+            }
+            val headerAdsSummary = remember(
+                leadSourcesNewestFirst,
+                cycle.latestEntryType,
+                cycle.latestFbCampaignName,
+                cycle.latestAdName,
+                cycle.latestAdId
+            ) {
+                val latestAdsCtx = leadSourcesNewestFirst
+                    .mapNotNull { it.rawContext }
+                    .firstOrNull { it.hasAdsAttribution }
+                if (latestAdsCtx != null) {
+                    CrmContract.formatCrmAdsSummary(
+                        entryType = latestAdsCtx.entryType ?: cycle.latestEntryType,
+                        campaignName = latestAdsCtx.fbCampaignName,
+                        adName = latestAdsCtx.adName,
+                        quangCao = latestAdsCtx.quangCao,
+                        adId = latestAdsCtx.adId,
+                        quangCaoId = latestAdsCtx.quangCaoId
+                    )
+                } else {
+                    CrmContract.formatCrmAdsSummary(
+                        entryType = cycle.latestEntryType,
+                        campaignName = cycle.latestFbCampaignName,
+                        adName = cycle.latestAdName,
+                        adId = cycle.latestAdId
+                    )
+                }
+            }
+            if (headerFanpageName != null || headerAdsSummary.headline != null || cycle.unconfiguredFacebookPage) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    headerFanpageName?.let { pageName ->
+                        HrpStatusBadge(
+                            text = pageName,
+                            containerColor = SemanticColors.InfoBg,
+                            contentColor = SemanticColors.InfoText,
+                            modifier = Modifier.testTag("crm_360_fanpage_badge")
+                        )
+                    }
+                    if (cycle.unconfiguredFacebookPage) {
+                        HrpStatusBadge(
+                            text = "Page chưa gắn CN",
+                            containerColor = SemanticColors.WarningBg,
+                            contentColor = SemanticColors.WarningText,
+                            modifier = Modifier.testTag("crm_360_unconfigured_page_badge")
+                        )
+                    }
+                    headerAdsSummary.headline?.let { headline ->
+                        HrpStatusBadge(
+                            text = "Quảng cáo: $headline",
+                            containerColor = SemanticColors.ChipNeutralBg,
+                            contentColor = SemanticColors.TextPrimary,
+                            modifier = Modifier.testTag("crm_360_ads_badge")
+                        )
+                    }
+                }
             }
 
             FlowRow(
@@ -2690,9 +2922,13 @@ fun CrmLead360BottomSheet(
                 ) {
                     OutlinedTextField(
                         value = cccdInput,
-                        onValueChange = { cccdInput = it.filter { ch -> ch.isDigit() }.take(12) },
+                        onValueChange = {
+                            cccdInput = it.filter { ch -> ch.isDigit() }.take(12)
+                            convertValidationError = null
+                        },
                         label = { Text("CCCD 12 chữ số *") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -2709,7 +2945,10 @@ fun CrmLead360BottomSheet(
                 }
                 OutlinedTextField(
                     value = cccdNameInput,
-                    onValueChange = { cccdNameInput = it.take(160) },
+                    onValueChange = {
+                        cccdNameInput = it.take(160)
+                        convertValidationError = null
+                    },
                     label = { Text("Họ và tên công nhân *") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -2717,26 +2956,162 @@ fun CrmLead360BottomSheet(
                         .fillMaxWidth()
                         .testTag("crm_convert_name_input")
                 )
+                OutlinedTextField(
+                    value = cccdDobUi,
+                    onValueChange = {
+                        cccdDobUi = it.take(10)
+                        convertValidationError = null
+                    },
+                    label = { Text("Ngày sinh (DD/MM/YYYY) *") },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                showConstrainedIsoDatePickerDialog(
+                                    context = context,
+                                    currentUiOrIso = cccdDobUi,
+                                    fallbackIso = "1998-01-01",
+                                    minDateIso = "1940-01-01",
+                                    maxDateIso = DirectEntryContract.todayIsoInHcm(),
+                                    onPickedIso = { pickedIso ->
+                                        cccdDobUi = DirectEntryContract.isoDateToUiDate(pickedIso)
+                                        convertValidationError = null
+                                    }
+                                )
+                            },
+                            modifier = Modifier.testTag("crm_convert_dob_picker_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Chọn ngày sinh"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crm_convert_dob_input")
+                )
+                Text(
+                    text = "Giới tính *",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "MALE" to "Nam",
+                        "FEMALE" to "Nữ",
+                        "OTHER" to "Khác"
+                    ).forEach { (code, label) ->
+                        HrpTonalChip(
+                            label = label,
+                            selected = cccdGender == code,
+                            showSelectedCheck = true,
+                            onClick = {
+                                cccdGender = code
+                                convertValidationError = null
+                            },
+                            testTag = "crm_convert_gender_chip_$code"
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SemanticColors.InfoBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crm_convert_primary_phone_notice")
+                ) {
+                    Text(
+                        text = CrmContract.formatConvertPrimaryPhoneNoticeVi(
+                            primaryPhone = cycle.primaryPhone,
+                            phoneMasked = cycle.phoneMasked
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SemanticColors.InfoText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = cccdSecondaryPhone,
+                    onValueChange = {
+                        cccdSecondaryPhone = it.take(32)
+                        convertValidationError = null
+                    },
+                    label = { Text("SĐT phụ / bổ sung (không bắt buộc)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crm_convert_secondary_phone_input")
+                )
+                OutlinedTextField(
+                    value = cccdAddress,
+                    onValueChange = {
+                        cccdAddress = it.take(500)
+                        convertValidationError = null
+                    },
+                    label = { Text("Địa chỉ (không bắt buộc)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crm_convert_address_input")
+                )
             }
-            val canSubmitConvert = !busy &&
-                !convertProjectId.isNullOrBlank() &&
-                ((hasLinkedCccd && useLinkedWorkerCccd) ||
-                    (CrmContract.normalizeCccd12OrNull(cccdInput) != null && cccdNameInput.isNotBlank()))
+            OutlinedTextField(
+                value = cccdHandoffNote,
+                onValueChange = {
+                    cccdHandoffNote = it.take(1000)
+                    convertValidationError = null
+                },
+                label = { Text("Ghi chú bàn giao (không bắt buộc)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("crm_convert_note_input")
+            )
+            convertValidationError?.let { errText ->
+                Text(
+                    text = errText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SemanticColors.ErrorText,
+                    modifier = Modifier.testTag("crm_convert_validation_error")
+                )
+            }
+            val canSubmitConvert = !busy && !convertProjectId.isNullOrBlank()
             Button(
                 onClick = {
                     val reuseLinked = hasLinkedCccd && useLinkedWorkerCccd
+                    val candidateInput = CrmConvertByCccdInput(
+                        cccd = if (reuseLinked) null else cccdInput.trim(),
+                        displayName = if (reuseLinked) {
+                            linkedProfile?.displayName ?: cccdNameInput.trim().takeIf { it.isNotEmpty() }
+                        } else {
+                            cccdNameInput.trim()
+                        },
+                        useLinkedWorkerCccd = reuseLinked,
+                        dateOfBirthIso = if (reuseLinked) null else CrmContract.strictUiOrIsoDateToIsoOrNull(cccdDobUi),
+                        gender = if (reuseLinked) null else CrmContract.normalizeWorkerGenderOrNull(cccdGender),
+                        phone = if (reuseLinked) null else cccdSecondaryPhone.trim().takeIf { it.isNotEmpty() },
+                        address = if (reuseLinked) null else cccdAddress.trim().takeIf { it.isNotEmpty() },
+                        targetProjectId = convertProjectId,
+                        note = cccdHandoffNote.trim().takeIf { it.isNotEmpty() }
+                    )
+                    val validationErr = CrmContract.validateConvertTier1Input(candidateInput)
+                    if (validationErr != null) {
+                        convertValidationError = validationErr.message
+                        return@Button
+                    }
+                    convertValidationError = null
                     viewModel.submitCrmConvertByCccd(
                         careCycleId = cycle.careCycleId,
-                        input = CrmConvertByCccdInput(
-                            cccd = if (reuseLinked) null else cccdInput,
-                            displayName = if (reuseLinked) linkedProfile?.displayName ?: cccdNameInput.takeIf { it.isNotBlank() } else cccdNameInput,
-                            useLinkedWorkerCccd = reuseLinked,
-                            dateOfBirthIso = CrmContract.uiDateToIsoOrNull(cccdDobUi),
-                            gender = cccdGender.takeIf { it.isNotBlank() },
-                            phone = CrmContract.normalizeVietnamPhoneOrNull(cycle.primaryPhone),
-                            address = cccdAddress.takeIf { it.isNotBlank() },
-                            targetProjectId = convertProjectId
-                        )
+                        input = candidateInput
                     )
                 },
                 enabled = canSubmitConvert,
@@ -2865,10 +3240,48 @@ fun CrmLead360BottomSheet(
                 }
             }
 
-            // 5. Contact History Timeline
-            if (detail.attempts.isNotEmpty()) {
+            // 5. Contact & Source History Timeline
+            if (detail.attempts.isNotEmpty() || detail.leadSources.isNotEmpty()) {
                 HorizontalDivider(color = SemanticColors.SurfaceBorder)
-                Text("Lịch sử tương tác (${detail.attempts.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val totalTimelineCount = detail.attempts.size + detail.leadSources.size
+                Text(
+                    text = "Lịch sử tương tác ($totalTimelineCount)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                detail.leadSources.sortedByDescending { it.capturedAt }.take(10).forEach { src ->
+                    val srcLabel = CrmContract.sourceChannelLabelVi(src.sourceChannel)
+                    val subtitle = CrmContract.formatLeadSourceTimelineSubtitle(src.rawContext)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hrpMutedTile(cornerRadius = 10.dp)
+                            .padding(10.dp)
+                            .testTag("crm_360_source_item_${src.leadSourceId}"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Nguồn · $srcLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (subtitle != null) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SemanticColors.InfoText,
+                                modifier = Modifier.testTag("crm_360_source_subtitle_${src.leadSourceId}")
+                            )
+                        }
+                        if (src.capturedAt.isNotBlank()) {
+                            Text(
+                                text = HomeContract.formatShortDateVi(src.capturedAt),
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 detail.attempts.take(15).forEach { at ->
                     val chLabel = CrmContract.ATTEMPT_CHANNELS.firstOrNull { it.first == at.channel }?.second ?: "Khác"
                     val outLabel = CrmContract.formatAttemptOutcomeLabelVi(at.outcomeCode)
@@ -2908,8 +3321,9 @@ fun CrmLead360BottomSheet(
                 cccdInput = qr.cccd12
                 qr.fullName?.takeIf { it.isNotBlank() }?.let { cccdNameInput = it }
                 qr.dateOfBirthUi?.takeIf { it.isNotBlank() }?.let { cccdDobUi = it }
-                qr.genderUi?.takeIf { it.isNotBlank() }?.let { cccdGender = it }
+                CrmContract.normalizeWorkerGenderOrNull(qr.genderCanonical ?: qr.genderUi)?.let { cccdGender = it }
                 qr.address?.takeIf { it.isNotBlank() }?.let { cccdAddress = it }
+                convertValidationError = null
                 showCccdScanner = false
             }
         )

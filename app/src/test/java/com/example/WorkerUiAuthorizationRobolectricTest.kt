@@ -1928,7 +1928,7 @@ class WorkerUiAuthorizationRobolectricTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     fun `all scope dashboard shows BC chuyen sau tab with bottom filter bar and loads lowercased wf04 team report without INVALID_FILTER`() {
-        val recordedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -3001,8 +3001,8 @@ class WorkerUiAuthorizationRobolectricTest {
         val createdRequestId = "cccc1111-2222-4333-8444-555555555555"
         var hasCreatedRequest = false
         var currentStatus = "PENDING"
-        val capturedCreatePayloads = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
-        val capturedWithdrawPayloads = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        val capturedCreatePayloads = CopyOnWriteArrayList<JSONObject>()
+        val capturedWithdrawPayloads = CopyOnWriteArrayList<JSONObject>()
 
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -3246,7 +3246,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val reqId = "dddd1111-2222-4333-8444-555555555555"
         var currentStatus = "PENDING"
         var currentRowVersion = 4
-        val capturedDecisions = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        val capturedDecisions = CopyOnWriteArrayList<JSONObject>()
 
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -3757,7 +3757,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `salary advance create & history flow - filters OFF and vendor, locks ineligible worker, loads history period filters, and handles idempotency retry & conflict`() {
-        val capturedCreateRequests = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
+        val capturedCreateRequests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
         val capturedHistoryPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
         val capturedWorkerPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
         var nextCreateResponseMode = "SERVER_ERROR"
@@ -4430,8 +4430,8 @@ class WorkerUiAuthorizationRobolectricTest {
         var slotSubmitted = false
         var decisionStatus = "PENDING"
         var decisionRowVersion = 2
-        val capturedSubmitBodies = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
-        val capturedDecisionBodies = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        val capturedSubmitBodies = CopyOnWriteArrayList<JSONObject>()
+        val capturedDecisionBodies = CopyOnWriteArrayList<JSONObject>()
 
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -4850,7 +4850,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 1 - allowed_worker_tabs empty yields zero tabs hides Workers nav and fires zero worker catalog or salary requests`() {
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -4967,7 +4967,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 2 - allowed_worker_tabs with only recruited displays only recruited tab and requests only scope recruited`() {
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -5122,7 +5122,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 4 - HTTP 403 on worker scope does not trigger fallback request to next scope`() {
-        val workerRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val workerRequests = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -5192,7 +5192,7 @@ class WorkerUiAuthorizationRobolectricTest {
     @Test
     fun `regression 5 - logout and login with a different account clears cached worker tabs selected scope and cached data of previous account`() {
         var currentLoginAccount = "pm_account"
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -5338,7 +5338,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 6 - uploader tab uses own submissions endpoint and never calls workers with scope uploader or export with scope all`() {
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -5478,7 +5478,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 7 - catalog requires entry_create or entry_own and Cap moi requires entry_create and submission_create while null actor fails closed`() {
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -5889,7 +5889,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val entryId = "aaaaaaaa-9999-4222-8333-444444444444"
         var currentServerEntryVersion = 3
         var shouldReturnConflict = true
-        val capturedEditRequests = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
+        val capturedEditRequests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
 
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -6599,7 +6599,7 @@ class WorkerUiAuthorizationRobolectricTest {
 
     @Test
     fun `regression 13 - null actor and missing capabilities fail closed with 0 network requests for retryDirectEditDocument submitDirectEdit openDirectEdit openEntryDetail and loadMore`() {
-        val recordedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedPaths = CopyOnWriteArrayList<String>()
         var currentCaps = """["entry_read", "entry_privileged_edit"]"""
 
         val server = MockWebServer()
@@ -7106,7 +7106,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val releaseSlowDetail = java.util.concurrent.atomic.AtomicReference(java.util.concurrent.CountDownLatch(1))
         val snapshotInvalidMode = java.util.concurrent.atomic.AtomicBoolean(false)
         val notFoundDetailMode = java.util.concurrent.atomic.AtomicBoolean(false)
-        val recordedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedPaths = CopyOnWriteArrayList<String>()
 
         fun buildPostJson(briefId: String, projectName: String, creatorName: String): String = """
             {
@@ -8910,7 +8910,7 @@ class WorkerUiAuthorizationRobolectricTest {
     @Test
     fun `direct edit button opens WorkerPrivilegedEditDialog when worker allowedActions directEdit is true even without entry_direct_edit capability and with blank submission_id`() {
         val entryId = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
-        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val requestedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -9460,7 +9460,7 @@ class WorkerUiAuthorizationRobolectricTest {
             )
         }
 
-        val recordedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -9760,7 +9760,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val bulHolidayId = "10000000-0000-4000-8000-000000000102"
         val bulPolicyId = "10000000-0000-4000-8000-000000000103"
         val bulPage2Id = "10000000-0000-4000-8000-000000000104"
-        val recordedRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedRequests = CopyOnWriteArrayList<String>()
         var simulate404 = false
         val readIdsOnServer = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         val server = MockWebServer()
@@ -10103,7 +10103,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val entryId = "99990000-1111-4222-8333-444455556666"
         val submissionId = "88880000-1111-4222-8333-444455557777"
         val obligationId = "77770000-1111-4222-8333-444455558888"
-        val recordedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recordedPaths = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -10333,7 +10333,7 @@ class WorkerUiAuthorizationRobolectricTest {
         val hrpRec2 = "aaaaaaaa-bbbb-4ccc-8ddd-333333333333"
         val vendorRec = "aaaaaaaa-bbbb-4ccc-8ddd-222222222222"
         val createdWorkerId = "11111111-2222-4333-8444-555555555599"
-        val submittedBodies = mutableListOf<String>()
+        val submittedBodies = CopyOnWriteArrayList<String>()
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -10523,8 +10523,8 @@ class WorkerUiAuthorizationRobolectricTest {
     fun `worker directory source filters and detail card render CTV while edit and propose dialogs handle inactive CTV and clear to null`() {
         val entryId = "66666666-7777-4888-9999-aaaaaaaaaaaa"
         val hrpRec1 = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
-        val queriedPaths = mutableListOf<String>()
-        val editPatchBodies = mutableListOf<String>()
+        val queriedPaths = CopyOnWriteArrayList<String>()
+        val editPatchBodies = CopyOnWriteArrayList<String>()
         var currentCollaboratorId: String? = "CTV_OLD"
         var currentCollaboratorName: String? = "CTV Ngừng Hoạt Động"
         var currentVersion = 2

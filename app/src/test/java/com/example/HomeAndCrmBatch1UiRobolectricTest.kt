@@ -783,6 +783,8 @@ class HomeAndCrmBatch1UiRobolectricTest {
             address = "Bắc Ninh"
         )
         composeTestRule.onNodeWithTag("crm_convert_cccd_input").performScrollTo().performTextReplacement(qrDecoded.cccd12)
+        composeTestRule.onNodeWithTag("crm_convert_dob_input").performScrollTo().performTextReplacement(qrDecoded.dateOfBirthUi!!)
+        composeTestRule.onNodeWithTag("crm_convert_gender_chip_MALE").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("crm_convert_submit_button").performScrollTo().performClick()
         composeTestRule.waitUntil(timeoutMillis = 15_000) {
             ShadowLooper.idleMainLooper()
@@ -790,6 +792,9 @@ class HomeAndCrmBatch1UiRobolectricTest {
         }
         val convertPayload = JSONObject(recordedMutations.first { it.first.endsWith("/convert-tier1") }.second)
         assertEquals("001098123456", convertPayload.getString("cccd"))
+        assertEquals("1998-08-15", convertPayload.getString("date_of_birth"))
+        assertEquals("MALE", convertPayload.getString("gender"))
+        assertTrue(convertPayload.isNull("phone"))
         assertEquals("PRJ_01", convertPayload.getString("target_project_id"))
         assertEquals("1998-08-15", CrmContract.uiDateToIsoOrNull(qrDecoded.dateOfBirthUi))
     }

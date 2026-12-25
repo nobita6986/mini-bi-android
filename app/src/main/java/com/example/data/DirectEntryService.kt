@@ -396,6 +396,77 @@ object DirectEntryContract {
         }
     }
 
+    fun normalizeStrictIsoDateOrNull(rawDate: String?): String? {
+        val cleaned = rawDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val match = ISO_DATE_REGEX.matchEntire(cleaned) ?: return null
+        return try {
+            val year = match.groupValues[1].toInt()
+            val month = match.groupValues[2].toInt()
+            val day = match.groupValues[3].toInt()
+            validateStrictCalendarDate(year, month, day)
+            "%04d-%02d-%02d".format(Locale.US, year, month, day)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun resolveSmartOffDateSuggestion(
+        firstWorkDate: String?,
+        suggestedOffDate: String? = null,
+        subsequentEpisodeFirstWorkDate: String? = null,
+        subsequentEpisodeProjectName: String? = null,
+        transferTargetFirstWorkDate: String? = null,
+        transferTargetProjectName: String? = null,
+        todayIso: String = todayIsoInHcm()
+    ): SmartOffDateSuggestionSpec {
+        val safeToday = normalizeStrictIsoDateOrNull(todayIso) ?: todayIsoInHcm()
+        val validFirstWork = normalizeStrictIsoDateOrNull(firstWorkDate)
+        val validSuggestedOff = normalizeStrictIsoDateOrNull(suggestedOffDate)
+        val validSubseqStart = normalizeStrictIsoDateOrNull(subsequentEpisodeFirstWorkDate)
+        val validTransferStart = normalizeStrictIsoDateOrNull(transferTargetFirstWorkDate)
+
+        val nextStart = validSubseqStart ?: validTransferStart
+        val rawMax = if (nextStart != null) minOf(safeToday, nextStart) else safeToday
+        val maxDateIso = if (validFirstWork != null && rawMax < validFirstWork) validFirstWork else rawMax
+
+        val defaultOffDateIso = when {
+            validSuggestedOff != null -> validSuggestedOff
+            validTransferStart != null -> {
+                val capped = minOf(safeToday, validTransferStart)
+                if (validFirstWork != null) maxOf(validFirstWork, capped) else capped
+            }
+            validSubseqStart != null -> {
+                val capped = minOf(safeToday, validSubseqStart)
+                if (validFirstWork != null) maxOf(validFirstWork, capped) else capped
+            }
+            else -> safeToday
+        }
+
+        val nextProjectName = subsequentEpisodeProjectName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: transferTargetProjectName?.trim()?.takeIf { it.isNotEmpty() }
+
+        val helperBannerVi = if (nextStart != null) {
+            val nextStartUi = isoDateToUiDate(nextStart)
+            val suggestedUi = isoDateToUiDate(defaultOffDateIso)
+            if (nextProjectName != null) {
+                "NLĐ đã sang dự án $nextProjectName từ $nextStartUi. Hệ thống gợi ý ngày nghỉ $suggestedUi để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+            } else {
+                "NLĐ đã có đợt làm việc mới từ $nextStartUi. Hệ thống gợi ý ngày nghỉ $suggestedUi để không trùng đợt làm việc (có thể chọn ngày sớm hơn nếu NLĐ nghỉ trước đó)."
+            }
+        } else {
+            null
+        }
+
+        return SmartOffDateSuggestionSpec(
+            defaultOffDateIso = defaultOffDateIso,
+            minDateIso = validFirstWork,
+            maxDateIso = maxDateIso,
+            nextEpisodeFirstWorkDateIso = nextStart,
+            nextEpisodeProjectName = nextProjectName,
+            helperBannerVi = helperBannerVi
+        )
+    }
+
     fun mapProviderType(rawProvider: String): String {
         return when (rawProvider.trim().lowercase(Locale.ROOT)) {
             "hrp" -> "hrp"
@@ -1820,7 +1891,8 @@ object DirectEntryContract {
      */
     fun validateDirectEditFormFields(
         baseline: WorkerEntryDetail,
-        form: DirectEditFormInput
+        form: DirectEditFormInput,
+        maxOffDateIso: String? = null
     ): Map<String, String> {
         val errors = linkedMapOf<String, String>()
 
@@ -1870,6 +1942,24 @@ object DirectEntryContract {
                 val statusChanged = cleanStatus != baseline.employmentStatus.trim() ||
                     isoEff != baseline.employmentEffectiveDate.trim() ||
                     (cleanStatus == "OFF" && form.employmentLeaveReason.trim() != baseline.employmentLeaveReason.orEmpty().trim())
+                if (statusChanged && cleanStatus == "OFF") {
+                    val minFirstWork = if (isValidUiOrIsoDate(form.firstWorkDate.trim())) {
+                        runCatching { uiDateToIsoDate(form.firstWorkDate) }.getOrNull()
+                    } else {
+                        normalizeStrictIsoDateOrNull(baseline.firstWorkDate)
+                    }
+                    val effectiveMaxOff = normalizeStrictIsoDateOrNull(maxOffDateIso)
+                        ?: normalizeStrictIsoDateOrNull(baseline.subsequentEpisodeFirstWorkDate)?.let { nextIso ->
+                            minOf(todayIsoInHcm(), nextIso)
+                        }
+                    if (minFirstWork != null && isoEff < minFirstWork) {
+                        errors["employment_effective_date"] =
+                            "Ngày nghỉ không được sớm hơn ngày bắt đầu đi làm (${isoDateToUiDate(minFirstWork)})."
+                    } else if (effectiveMaxOff != null && (minFirstWork == null || effectiveMaxOff >= minFirstWork) && isoEff > effectiveMaxOff) {
+                        errors["employment_effective_date"] =
+                            "Ngày nghỉ không được vượt quá ${isoDateToUiDate(effectiveMaxOff)} để tránh trùng đợt làm việc mới."
+                    }
+                }
                 if (statusChanged && cleanStatus == "OFF" && form.employmentLeaveReason.trim().isEmpty()) {
                     errors["employment_leave_reason"] =
                         "Khi chọn trạng thái Đã nghỉ, bắt buộc phải nhập Lý do nghỉ việc."
@@ -2436,7 +2526,10 @@ object DirectEntryContract {
                         pendingLoanTargetProjectName = item.optNullableString("pending_loan_target_project_name"),
                         isBorrowedId = item.optBoolean("is_borrowed_id", false),
                         borrowedHolderFullName = item.optNullableString("borrowed_holder_full_name"),
-                        borrowedHolderCccdMasked = item.optNullableString("borrowed_holder_cccd_masked")
+                        borrowedHolderCccdMasked = item.optNullableString("borrowed_holder_cccd_masked"),
+                        suggestedOffDate = item.optNullableString("suggested_off_date"),
+                        subsequentEpisodeFirstWorkDate = item.optNullableString("subsequent_episode_first_work_date"),
+                        subsequentEpisodeProjectName = item.optNullableString("subsequent_episode_project_name")
                     )
                 )
             }
@@ -2689,7 +2782,13 @@ object DirectEntryContract {
             isBorrowedId = entry.optBoolean("is_borrowed_id", false),
             borrowedHolderFullName = entry.optNullableString("borrowed_holder_full_name"),
             borrowedHolderCccdMasked = entry.optNullableString("borrowed_holder_cccd_masked"),
-            borrowedHolderCccd = entry.optNullableString("borrowed_holder_cccd")
+            borrowedHolderCccd = entry.optNullableString("borrowed_holder_cccd"),
+            suggestedOffDate = entry.optNullableString("suggested_off_date")
+                ?: statusObj.optNullableString("suggested_off_date"),
+            subsequentEpisodeFirstWorkDate = entry.optNullableString("subsequent_episode_first_work_date")
+                ?: statusObj.optNullableString("subsequent_episode_first_work_date"),
+            subsequentEpisodeProjectName = entry.optNullableString("subsequent_episode_project_name")
+                ?: statusObj.optNullableString("subsequent_episode_project_name")
         )
     }
 
@@ -2866,6 +2965,20 @@ object DirectEntryContract {
         }
         val dateOnly = raw.take(10)
         return if (ISO_DATE_REGEX.matches(dateOnly)) isoDateToUiDate(dateOnly) else raw
+    }
+
+    fun formatWorkerProfileCreatorDisplay(createdByDisplayName: String?): String =
+        createdByDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Chưa ghi nhận"
+
+    fun formatWorkerProfileCreatedAtVn(createdAt: String?): String {
+        val raw = createdAt?.trim()?.takeIf { it.isNotEmpty() } ?: return "Chưa ghi nhận"
+        val epochMs = runCatching { AttendanceTimeContract.parseIsoInstantToEpochMillis(raw) }.getOrNull()
+        if (epochMs != null) {
+            return SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            }.format(Date(epochMs))
+        }
+        return if (ISO_DATE_REGEX.matches(raw)) isoDateToUiDate(raw) else raw
     }
 
     private val SYSTEM_REVISION_REASON_REGEX = Regex(
@@ -3773,7 +3886,9 @@ object DirectEntryContract {
             episodes = episodes,
             revisions = revisions,
             loanHomeCandidates = loanHomeCandidates,
-            piiRedacted = obj.optBoolean("pii_redacted", false)
+            piiRedacted = obj.optBoolean("pii_redacted", false),
+            createdByDisplayName = obj.optNullableString("created_by_display_name"),
+            createdAt = obj.optNullableString("created_at")
         )
     }
 
@@ -3848,7 +3963,11 @@ object DirectEntryContract {
     fun parseWorkerProfileDetailResponse(json: JSONObject): WorkerProfileSummary {
         val profileObj = json.optJSONObject("profile")
             ?: throw contractInvalid("WORKER_PROFILE_DETAIL_MISSING")
-        return parseWorkerProfileSummaryObject(profileObj)
+        val parsed = parseWorkerProfileSummaryObject(profileObj)
+        return parsed.copy(
+            createdByDisplayName = parsed.createdByDisplayName ?: json.optNullableString("created_by_display_name"),
+            createdAt = parsed.createdAt ?: json.optNullableString("created_at")
+        )
     }
 
     fun parseWorkerProfilePrivilegedEditResponse(json: JSONObject): WorkerProfilePrivilegedEditResult {
@@ -3992,6 +4111,7 @@ object DirectEntryContract {
                         targetEntryId = it.optNullableString("target_entry_id"),
                         targetProjectId = it.optNullableString("target_project_id"),
                         targetProjectName = it.optNullableString("target_project_name"),
+                        targetFirstWorkDate = it.optNullableString("target_first_work_date"),
                         notificationKind = it.optNullableString("notification_kind")?.uppercase(Locale.ROOT)
                             ?: "PERMANENT_TRANSFER",
                         actionSummary = it.optString("action_summary", "").trim(),

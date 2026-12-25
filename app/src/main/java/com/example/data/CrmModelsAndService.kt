@@ -68,12 +68,28 @@ data class CrmAssigneeOption(
     val roles: List<String>
 )
 
+data class CrmBranchOption(
+    val branchId: String,
+    val branchCode: String,
+    val displayName: String
+)
+
+data class CrmChannelOption(
+    val channelAccountId: String,
+    val displayName: String,
+    val branchCode: String? = null,
+    val channelKind: String? = null,
+    val active: Boolean = true
+)
+
 data class CrmCatalogs(
     val projects: List<CrmProjectOption> = emptyList(),
     val industrialParks: List<CrmIndustrialParkOption> = emptyList(),
     val provinces: List<CrmProvinceOption> = emptyList(),
     val tags: List<CrmTagRef> = emptyList(),
-    val crmAssignees: List<CrmAssigneeOption> = emptyList()
+    val crmAssignees: List<CrmAssigneeOption> = emptyList(),
+    val branches: List<CrmBranchOption> = emptyList(),
+    val channels: List<CrmChannelOption> = emptyList()
 )
 
 data class CrmNotificationItem(
@@ -118,6 +134,8 @@ data class CrmLeadsFilterState(
     val scheduleFilter: String? = null, // "OVERDUE" | "TODAY" | "TOMORROW" | "NEXT_7_DAYS" | "UNWORKED" | "UNSCHEDULED"
     val tagIds: List<String> = emptyList(),
     val sourceChannel: String? = null,
+    val sourceBranchId: String? = null,
+    val sourceChannelAccountId: String? = null,
     val targetProjectId: String? = null,
     val targetIndustrialParkId: String? = null,
     val search: String = "",
@@ -229,7 +247,18 @@ data class CrmCareCycleItem(
     val tags: List<CrmTagRef>,
     val version: Int,
     val createdAt: String,
-    val intakeStatus: CrmCycleIntakeStatus? = null
+    val intakeStatus: CrmCycleIntakeStatus? = null,
+    val sourceChannelAccountId: String? = null,
+    val sourceChannelName: String? = null,
+    val sourceExternalAccountId: String? = null,
+    val sourceBranchId: String? = null,
+    val sourceBranchCode: String? = null,
+    val sourceBranchName: String? = null,
+    val unconfiguredFacebookPage: Boolean = false,
+    val latestEntryType: String? = null,
+    val latestAdId: String? = null,
+    val latestAdName: String? = null,
+    val latestFbCampaignName: String? = null
 )
 
 data class CrmLeadsPage(
@@ -314,11 +343,40 @@ data class CrmContactPhoneItem(
     val active: Boolean
 )
 
+data class CrmLeadSourceRawContext(
+    val fbCampaignName: String? = null,
+    val adName: String? = null,
+    val quangCao: String? = null,
+    val adId: String? = null,
+    val quangCaoId: String? = null,
+    val facebookPageName: String? = null,
+    val pageTen: String? = null,
+    val entryType: String? = null
+) {
+    val resolvedAdName: String?
+        get() = adName?.trim()?.takeIf { it.isNotEmpty() } ?: quangCao?.trim()?.takeIf { it.isNotEmpty() }
+
+    val resolvedAdId: String?
+        get() = adId?.trim()?.takeIf { it.isNotBlank() } ?: quangCaoId?.trim()?.takeIf { it.isNotBlank() }
+
+    val resolvedPageName: String?
+        get() = facebookPageName?.trim()?.takeIf { it.isNotEmpty() } ?: pageTen?.trim()?.takeIf { it.isNotEmpty() }
+
+    val hasAdsAttribution: Boolean
+        get() = !fbCampaignName.isNullOrBlank() || resolvedAdName != null || resolvedAdId != null
+}
+
+data class CrmAdsAttributionSummary(
+    val entryTypeLabel: String?,
+    val headline: String?
+)
+
 data class CrmLeadSourceItem(
     val leadSourceId: String,
     val sourceChannel: String,
     val briefId: String?,
-    val capturedAt: String
+    val capturedAt: String,
+    val rawContext: CrmLeadSourceRawContext? = null
 )
 
 data class CrmAttemptHistoryItem(
@@ -860,6 +918,179 @@ object CrmContract {
         return "$yyyy-$mm-$dd"
     }
 
+    fun strictUiOrIsoDateToIsoOrNull(rawDate: String?): String? {
+        val text = rawDate?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return runCatching { DirectEntryContract.uiDateToIsoDate(text) }.getOrNull()
+    }
+
+    fun normalizeWorkerGenderOrNull(raw: String?): String? {
+        val cleaned = raw?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+        return when (cleaned) {
+            "MALE", "NAM" -> "MALE"
+            "FEMALE", "NỮ", "NU" -> "FEMALE"
+            "OTHER", "KHÁC", "KHAC" -> "OTHER"
+            else -> null
+        }
+    }
+
+    fun formatConvertPrimaryPhoneNoticeVi(primaryPhone: String?, phoneMasked: Boolean): String {
+        val clean = primaryPhone?.trim().orEmpty()
+        return if (!phoneMasked && clean.isNotEmpty() && !clean.contains('*')) {
+            "Mặc định dùng SĐT hiện có ($clean)"
+        } else {
+            "Mặc định dùng SĐT chính đang lưu trên hồ sơ CRM"
+        }
+    }
+
+    fun validateConvertTier1Input(input: CrmConvertByCccdInput): BackendApiException? {
+        val cleanProjectId = input.targetProjectId?.trim().orEmpty()
+        if (cleanProjectId.isEmpty()) {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "TARGET_PROJECT_REQUIRED",
+                message = "Vui lòng chọn dự án bàn giao vào làm trước khi gửi."
+            )
+        }
+        val cleanCccdRaw = input.cccd?.trim().orEmpty()
+        if (input.useLinkedWorkerCccd && cleanCccdRaw.isEmpty()) {
+            return null
+        }
+        if (!Regex("^[0-9]{12}$").matches(cleanCccdRaw) || cleanCccdRaw == "000000000000") {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_CCCD_12_INVALID",
+                message = "Số CCCD phải gồm đúng 12 chữ số hợp lệ (không được là 000000000000)."
+            )
+        }
+        if (input.displayName?.trim().isNullOrEmpty()) {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_DISPLAY_NAME_INVALID",
+                message = "Vui lòng nhập họ và tên người lao động."
+            )
+        }
+        if (strictUiOrIsoDateToIsoOrNull(input.dateOfBirthIso) == null) {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_DOB_REQUIRED",
+                message = "Vui lòng chọn hoặc nhập ngày sinh hợp lệ."
+            )
+        }
+        if (normalizeWorkerGenderOrNull(input.gender) == null) {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_GENDER_REQUIRED",
+                message = "Vui lòng chọn giới tính (Nam, Nữ hoặc Khác)."
+            )
+        }
+        val secondaryPhone = input.phone?.trim().orEmpty()
+        if (secondaryPhone.isNotEmpty() && normalizeVietnamPhoneOrNull(secondaryPhone) == null) {
+            return BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "WORKER_PHONE_INVALID",
+                message = "Số điện thoại phụ không hợp lệ (vui lòng nhập SĐT di động Việt Nam 10 chữ số hoặc để trống)."
+            )
+        }
+        return null
+    }
+
+    fun buildConvertTier1Payload(input: CrmConvertByCccdInput): JSONObject {
+        validateConvertTier1Input(input)?.let { throw it }
+        val cleanProjectId = input.targetProjectId!!.trim()
+        val cleanCccdRaw = input.cccd?.trim().orEmpty()
+        val cleanDisplayName = input.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (input.useLinkedWorkerCccd && cleanCccdRaw.isEmpty()) {
+            val body = JSONObject()
+                .put("target_project_id", cleanProjectId)
+                .put("use_linked_worker_cccd", true)
+            if (cleanDisplayName != null) {
+                body.put("display_name", cleanDisplayName)
+            }
+            input.note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(1000)) }
+            return body
+        }
+        val dobIso = strictUiOrIsoDateToIsoOrNull(input.dateOfBirthIso)!!
+        val genderCanonical = normalizeWorkerGenderOrNull(input.gender)!!
+        val cleanPhone = input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizeVietnamPhoneOrNull(it) }
+        val cleanAddress = input.address?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        val cleanNote = input.note?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
+        return JSONObject()
+            .put("cccd", cleanCccdRaw)
+            .put("display_name", cleanDisplayName!!)
+            .put("date_of_birth", dobIso)
+            .put("gender", genderCanonical)
+            .put("phone", cleanPhone ?: JSONObject.NULL)
+            .put("address", cleanAddress ?: JSONObject.NULL)
+            .put("target_project_id", cleanProjectId)
+            .put("note", cleanNote ?: JSONObject.NULL)
+    }
+
+    fun formatCrmAdsSummary(
+        entryType: String? = null,
+        campaignName: String? = null,
+        adName: String? = null,
+        quangCao: String? = null,
+        adId: String? = null,
+        quangCaoId: String? = null
+    ): CrmAdsAttributionSummary {
+        val entryTypeLabel = when (entryType?.trim()?.uppercase(Locale.ROOT)) {
+            "LEAD_FORM" -> "Lead Form"
+            "CLICK_TO_MESSENGER" -> "Click-to-Messenger"
+            "COMMENT" -> "Bình luận Ads"
+            "ORGANIC_INBOX" -> "Nhắn tin tự nhiên"
+            else -> null
+        }
+        val cleanCampaign = campaignName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanAdName = adName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: quangCao?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanAdId = adId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: quangCaoId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val effectiveAdName = if (
+            cleanCampaign != null &&
+            cleanAdName != null &&
+            cleanAdName.contains(cleanCampaign, ignoreCase = true)
+        ) {
+            null
+        } else {
+            cleanAdName
+        }
+        val combined = listOfNotNull(cleanCampaign, effectiveAdName).joinToString(" · ")
+        val headline = when {
+            combined.isNotEmpty() -> combined
+            cleanAdId != null -> "Quảng cáo #$cleanAdId"
+            else -> null
+        }
+        return CrmAdsAttributionSummary(
+            entryTypeLabel = entryTypeLabel,
+            headline = headline
+        )
+    }
+
+    fun formatLeadSourceTimelineSubtitle(rawContext: CrmLeadSourceRawContext?): String? {
+        if (rawContext == null) return null
+        val pagePart = rawContext.resolvedPageName?.let { "Trang: $it" }
+        val ads = formatCrmAdsSummary(
+            entryType = rawContext.entryType,
+            campaignName = rawContext.fbCampaignName,
+            adName = rawContext.adName,
+            quangCao = rawContext.quangCao,
+            adId = rawContext.adId,
+            quangCaoId = rawContext.quangCaoId
+        )
+        val adsPart = ads.headline?.let { "Quảng cáo: $it" }
+        return listOfNotNull(pagePart, ads.entryTypeLabel, adsPart)
+            .joinToString(" · ")
+            .takeIf { it.isNotEmpty() }
+    }
+
     fun buildCallbackPresetIso(presetKey: String, nowMs: Long = System.currentTimeMillis()): String {
         val hcmZone = TimeZone.getTimeZone("GMT+07:00")
         val cal = GregorianCalendar(hcmZone).apply { timeInMillis = nowMs }
@@ -1132,7 +1363,23 @@ object CrmContract {
                     displayName = a.optString("display_name", "").trim(),
                     roles = a.optStringList("roles")
                 )
-            }.filter { it.appUserId.isNotEmpty() }
+            }.filter { it.appUserId.isNotEmpty() },
+            branches = data.optJSONArray("branches").mapObjects { b ->
+                CrmBranchOption(
+                    branchId = b.optString("branch_id", "").trim(),
+                    branchCode = b.optString("branch_code", "").trim(),
+                    displayName = b.optString("display_name", "").trim()
+                )
+            }.filter { it.branchId.isNotEmpty() },
+            channels = data.optJSONArray("channels").mapObjects { c ->
+                CrmChannelOption(
+                    channelAccountId = c.optString("channel_account_id", "").trim(),
+                    displayName = c.optString("display_name", "").trim(),
+                    branchCode = c.optNullString("branch_code"),
+                    channelKind = c.optNullString("channel_kind"),
+                    active = c.optBoolean("active", true)
+                )
+            }.filter { it.channelAccountId.isNotEmpty() }
         )
     }
 
@@ -1264,11 +1511,24 @@ object CrmContract {
             contact = contact,
             phones = phones,
             leadSources = data.optJSONArray("lead_sources").mapObjects { ls ->
+                val rawCtx = ls.optJSONObject("raw_context")?.let { rc ->
+                    CrmLeadSourceRawContext(
+                        fbCampaignName = rc.optNullString("fb_campaign_name"),
+                        adName = rc.optNullString("ad_name"),
+                        quangCao = rc.optNullString("quang_cao"),
+                        adId = rc.optNullString("ad_id"),
+                        quangCaoId = rc.optNullString("quang_cao_id"),
+                        facebookPageName = rc.optNullString("facebook_page_name"),
+                        pageTen = rc.optNullString("page_ten"),
+                        entryType = rc.optNullString("entry_type")
+                    )
+                }
                 CrmLeadSourceItem(
                     leadSourceId = ls.optString("lead_source_id", ""),
                     sourceChannel = ls.optString("source_channel", "MANUAL"),
                     briefId = ls.optNullString("brief_id"),
-                    capturedAt = ls.optString("captured_at", "")
+                    capturedAt = ls.optString("captured_at", ""),
+                    rawContext = rawCtx
                 )
             },
             attempts = data.optJSONArray("attempts").mapObjects { at ->
@@ -1476,6 +1736,12 @@ object CrmContract {
             put("schedule_filter", filter.scheduleFilter?.trim().orEmpty())
             put("tag_ids", JSONArray(cleanTags))
             put("source_channel", filter.sourceChannel?.trim().orEmpty())
+            filter.sourceBranchId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("source_branch_id", it)
+            }
+            filter.sourceChannelAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("source_channel_account_id", it)
+            }
             put("target_project_id", filter.targetProjectId?.trim().orEmpty())
             filter.targetIndustrialParkId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 put("target_industrial_park_id", it)
@@ -1531,6 +1797,8 @@ object CrmContract {
             scheduleFilter = fp["schedule_filter"]?.trim()?.takeIf { it.isNotEmpty() },
             tagIds = resolvedTagIds,
             sourceChannel = fp["source_channel"]?.trim()?.takeIf { it.isNotEmpty() },
+            sourceBranchId = fp["source_branch_id"]?.trim()?.takeIf { it.isNotEmpty() },
+            sourceChannelAccountId = fp["source_channel_account_id"]?.trim()?.takeIf { it.isNotEmpty() },
             targetProjectId = fp["target_project_id"]?.trim()?.takeIf { it.isNotEmpty() },
             targetIndustrialParkId = fp["target_industrial_park_id"]?.trim()?.takeIf { it.isNotEmpty() },
             search = fp["search"]?.trim().orEmpty(),
@@ -1674,7 +1942,18 @@ object CrmContract {
             tags = obj.optJSONArray("tags").mapObjects(::parseTagRef),
             version = obj.optInt("version", 1).coerceAtLeast(1),
             createdAt = obj.optString("created_at", ""),
-            intakeStatus = parseCycleIntakeStatus(obj.optJSONObject("intake_status"))
+            intakeStatus = parseCycleIntakeStatus(obj.optJSONObject("intake_status")),
+            sourceChannelAccountId = obj.optNullString("source_channel_account_id"),
+            sourceChannelName = obj.optNullString("source_channel_name"),
+            sourceExternalAccountId = obj.optNullString("source_external_account_id"),
+            sourceBranchId = obj.optNullString("source_branch_id"),
+            sourceBranchCode = obj.optNullString("source_branch_code"),
+            sourceBranchName = obj.optNullString("source_branch_name"),
+            unconfiguredFacebookPage = obj.optBoolean("unconfigured_facebook_page", false),
+            latestEntryType = obj.optNullString("latest_entry_type"),
+            latestAdId = obj.optNullString("latest_ad_id"),
+            latestAdName = obj.optNullString("latest_ad_name"),
+            latestFbCampaignName = obj.optNullString("latest_fb_campaign_name")
         )
     }
 
@@ -1700,6 +1979,12 @@ object CrmContract {
         }
         filter.sourceChannel?.trim()?.takeIf { it.isNotEmpty() }?.let {
             builder.addQueryParameter("source_channel", it.uppercase(Locale.ROOT))
+        }
+        filter.sourceBranchId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("source_branch_id", it)
+        }
+        filter.sourceChannelAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            builder.addQueryParameter("source_channel_account_id", it)
         }
         filter.targetProjectId?.trim()?.takeIf { it.isNotEmpty() }?.let {
             builder.addQueryParameter("target_project_id", it)
@@ -1918,50 +2203,7 @@ class CrmService(
         input: CrmConvertByCccdInput,
         idempotencyKey: String
     ): CrmConvertByCccdResult {
-        val cleanProjectId = input.targetProjectId?.trim().orEmpty()
-        if (cleanProjectId.isEmpty()) {
-            throw BackendApiException(
-                kind = BackendFailureKind.INVALID_REQUEST,
-                statusCode = 400,
-                backendCode = "TARGET_PROJECT_REQUIRED",
-                message = "Vui lòng chọn dự án bàn giao vào làm trước khi gửi."
-            )
-        }
-        val body = JSONObject().put("target_project_id", cleanProjectId)
-        val cleanCccd = input.cccd?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanDisplayName = input.displayName?.trim()?.takeIf { it.isNotEmpty() }
-        if (input.useLinkedWorkerCccd && cleanCccd == null) {
-            body.put("use_linked_worker_cccd", true)
-            if (cleanDisplayName != null) {
-                body.put("display_name", cleanDisplayName)
-            }
-        } else {
-            val validCccd = CrmContract.normalizeCccd12OrNull(cleanCccd)
-                ?: throw BackendApiException(
-                    kind = BackendFailureKind.INVALID_REQUEST,
-                    statusCode = 400,
-                    backendCode = "WORKER_CCCD_12_INVALID",
-                    message = "Số CCCD phải gồm đúng 12 chữ số."
-                )
-            if (cleanDisplayName.isNullOrBlank()) {
-                throw BackendApiException(
-                    kind = BackendFailureKind.INVALID_REQUEST,
-                    statusCode = 400,
-                    backendCode = "WORKER_DISPLAY_NAME_INVALID",
-                    message = "Họ và tên người lao động là bắt buộc."
-                )
-            }
-            body.put("cccd", validCccd)
-            body.put("display_name", cleanDisplayName)
-            if (!input.useLinkedWorkerCccd) {
-                body.put("use_linked_worker_cccd", false)
-            }
-        }
-        input.dateOfBirthIso?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("date_of_birth", it) }
-        input.gender?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("gender", it.take(32)) }
-        input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("phone", it) }
-        input.address?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("address", it.take(500)) }
-        input.note?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("note", it.take(1000)) }
+        val body = CrmContract.buildConvertTier1Payload(input)
 
         val json = httpClient.postJson(
             path = "/api/crm/leads/${careCycleId.trim()}/convert-tier1",

@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -170,6 +171,7 @@ import com.example.ui.components.HrpCompactFab
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpHaptics
 import com.example.ui.components.HrpInitialsAvatar
+import com.example.ui.components.HrpIsoDateUtils
 import com.example.ui.components.HrpSegmentedTabGroup
 import com.example.ui.components.HrpSegmentedTabItem
 import com.example.ui.components.HrpSkeletonCard
@@ -218,6 +220,85 @@ private fun sanitizeMultiLineInput(raw: String, maxLen: Int): String =
 private fun sanitizePhoneInput(raw: String): String =
     raw.filter { ch -> ch.isDigit() || ch == '+' || ch == '-' || ch == ' ' || ch == '.' || ch == '(' || ch == ')' }
         .take(64)
+
+internal fun startOfDayLocalMillis(isoDate: String): Long? {
+    val parts = isoDate.trim().split('-')
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: return null
+    val month = parts.getOrNull(1)?.toIntOrNull() ?: return null
+    val day = parts.getOrNull(2)?.toIntOrNull() ?: return null
+    return runCatching {
+        java.util.Calendar.getInstance().apply {
+            set(year, month - 1, day, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }.getOrNull()
+}
+
+internal fun showConstrainedIsoDatePickerDialog(
+    context: android.content.Context,
+    currentUiOrIso: String,
+    fallbackIso: String,
+    minDateIso: String? = null,
+    maxDateIso: String? = null,
+    onPickedIso: (String) -> Unit
+) {
+    val currentIso = runCatching { DirectEntryContract.uiDateToIsoDate(currentUiOrIso) }.getOrNull()
+        ?: DirectEntryContract.normalizeStrictIsoDateOrNull(fallbackIso)
+        ?: DirectEntryContract.todayIsoInHcm()
+    val safeMinIso = DirectEntryContract.normalizeStrictIsoDateOrNull(minDateIso)
+    val rawMaxIso = DirectEntryContract.normalizeStrictIsoDateOrNull(maxDateIso)
+    val safeMaxIso = if (safeMinIso != null && rawMaxIso != null && rawMaxIso < safeMinIso) {
+        safeMinIso
+    } else {
+        rawMaxIso
+    }
+    var initIso = currentIso
+    if (safeMaxIso != null && initIso > safeMaxIso) initIso = safeMaxIso
+    if (safeMinIso != null && initIso < safeMinIso) initIso = safeMinIso
+    val (initYear, initMonthZero, initDay) = HrpIsoDateUtils.splitYearMonthDay(
+        initIso,
+        DirectEntryContract.todayIsoInHcm()
+    )
+    val dialog = android.app.DatePickerDialog(
+        context,
+        { _, year, monthZeroBased, dayOfMonth ->
+            var picked = String.format(Locale.US, "%04d-%02d-%02d", year, monthZeroBased + 1, dayOfMonth)
+            if (safeMaxIso != null && picked > safeMaxIso) picked = safeMaxIso
+            if (safeMinIso != null && picked < safeMinIso) picked = safeMinIso
+            onPickedIso(picked)
+        },
+        initYear,
+        initMonthZero,
+        initDay
+    )
+    val minMs = safeMinIso?.let { startOfDayLocalMillis(it) }
+    val maxMs = safeMaxIso?.let { HrpIsoDateUtils.endOfDayLocalMillis(it) }
+    if (maxMs != null) {
+        dialog.datePicker.maxDate = maxMs
+    }
+    if (minMs != null && (maxMs == null || minMs <= maxMs)) {
+        dialog.datePicker.minDate = minMs
+    }
+    dialog.show()
+}
+
+@Composable
+internal fun SmartOffDateHelperBanner(text: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = SemanticColors.InfoBg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("off_date_suggestion_helper_banner")
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = SemanticColors.InfoText,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+    }
+}
 
 data class DropdownOptionItem(
     val id: String,
@@ -3182,6 +3263,7 @@ fun WorkersAndDirectEntryScreen(
     val salaryAdvanceDialogOpen by viewModel.salaryAdvanceDialogOpen.collectAsStateWithLifecycle()
     val transferNotifications by viewModel.transferNotifications.collectAsStateWithLifecycle()
     val transferNotificationUnreadCount by viewModel.transferNotificationUnreadCount.collectAsStateWithLifecycle()
+    val activeTransferOffboardingNotif by viewModel.activeTransferOffboardingNotification.collectAsStateWithLifecycle()
     val unattachedSearchMatches by viewModel.workerSearchUnattachedMatches.collectAsStateWithLifecycle()
     val selectedWorkerProfileDetail by viewModel.selectedWorkerProfileDetail.collectAsStateWithLifecycle()
     val standaloneWorkerProfileDetail by viewModel.standaloneWorkerProfileDetail.collectAsStateWithLifecycle()
@@ -4033,6 +4115,11 @@ fun WorkersAndDirectEntryScreen(
     }
 
     proposeTarget?.let { (worker, detailBaseline) ->
+        val matchedTransferNotif = activeTransferOffboardingNotif
+            ?.takeIf { !it.isTemporaryLoan && it.sourceEntryId.equals(worker.entryId, ignoreCase = true) }
+            ?: transferNotifications.firstOrNull {
+                !it.isTemporaryLoan && it.sourceEntryId.equals(worker.entryId, ignoreCase = true)
+            }
         WorkerProposeChangeDialog(
             worker = worker,
             baselineDetail = detailBaseline,
@@ -4048,11 +4135,21 @@ fun WorkersAndDirectEntryScreen(
                     proposal = proposal,
                     reason = reason
                 )
-            }
+            },
+            transferNotification = matchedTransferNotif
         )
     }
 
     directEditTarget?.let { (worker, detailBaseline) ->
+        val matchedTransferNotif = activeTransferOffboardingNotif
+            ?.takeIf { !it.isTemporaryLoan && it.sourceEntryId.equals(worker.entryId, ignoreCase = true) }
+            ?: transferNotifications.firstOrNull {
+                !it.isTemporaryLoan && it.sourceEntryId.equals(worker.entryId, ignoreCase = true)
+            }
+        val openedFromTransferNotif = activeTransferOffboardingNotif
+            ?.takeIf { !it.isTemporaryLoan }
+            ?.sourceEntryId
+            ?.equals(worker.entryId, ignoreCase = true) == true
         WorkerPrivilegedEditDialog(
             worker = worker,
             baselineDetail = detailBaseline,
@@ -4094,7 +4191,9 @@ fun WorkersAndDirectEntryScreen(
             },
             onRetryDocument = { docType, reason ->
                 viewModel.retryDirectEditDocument(docType, reason)
-            }
+            },
+            transferNotification = matchedTransferNotif,
+            preselectOffboarding = openedFromTransferNotif
         )
     }
 
@@ -4916,6 +5015,17 @@ internal fun WorkerEntryDetailDialog(
                         DetailItemRow("Nơi cấp CCCD", detail.nationalIdIssuedPlace.trim())
                     }
                     DetailItemRow("Địa chỉ", detail.address?.trim()?.ifEmpty { null } ?: "—")
+                    if (workerProfileDetail != null) {
+                        DetailItemRow(
+                            "Người tạo hồ sơ",
+                            DirectEntryContract.formatWorkerProfileCreatorDisplay(workerProfileDetail.createdByDisplayName)
+                        )
+                        DetailItemRow(
+                            "Thời điểm tạo",
+                            DirectEntryContract.formatWorkerProfileCreatedAtVn(workerProfileDetail.createdAt),
+                            tabular = true
+                        )
+                    }
                 }
 
                 WorkerDetailGroupTile(title = "Dự án & Tuyển dụng") {
@@ -5217,8 +5327,10 @@ internal fun WorkerProposeChangeDialog(
     error: String?,
     onDismiss: () -> Unit,
     onSubmit: (targetKind: String, expectedVersion: Int, proposal: JSONObject, reason: String?) -> Unit,
-    renderInDialog: Boolean = true
+    renderInDialog: Boolean = true,
+    transferNotification: WorkerTransferNotificationItem? = null
 ) {
+    val context = LocalContext.current
     val expectedVersion = baselineDetail?.version ?: worker.entryVersion
     var selectedTargetKind by remember { mutableStateOf("ENTRY_FIELD") }
 
@@ -5294,10 +5406,47 @@ internal fun WorkerProposeChangeDialog(
     val allowedStatusCodes = remember(baselineStatus) {
         DirectEntryContract.allowedWorkStatusTargets(baselineStatus)
     }
+    val offDateSpec = remember(
+        baselineDetail?.firstWorkDate,
+        baselineDetail?.suggestedOffDate,
+        baselineDetail?.subsequentEpisodeFirstWorkDate,
+        baselineDetail?.subsequentEpisodeProjectName,
+        worker.firstWorkDate,
+        worker.suggestedOffDate,
+        worker.subsequentEpisodeFirstWorkDate,
+        worker.subsequentEpisodeProjectName,
+        transferNotification?.targetFirstWorkDate,
+        transferNotification?.targetProjectName
+    ) {
+        DirectEntryContract.resolveSmartOffDateSuggestion(
+            firstWorkDate = baselineDetail?.firstWorkDate ?: worker.firstWorkDate,
+            suggestedOffDate = baselineDetail?.suggestedOffDate ?: worker.suggestedOffDate,
+            subsequentEpisodeFirstWorkDate = baselineDetail?.subsequentEpisodeFirstWorkDate
+                ?: worker.subsequentEpisodeFirstWorkDate,
+            subsequentEpisodeProjectName = baselineDetail?.subsequentEpisodeProjectName
+                ?: worker.subsequentEpisodeProjectName,
+            transferTargetFirstWorkDate = transferNotification?.targetFirstWorkDate,
+            transferTargetProjectName = transferNotification?.targetProjectName
+        )
+    }
     var targetStatus by remember(baselineStatus) {
         mutableStateOf(allowedStatusCodes.firstOrNull().orEmpty())
     }
-    var effectiveDateUi by remember { mutableStateOf(DirectEntryContract.todayUiInHcm()) }
+    var userEditedEffectiveDate by remember(worker.entryId) { mutableStateOf(false) }
+    var effectiveDateUi by remember(worker.entryId) {
+        mutableStateOf(
+            if (targetStatus == "OFF") {
+                DirectEntryContract.isoDateToUiDate(offDateSpec.defaultOffDateIso)
+            } else {
+                DirectEntryContract.todayUiInHcm()
+            }
+        )
+    }
+    LaunchedEffect(targetStatus, offDateSpec.defaultOffDateIso) {
+        if (!userEditedEffectiveDate && targetStatus == "OFF") {
+            effectiveDateUi = DirectEntryContract.isoDateToUiDate(offDateSpec.defaultOffDateIso)
+        }
+    }
     var leaveReason by remember { mutableStateOf("") }
 
     var localError by remember { mutableStateOf<String?>(null) }
@@ -5571,18 +5720,68 @@ internal fun WorkerProposeChangeDialog(
                                             label = label,
                                             selected = targetStatus == code,
                                             showSelectedCheck = true,
-                                            onClick = { targetStatus = code },
+                                            onClick = {
+                                                if (targetStatus != code) {
+                                                    targetStatus = code
+                                                    if (!userEditedEffectiveDate) {
+                                                        effectiveDateUi = if (code == "OFF") {
+                                                            DirectEntryContract.isoDateToUiDate(offDateSpec.defaultOffDateIso)
+                                                        } else {
+                                                            DirectEntryContract.todayUiInHcm()
+                                                        }
+                                                    }
+                                                }
+                                            },
                                             testTag = "propose_status_chip_$code"
                                         )
                                     }
                             }
                             OutlinedTextField(
                                 value = effectiveDateUi,
-                                onValueChange = { effectiveDateUi = sanitizeSingleLineInput(it, 10) },
+                                onValueChange = {
+                                    userEditedEffectiveDate = true
+                                    effectiveDateUi = sanitizeSingleLineInput(it, 10)
+                                },
                                 label = { Text("Ngày hiệu lực (DD/MM/YYYY) *") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            showConstrainedIsoDatePickerDialog(
+                                                context = context,
+                                                currentUiOrIso = effectiveDateUi,
+                                                fallbackIso = if (targetStatus == "OFF") {
+                                                    offDateSpec.defaultOffDateIso
+                                                } else {
+                                                    DirectEntryContract.todayIsoInHcm()
+                                                },
+                                                minDateIso = if (targetStatus == "OFF") offDateSpec.minDateIso else null,
+                                                maxDateIso = if (targetStatus == "OFF") {
+                                                    offDateSpec.maxDateIso
+                                                } else {
+                                                    DirectEntryContract.todayIsoInHcm()
+                                                },
+                                                onPickedIso = { pickedIso ->
+                                                    userEditedEffectiveDate = true
+                                                    effectiveDateUi = DirectEntryContract.isoDateToUiDate(pickedIso)
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("propose_status_effective_date_picker_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = "Chọn ngày hiệu lực"
+                                        )
+                                    }
+                                },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("propose_status_effective_date_input")
                             )
+                            if (targetStatus == "OFF" && offDateSpec.helperBannerVi != null) {
+                                SmartOffDateHelperBanner(text = offDateSpec.helperBannerVi)
+                            }
                             if (targetStatus == "OFF") {
                                 OutlinedTextField(
                                     value = leaveReason,
@@ -5638,13 +5837,26 @@ internal fun WorkerProposeChangeDialog(
                                         bankId = bankId,
                                         accountHolderName = accountHolderName
                                     )
-                                    "WORK_STATUS" -> DirectEntryContract.buildWorkStatusChangeProposal(
-                                        status = targetStatus,
-                                        effectiveDateUiOrIso = effectiveDateUi,
-                                        leaveReason = leaveReason,
-                                        baselineStatus = baselineStatus,
-                                        baselineEffectiveDateIso = baselineDetail?.employmentEffectiveDate
-                                    )
+                                    "WORK_STATUS" -> {
+                                        if (targetStatus == "OFF") {
+                                            val isoEff = DirectEntryContract.uiDateToIsoDate(effectiveDateUi)
+                                            if (offDateSpec.minDateIso != null && isoEff < offDateSpec.minDateIso) {
+                                                localError = "Ngày nghỉ không được sớm hơn ngày bắt đầu đi làm (${DirectEntryContract.isoDateToUiDate(offDateSpec.minDateIso)})."
+                                                return@Button
+                                            }
+                                            if (offDateSpec.nextEpisodeFirstWorkDateIso != null && isoEff > offDateSpec.maxDateIso) {
+                                                localError = "Ngày nghỉ không được vượt quá ${DirectEntryContract.isoDateToUiDate(offDateSpec.maxDateIso)} để tránh trùng đợt làm việc mới."
+                                                return@Button
+                                            }
+                                        }
+                                        DirectEntryContract.buildWorkStatusChangeProposal(
+                                            status = targetStatus,
+                                            effectiveDateUiOrIso = effectiveDateUi,
+                                            leaveReason = leaveReason,
+                                            baselineStatus = baselineStatus,
+                                            baselineEffectiveDateIso = baselineDetail?.employmentEffectiveDate
+                                        )
+                                    }
                                     else -> JSONObject()
                                 }
                                 if (proposal.length() == 0) {
@@ -5694,7 +5906,9 @@ internal fun WorkerPrivilegedEditDialog(
     onPrepareMultiImagePdfDocument: ((documentType: String, uris: List<Uri>, existingRef: StagedDocumentRef?, onPrepared: (StagedDocumentRef) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onAttachStagedDocument: ((documentType: String, stagedRef: StagedDocumentRef) -> Unit)? = null,
     onClearStagedDocument: ((documentType: String) -> Unit)? = null,
-    onRetryDocument: ((documentType: String, reason: String?) -> Unit)? = null
+    onRetryDocument: ((documentType: String, reason: String?) -> Unit)? = null,
+    transferNotification: WorkerTransferNotificationItem? = null,
+    preselectOffboarding: Boolean = false
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -5704,14 +5918,51 @@ internal fun WorkerPrivilegedEditDialog(
     val mergedBanks = remember(catalogBanks) {
         DirectEntryContract.mergeVietQrBankCatalog(catalogBanks)
     }
-    var form by remember(baselineDetail.entryId) {
-        mutableStateOf(DirectEntryContract.createInitialDirectEditFormInput(baselineDetail, catalogBanks))
+    val offDateSpec = remember(
+        baselineDetail.firstWorkDate,
+        baselineDetail.suggestedOffDate,
+        baselineDetail.subsequentEpisodeFirstWorkDate,
+        baselineDetail.subsequentEpisodeProjectName,
+        worker.firstWorkDate,
+        worker.suggestedOffDate,
+        worker.subsequentEpisodeFirstWorkDate,
+        worker.subsequentEpisodeProjectName,
+        transferNotification?.targetFirstWorkDate,
+        transferNotification?.targetProjectName
+    ) {
+        DirectEntryContract.resolveSmartOffDateSuggestion(
+            firstWorkDate = baselineDetail.firstWorkDate.ifBlank { worker.firstWorkDate },
+            suggestedOffDate = baselineDetail.suggestedOffDate ?: worker.suggestedOffDate,
+            subsequentEpisodeFirstWorkDate = baselineDetail.subsequentEpisodeFirstWorkDate
+                ?: worker.subsequentEpisodeFirstWorkDate,
+            subsequentEpisodeProjectName = baselineDetail.subsequentEpisodeProjectName
+                ?: worker.subsequentEpisodeProjectName,
+            transferTargetFirstWorkDate = transferNotification?.targetFirstWorkDate,
+            transferTargetProjectName = transferNotification?.targetProjectName
+        )
+    }
+    var form by remember(baselineDetail.entryId, preselectOffboarding) {
+        val initial = DirectEntryContract.createInitialDirectEditFormInput(baselineDetail, catalogBanks)
+        mutableStateOf(
+            if (preselectOffboarding && !baselineDetail.isTemporaryLoan && baselineDetail.employmentStatus != "OFF") {
+                initial.copy(
+                    employmentStatus = "OFF",
+                    employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(offDateSpec.defaultOffDateIso)
+                )
+            } else {
+                initial
+            }
+        )
     }
     val selectableStatusCodes = remember(baselineDetail.employmentStatus) {
         DirectEntryContract.selectableDirectEditStatuses(baselineDetail.employmentStatus)
     }
-    val fieldErrors = remember(baselineDetail, form) {
-        DirectEntryContract.validateDirectEditFormFields(baselineDetail, form)
+    val fieldErrors = remember(baselineDetail, form, offDateSpec.nextEpisodeFirstWorkDateIso, offDateSpec.maxDateIso) {
+        DirectEntryContract.validateDirectEditFormFields(
+            baseline = baselineDetail,
+            form = form,
+            maxOffDateIso = if (offDateSpec.nextEpisodeFirstWorkDateIso != null) offDateSpec.maxDateIso else null
+        )
     }
     var localError by remember { mutableStateOf<String?>(null) }
     var preparingDocType by remember { mutableStateOf<String?>(null) }
@@ -6189,14 +6440,14 @@ internal fun WorkerPrivilegedEditDialog(
                                                     val baselineEffUi = DirectEntryContract.isoDateToUiDate(
                                                         baselineDetail.employmentEffectiveDate
                                                     )
-                                                    val nextEffUi = if (
+                                                    val nextEffUi = when {
+                                                        code == "OFF" && code != baselineDetail.employmentStatus ->
+                                                            DirectEntryContract.isoDateToUiDate(offDateSpec.defaultOffDateIso)
                                                         code != baselineDetail.employmentStatus &&
-                                                        form.employmentEffectiveDate == baselineEffUi &&
-                                                        DirectEntryContract.todayIsoInHcm() >= baselineDetail.employmentEffectiveDate
-                                                    ) {
-                                                        DirectEntryContract.todayUiInHcm()
-                                                    } else {
-                                                        form.employmentEffectiveDate
+                                                            form.employmentEffectiveDate == baselineEffUi &&
+                                                            DirectEntryContract.todayIsoInHcm() >= baselineDetail.employmentEffectiveDate ->
+                                                            DirectEntryContract.todayUiInHcm()
+                                                        else -> form.employmentEffectiveDate
                                                     }
                                                     form = form.copy(
                                                         employmentStatus = code,
@@ -6228,6 +6479,38 @@ internal fun WorkerPrivilegedEditDialog(
                                     form = form.copy(employmentEffectiveDate = sanitizeSingleLineInput(it, 10))
                                 },
                                 label = { Text("Ngày hiệu lực trạng thái (DD/MM/YYYY)") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            showConstrainedIsoDatePickerDialog(
+                                                context = context,
+                                                currentUiOrIso = form.employmentEffectiveDate,
+                                                fallbackIso = if (form.employmentStatus == "OFF") {
+                                                    offDateSpec.defaultOffDateIso
+                                                } else {
+                                                    DirectEntryContract.todayIsoInHcm()
+                                                },
+                                                minDateIso = if (form.employmentStatus == "OFF") offDateSpec.minDateIso else null,
+                                                maxDateIso = if (form.employmentStatus == "OFF") {
+                                                    offDateSpec.maxDateIso
+                                                } else {
+                                                    DirectEntryContract.todayIsoInHcm()
+                                                },
+                                                onPickedIso = { pickedIso ->
+                                                    form = form.copy(
+                                                        employmentEffectiveDate = DirectEntryContract.isoDateToUiDate(pickedIso)
+                                                    )
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("direct_edit_status_effective_date_picker_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = "Chọn ngày hiệu lực trạng thái"
+                                        )
+                                    }
+                                },
                                 isError = fieldErrors.containsKey("employment_effective_date"),
                                 supportingText = fieldErrors["employment_effective_date"]?.let { msg ->
                                     { Text(msg) }
@@ -6237,6 +6520,9 @@ internal fun WorkerPrivilegedEditDialog(
                                     .fillMaxWidth()
                                     .testTag("direct_edit_status_effective_date_input")
                             )
+                            if (form.employmentStatus == "OFF" && offDateSpec.helperBannerVi != null) {
+                                SmartOffDateHelperBanner(text = offDateSpec.helperBannerVi)
+                            }
                             if (form.employmentStatus == "OFF") {
                                 OutlinedTextField(
                                     value = form.employmentLeaveReason,
@@ -7477,6 +7763,15 @@ internal fun StandaloneWorkerProfileDetailDialog(
                 DetailItemRow("Số điện thoại", phoneDisp, tabular = true)
                 DetailItemRow("Số CCCD", profile.nationalId ?: profile.nationalIdMasked ?: "—", tabular = true)
                 DetailItemRow("Địa chỉ", profile.address?.trim()?.ifEmpty { null } ?: "—")
+                DetailItemRow(
+                    "Người tạo hồ sơ",
+                    DirectEntryContract.formatWorkerProfileCreatorDisplay(profile.createdByDisplayName)
+                )
+                DetailItemRow(
+                    "Thời điểm tạo",
+                    DirectEntryContract.formatWorkerProfileCreatedAtVn(profile.createdAt),
+                    tabular = true
+                )
                 if (profile.episodes.isNotEmpty()) {
                     HorizontalDivider(color = SemanticColors.SurfaceBorder)
                     Text(

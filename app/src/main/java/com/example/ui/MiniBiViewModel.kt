@@ -529,6 +529,10 @@ class MiniBiViewModel internal constructor(
     private val _transferNotificationsLoading = MutableStateFlow(false)
     val transferNotificationsLoading: StateFlow<Boolean> = _transferNotificationsLoading.asStateFlow()
 
+    private val _activeTransferOffboardingNotification = MutableStateFlow<WorkerTransferNotificationItem?>(null)
+    val activeTransferOffboardingNotification: StateFlow<WorkerTransferNotificationItem?> =
+        _activeTransferOffboardingNotification.asStateFlow()
+
     private val _temporaryLoanDecisionTarget = MutableStateFlow<TemporaryLoanDecisionTarget?>(null)
     val temporaryLoanDecisionTarget: StateFlow<TemporaryLoanDecisionTarget?> = _temporaryLoanDecisionTarget.asStateFlow()
 
@@ -2738,6 +2742,7 @@ class MiniBiViewModel internal constructor(
         _transferNotifications.value = emptyList()
         _transferNotificationUnreadCount.value = 0
         _transferNotificationsLoading.value = false
+        _activeTransferOffboardingNotification.value = null
         resetHomeAndCrmState(resetHostFlags = true)
         draftsLoadedForUserKey = null
         _workerRows.value = emptyList()
@@ -6984,6 +6989,7 @@ class MiniBiViewModel internal constructor(
             return
         }
         val canManaged = "managed" in actor.safeAllowedWorkerTabs
+        _activeTransferOffboardingNotification.value = item
         navigateTo(MainDestination.WORKERS)
         if (canManaged) {
             selectWorkerTab(
@@ -7037,12 +7043,16 @@ class MiniBiViewModel internal constructor(
                         workerProfileVersion = detail.workerProfileVersion,
                         intakeConfirmationStatus = detail.intakeConfirmationStatus,
                         intakeConfirmedAt = detail.intakeConfirmedAt,
-                        transferSourceEntryId = detail.transferSourceEntryId
+                        transferSourceEntryId = detail.transferSourceEntryId,
+                        suggestedOffDate = detail.suggestedOffDate,
+                        subsequentEpisodeFirstWorkDate = detail.subsequentEpisodeFirstWorkDate,
+                        subsequentEpisodeProjectName = detail.subsequentEpisodeProjectName
                     )
                     _directEditTarget.value = syntheticRow to detail
                     _workerMutationError.value = null
                     loadCatalogIfNeeded(actor = actor, allowRowLevelAttempt = true)
                 } else {
+                    _activeTransferOffboardingNotification.value = null
                     _selectedEntryDetail.value = detail
                 }
             } catch (e: BackendApiException) {
@@ -7160,6 +7170,7 @@ class MiniBiViewModel internal constructor(
         val reqToken = ++openProposeChangeToken
         openProposeChangeExpectedEntryId = cleanEntryId
         openProposeChangeJob?.cancel()
+        _activeTransferOffboardingNotification.value = null
         _workerMutationError.value = null
         loadCatalogIfNeeded(actor = actor, allowRowLevelAttempt = true)
         openProposeChangeJob = viewModelScope.launch {
@@ -7187,6 +7198,7 @@ class MiniBiViewModel internal constructor(
         openProposeChangeJob?.cancel()
         openProposeChangeJob = null
         _proposeChangeTarget.value = null
+        _activeTransferOffboardingNotification.value = null
         _workerMutationError.value = null
     }
 
@@ -7273,6 +7285,7 @@ class MiniBiViewModel internal constructor(
         val reqToken = ++openDirectEditToken
         openDirectEditExpectedEntryId = cleanEntryId
         openDirectEditJob?.cancel()
+        _activeTransferOffboardingNotification.value = null
         cleanupAllDirectEditStagedFiles()
         _directEditProfileSaveMessage.value = null
         _workerMutationError.value = null
@@ -7320,6 +7333,7 @@ class MiniBiViewModel internal constructor(
         _directEditProfileSaveMessage.value = null
         _directEditLoadingEntryId.value = null
         _directEditTarget.value = null
+        _activeTransferOffboardingNotification.value = null
         _workerMutationError.value = null
     }
 
@@ -7592,6 +7606,7 @@ class MiniBiViewModel internal constructor(
                     cleanupAllDirectEditStagedFiles()
                     _directEditProfileSaveMessage.value = null
                     _directEditTarget.value = null
+                    _activeTransferOffboardingNotification.value = null
                     showBanner("Đã cập nhật hồ sơ thành công (phiên bản v$currentVersion).")
                     selectWorkerTab(_activeWorkerTabKey.value)
                     loadTransferNotifications()
@@ -7699,6 +7714,7 @@ class MiniBiViewModel internal constructor(
                     cleanupAllDirectEditStagedFiles()
                     _directEditProfileSaveMessage.value = null
                     _directEditTarget.value = null
+                    _activeTransferOffboardingNotification.value = null
                     showBanner(
                         if (hasProfilePatch) {
                             "Đã cập nhật hồ sơ và tài liệu đính kèm thành công."
@@ -12397,7 +12413,13 @@ class MiniBiViewModel internal constructor(
         if (actor.isPartner) return
         val access = _crmAccess.value ?: return
         if (!access.canAccess) return
-        if (!force && (_crmCatalogs.value.projects.isNotEmpty() || _crmCatalogs.value.tags.isNotEmpty())) return
+        if (!force && (
+                _crmCatalogs.value.projects.isNotEmpty() ||
+                    _crmCatalogs.value.tags.isNotEmpty() ||
+                    _crmCatalogs.value.branches.isNotEmpty() ||
+                    _crmCatalogs.value.channels.isNotEmpty()
+                )
+        ) return
         val expectedGen = bindActorGeneration(actor)
         val expectedActorId = actor.appUserId
         viewModelScope.launch {
@@ -12833,28 +12855,29 @@ class MiniBiViewModel internal constructor(
         if (actor.isPartner) return
         val access = _crmAccess.value ?: return
         if (!access.canOperateLeads || access.isPureBodViewer) return
-        val cleanProjectId = input.targetProjectId?.trim().orEmpty()
-        if (cleanProjectId.isEmpty()) {
-            showBanner("Vui lòng chọn dự án bàn giao vào làm trước khi gửi.", isError = true)
+        CrmContract.validateConvertTier1Input(input)?.let { err ->
+            showBanner(err.message, isError = true)
             return
         }
+        val cleanProjectId = input.targetProjectId!!.trim()
         val useLinked = input.useLinkedWorkerCccd && input.cccd.isNullOrBlank()
         val normalizedInput = if (useLinked) {
             input.copy(
                 cccd = null,
                 targetProjectId = cleanProjectId,
+                note = input.note?.trim()?.takeIf { it.isNotEmpty() },
                 useLinkedWorkerCccd = true
             )
         } else {
-            val cleanCccd = CrmContract.normalizeCccd12OrNull(input.cccd)
-            if (cleanCccd == null || input.displayName.isNullOrBlank()) {
-                showBanner("Số CCCD phải gồm đúng 12 chữ số hợp lệ và đầy đủ họ tên.", isError = true)
-                return
-            }
             input.copy(
-                cccd = cleanCccd,
-                displayName = input.displayName.trim(),
+                cccd = input.cccd!!.trim(),
+                displayName = input.displayName!!.trim(),
+                dateOfBirthIso = CrmContract.strictUiOrIsoDateToIsoOrNull(input.dateOfBirthIso),
+                gender = CrmContract.normalizeWorkerGenderOrNull(input.gender),
+                phone = input.phone?.trim()?.takeIf { it.isNotEmpty() }?.let { CrmContract.normalizeVietnamPhoneOrNull(it) },
+                address = input.address?.trim()?.takeIf { it.isNotEmpty() },
                 targetProjectId = cleanProjectId,
+                note = input.note?.trim()?.takeIf { it.isNotEmpty() },
                 useLinkedWorkerCccd = false
             )
         }
