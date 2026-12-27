@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const DEFAULT_PACKAGE = "vn.hrpartner.bi";
 const DEFAULT_NOTES_LANGUAGE = "vi";
-const ALLOWED_TRACKS = new Set(["internal", "alpha", "beta"]);
+const TESTING_TRACKS = new Set(["internal", "alpha", "beta"]);
 const API_BASE = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 const UPLOAD_BASE = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications";
 
@@ -31,6 +31,8 @@ function parseArgs(argv) {
   const opts = {
     packageName: DEFAULT_PACKAGE,
     track: "internal",
+    tracksRaw: null,
+    allowProduction: false,
     status: "completed",
     dryRun: false,
   };
@@ -44,9 +46,12 @@ function parseArgs(argv) {
       case "--aab": opts.aab = next(); break;
       case "--package": opts.packageName = next(); break;
       case "--track": opts.track = next().toLowerCase(); break;
+      case "--tracks": opts.tracksRaw = next(); break;
+      case "--allow-production": opts.allowProduction = true; break;
       case "--status": opts.status = next().toLowerCase(); break;
       case "--release-name": opts.releaseName = next(); break;
       case "--notes-vi": opts.notesVi = next(); break;
+      case "--notes-en": opts.notesEn = next(); break;
       case "--mapping": opts.mapping = next(); break;
       case "--symbols": opts.symbols = next(); break;
       case "--key": opts.keyPath = next(); break;
@@ -54,9 +59,20 @@ function parseArgs(argv) {
       default: throw new Error(`Unknown option: ${arg}`);
     }
   }
-  if (!ALLOWED_TRACKS.has(opts.track)) {
-    throw new Error(`Track "${opts.track}" is blocked. Only testing tracks (${[...ALLOWED_TRACKS].join(", ")}) are allowed.`);
+  const rawList = opts.tracksRaw ? opts.tracksRaw.split(",") : [opts.track];
+  const tracks = [...new Set(rawList.map((t) => t.trim().toLowerCase()).filter(Boolean))];
+  if (tracks.length === 0) {
+    throw new Error("No tracks specified.");
   }
+  for (const t of tracks) {
+    if (TESTING_TRACKS.has(t)) continue;
+    if (t === "production" && opts.allowProduction) continue;
+    if (t === "production") {
+      throw new Error(`Track "production" requires explicit --allow-production flag.`);
+    }
+    throw new Error(`Track "${t}" is not allowed. Use testing tracks (${[...TESTING_TRACKS].join(", ")}) or "production" with --allow-production.`);
+  }
+  opts.tracks = tracks;
   if (opts.status !== "completed" && opts.status !== "draft") {
     throw new Error(`Invalid --status "${opts.status}". Use completed or draft.`);
   }
@@ -168,10 +184,12 @@ async function main() {
 
   try {
     if (opts.dryRun) {
-      const trackRes = await apiRequest(`${pkgUrl}/edits/${editId}/tracks/${opts.track}`, "GET", token);
-      if (!trackRes.ok) throw new Error(`Read track "${opts.track}" failed (${formatApiError(trackRes)})`);
-      console.log(`Dry-run OK for ${opts.packageName} [track=${opts.track}]:`);
-      console.log(JSON.stringify(trackRes.data?.releases || [], null, 2));
+      for (const track of opts.tracks) {
+        const trackRes = await apiRequest(`${pkgUrl}/edits/${editId}/tracks/${track}`, "GET", token);
+        if (!trackRes.ok) throw new Error(`Read track "${track}" failed (${formatApiError(trackRes)})`);
+        console.log(`Dry-run OK for ${opts.packageName} [track=${track}]:`);
+        console.log(JSON.stringify(trackRes.data?.releases || [], null, 2));
+      }
       await deleteEdit();
       return;
     }
@@ -195,45 +213,53 @@ async function main() {
     if (mappingPath) await uploadDeobfuscation(encodedPkg, editId, versionCode, "proguard", mappingPath, token);
     if (symbolsPath) await uploadDeobfuscation(encodedPkg, editId, versionCode, "nativeCode", symbolsPath, token);
 
-    const buildTrackPayload = (status) => {
+    const releaseNotes = [];
+    if (opts.notesVi) releaseNotes.push({ language: DEFAULT_NOTES_LANGUAGE, text: opts.notesVi });
+    if (opts.notesEn) releaseNotes.push({ language: "en-US", text: opts.notesEn });
+
+    const buildTrackPayload = (track, status) => {
       const release = {
         versionCodes: [String(versionCode)],
         status,
         ...(opts.releaseName ? { name: opts.releaseName } : {}),
-        ...(opts.notesVi ? { releaseNotes: [{ language: DEFAULT_NOTES_LANGUAGE, text: opts.notesVi }] } : {}),
+        ...(releaseNotes.length > 0 ? { releaseNotes } : {}),
       };
-      return JSON.stringify({ track: opts.track, releases: [release] });
+      return JSON.stringify({ track, releases: [release] });
     };
 
-    let finalStatus = opts.status;
-    let trackRes = await apiRequest(
-      `${pkgUrl}/edits/${editId}/tracks/${opts.track}`,
-      "PUT",
-      token,
-      buildTrackPayload(finalStatus),
-      "application/json"
-    );
-    if (
-      !trackRes.ok &&
-      finalStatus === "completed" &&
-      formatApiError(trackRes).toLowerCase().includes("only releases with status draft may be created on draft app")
-    ) {
-      console.log("Track rejected completed status (draft app state); retrying as draft release...");
-      finalStatus = "draft";
-      trackRes = await apiRequest(
-        `${pkgUrl}/edits/${editId}/tracks/${opts.track}`,
+    const publishedSummary = [];
+    for (const track of opts.tracks) {
+      let finalStatus = opts.status;
+      let trackRes = await apiRequest(
+        `${pkgUrl}/edits/${editId}/tracks/${track}`,
         "PUT",
         token,
-        buildTrackPayload(finalStatus),
+        buildTrackPayload(track, finalStatus),
         "application/json"
       );
+      if (
+        !trackRes.ok &&
+        finalStatus === "completed" &&
+        formatApiError(trackRes).toLowerCase().includes("only releases with status draft may be created on draft app")
+      ) {
+        console.log(`Track "${track}" rejected completed status (draft app state); retrying as draft release...`);
+        finalStatus = "draft";
+        trackRes = await apiRequest(
+          `${pkgUrl}/edits/${editId}/tracks/${track}`,
+          "PUT",
+          token,
+          buildTrackPayload(track, finalStatus),
+          "application/json"
+        );
+      }
+      if (!trackRes.ok) throw new Error(`Track "${track}" update failed (${formatApiError(trackRes)})`);
+      publishedSummary.push(`${track}(status=${finalStatus})`);
     }
-    if (!trackRes.ok) throw new Error(`Track update failed (${formatApiError(trackRes)})`);
 
     const commitRes = await apiRequest(`${pkgUrl}/edits/${editId}:commit`, "POST", token);
     if (!commitRes.ok) throw new Error(`Commit edit failed (${formatApiError(commitRes)})`);
 
-    console.log(`SUCCESS: Published versionCode=${versionCode} to track=${opts.track} (status=${finalStatus}).`);
+    console.log(`SUCCESS: Published versionCode=${versionCode} to tracks=[${publishedSummary.join(", ")}].`);
   } catch (err) {
     await deleteEdit();
     throw err;

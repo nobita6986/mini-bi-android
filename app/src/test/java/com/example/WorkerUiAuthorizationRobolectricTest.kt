@@ -13800,6 +13800,67 @@ class WorkerUiAuthorizationRobolectricTest {
         )
     }
 
+    @Test
+    fun attendanceScreen_proactivelyRequestsPermissionsOnce_andShowsRecoveryCard() {
+        val requestedBatches = mutableListOf<List<String>>()
+        val actor = AppActor(
+            appUserId = "u-att-perm-1",
+            displayName = "Nhân viên Chấm công",
+            capabilities = listOf("entry_read"),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null
+        )
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, MiniBiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = File(app.cacheDir, "att_perm_${System.nanoTime()}.enc"),
+            timeAnchorStorageFile = File(app.cacheDir, "att_perm_anchor_${System.nanoTime()}.enc")
+        )
+        val vm = MiniBiViewModel(app, repo)
+        vm.setAuthenticatedActorForTest(actor)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AttendanceScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onBackToDashboard = {},
+                    permissionSnapshotOverride = com.example.ui.screens.AttendancePermissionSnapshot(
+                        hasFineLocation = false,
+                        hasCoarseLocation = false,
+                        hasCamera = false,
+                        isLocationServiceEnabled = false
+                    ),
+                    onRequestPermissionsOverride = { perms ->
+                        requestedBatches.add(perms.toList())
+                    }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertEquals(1, requestedBatches.size)
+        assertEquals(
+            listOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                android.Manifest.permission.CAMERA
+            ),
+            requestedBatches.first()
+        )
+        composeTestRule.onNodeWithTag("attendance_permission_recovery_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_request_permission_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_open_gps_settings_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_open_app_settings_button").assertIsDisplayed()
+        db.close()
+    }
+
     private fun waitForRow1LookupState(
         vm: MiniBiViewModel,
         expected: WorkerLookupState,
