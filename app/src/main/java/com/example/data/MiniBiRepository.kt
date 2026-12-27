@@ -653,6 +653,7 @@ class EncryptedDirectEntryDraftStore(
         put("cccd_front_stage", serializeStage(d.cccdFrontStage))
         put("cccd_back_stage", serializeStage(d.cccdBackStage))
         put("contract_stage", serializeStage(d.contractStage))
+        put("bank_qr_stage", serializeStage(d.bankQrStage))
         put("bank_account_number", d.bankAccountNumber)
         put("bank_account_holder", d.bankAccountHolder)
         put("bank_name", d.bankName)
@@ -735,6 +736,7 @@ class EncryptedDirectEntryDraftStore(
             cccdFrontStage = deserializeStage(obj.optJSONObject("cccd_front_stage")),
             cccdBackStage = deserializeStage(obj.optJSONObject("cccd_back_stage")),
             contractStage = deserializeStage(obj.optJSONObject("contract_stage")),
+            bankQrStage = deserializeStage(obj.optJSONObject("bank_qr_stage")),
             bankAccountNumber = obj.optString("bank_account_number", ""),
             bankAccountHolder = obj.optString("bank_account_holder", ""),
             bankName = obj.optString("bank_name", ""),
@@ -938,6 +940,10 @@ class MiniBiRepository(
     )
 
     val homeAndProfileService = HomeAndProfileService(
+        httpClient = httpClient
+    )
+
+    val assetHoldingsService = AssetHoldingsService(
         httpClient = httpClient
     )
 

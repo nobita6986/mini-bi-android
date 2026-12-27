@@ -343,7 +343,14 @@ data class WorkerAllowedActions(
     val viewPayment: Boolean = false,
     val proposeChange: Boolean = false,
     val proposeChangeCode: String? = null,
-    val directEdit: Boolean = false
+    val directEdit: Boolean = false,
+    val canAdminDeleteEpisode: Boolean = false
+)
+
+data class AdminDeleteEpisodeResult(
+    val entryId: String,
+    val deleted: Boolean,
+    val replayed: Boolean
 )
 
 data class WorkerDirectorySummary(
@@ -665,6 +672,7 @@ data class NewWorkerEntryDraft(
     val cccdFrontStage: StagedDocumentRef? = null,
     val cccdBackStage: StagedDocumentRef? = null,
     val contractStage: StagedDocumentRef? = null,
+    val bankQrStage: StagedDocumentRef? = null,
     val uploadingSlot: String? = null,
     val slotError: String? = null,
     val bankAccountNumber: String = "",
@@ -765,8 +773,7 @@ data class NewWorkerEntryDraft(
                 !phone.contains('*') &&
                 address.trim().length <= 1024 &&
                 note.trim().length <= 4000 &&
-                bankAccountNumber.trim().length <= 64 &&
-                !DirectEntryContract.hasControlCharacter(bankAccountNumber) &&
+                (bankAccountNumber.trim().isEmpty() || DirectEntryContract.isValidPaymentAccountNumber(bankAccountNumber)) &&
                 bankAccountHolder.trim().length <= 256 &&
                 !DirectEntryContract.hasControlCharacter(bankAccountHolder) &&
                 bankName.trim().length <= 256 &&
@@ -832,6 +839,7 @@ data class NewWorkerEntryDraft(
             cccdFrontStage != null ||
             cccdBackStage != null ||
             contractStage != null ||
+            bankQrStage != null ||
             bankAccountNumber.isNotBlank() ||
             bankAccountHolder.isNotBlank() ||
             bankName.isNotBlank() ||
@@ -845,14 +853,16 @@ data class NewWorkerEntryDraft(
         portraitStage?.stageId,
         cccdFrontStage?.stageId,
         cccdBackStage?.stageId,
-        contractStage?.stageId
+        contractStage?.stageId,
+        bankQrStage?.stageId
     ).map { it.trim() }.filter { it.isNotEmpty() }
 
     fun allAttachments(): List<StagedDocumentRef> = listOfNotNull(
         portraitStage,
         cccdFrontStage,
         cccdBackStage,
-        contractStage
+        contractStage,
+        bankQrStage
     )
 
     fun localPendingAttachments(): List<StagedDocumentRef> = allAttachments().filter {
@@ -960,6 +970,7 @@ data class WorkerEntryDetail(
     val employmentEffectiveDate: String,
     val employmentStatusVersion: Int,
     val employmentLeaveReason: String? = null,
+    val employmentLeaveDate: String? = null,
     val portraitPreviewPath: String?,
     val portraitDownloadPath: String?,
     val documents: List<EntryDocumentItem>,
@@ -990,7 +1001,8 @@ data class WorkerEntryDetail(
     val borrowedHolderCccd: String? = null,
     val suggestedOffDate: String? = null,
     val subsequentEpisodeFirstWorkDate: String? = null,
-    val subsequentEpisodeProjectName: String? = null
+    val subsequentEpisodeProjectName: String? = null,
+    val canAdminDeleteEpisode: Boolean = false
 ) {
     val isPhoneMasked: Boolean
         get() = DirectEntryContract.isMaskedPhone(phone, phoneMasked)
@@ -1401,7 +1413,8 @@ data class WorkerProfileEntity(
     val borrowedHolderCccdMasked: String? = null,
     val suggestedOffDate: String? = null,
     val subsequentEpisodeFirstWorkDate: String? = null,
-    val subsequentEpisodeProjectName: String? = null
+    val subsequentEpisodeProjectName: String? = null,
+    val canAdminDeleteEpisode: Boolean = false
 ) {
     val isTemporaryLoan: Boolean
         get() = assignmentKind.equals("TEMPORARY_LOAN", ignoreCase = true)
@@ -1413,7 +1426,8 @@ data class WorkerProfileEntity(
             viewPayment = canViewPayment,
             proposeChange = canProposeChange,
             proposeChangeCode = proposeChangeCode,
-            directEdit = canDirectEdit
+            directEdit = canDirectEdit,
+            canAdminDeleteEpisode = canAdminDeleteEpisode
         )
 }
 
@@ -1483,7 +1497,7 @@ interface MiniBiDao {
         WorkReportObligationEntity::class,
         WorkerProfileEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class MiniBiDatabase : RoomDatabase() {
@@ -1557,6 +1571,12 @@ abstract class MiniBiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_worker_directory_rows ADD COLUMN canAdminDeleteEpisode INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniBiDatabase? = null
 
@@ -1567,7 +1587,16 @@ abstract class MiniBiDatabase : RoomDatabase() {
                     MiniBiDatabase::class.java,
                     "mini_bi_hrpartner.db"
                 )
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
+                    )
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

@@ -87,6 +87,7 @@ import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpDesignTokens
 import com.example.ui.components.HrpInitialsAvatar
 import com.example.ui.components.HrpStatusBadge
+import com.example.ui.components.HrpZoomableImageLightboxDialog
 import com.example.ui.components.hrpCardSurface
 import com.example.ui.components.hrpMutedTile
 import com.example.ui.theme.JetBrainsMono
@@ -1097,6 +1098,7 @@ private fun CccdDocumentPreviewAndReuploadCard(
             }
 
             if (!previewUrl.isNullOrBlank()) {
+                var showPreviewLightbox by remember(previewUrl) { mutableStateOf(false) }
                 AsyncImage(
                     model = previewUrl,
                     contentDescription = title,
@@ -1106,7 +1108,15 @@ private fun CccdDocumentPreviewAndReuploadCard(
                         .height(140.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { showPreviewLightbox = true }
                 )
+                if (showPreviewLightbox) {
+                    HrpZoomableImageLightboxDialog(
+                        imageUrl = previewUrl,
+                        title = title,
+                        onDismiss = { showPreviewLightbox = false }
+                    )
+                }
             } else {
                 Text(
                     text = "Chưa có ảnh $title trên máy chủ.",

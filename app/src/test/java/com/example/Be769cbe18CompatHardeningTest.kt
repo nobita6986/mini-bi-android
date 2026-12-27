@@ -507,7 +507,8 @@ class Be769cbe18CompatHardeningTest {
             JSONObject("""{"ok":true,"data":{"post":${samplePostItemJson()}}}""")
         )
 
-        // Part A: CREATE with blank DB actor_phone -> warning displayed & submit button disabled
+        // Part A (PR #145): CREATE with blank DB actor_phone -> neutral hotline notice displayed,
+        // customer_name input removed, phone field prefilled with 0366 060 116, and submit button ENABLED
         val showEdit = androidx.compose.runtime.mutableStateOf(false)
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -535,14 +536,19 @@ class Be769cbe18CompatHardeningTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("recruitment_editor_actor_phone_missing_warning").assertIsDisplayed()
         composeTestRule.onNodeWithText(
-            "Bạn cần cập nhật Số điện thoại trong Hồ sơ cá nhân trước khi đăng tin tuyển dụng."
+            "Chưa có SĐT cá nhân — hiển thị Hotline tuyển dụng 0366 060 116 trên Cổng việc làm."
         ).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("recruitment_editor_submit_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("recruitment_editor_customer_name").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recruitment_editor_manager_phone")
+            .performScrollTo()
+            .assertTextContains("0366 060 116")
+        composeTestRule.onNodeWithTag("recruitment_editor_submit_button").assertIsEnabled()
 
         // Part B: EDIT with blank DB actor_phone -> shows existing post phone read-only, NO warning, submit ENABLED
         composeTestRule.runOnIdle { showEdit.value = true }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("recruitment_editor_actor_phone_missing_warning").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recruitment_editor_customer_name").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recruitment_editor_manager_phone")
             .performScrollTo()
             .assertTextContains("0900111222")

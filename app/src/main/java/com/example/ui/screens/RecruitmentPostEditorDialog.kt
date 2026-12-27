@@ -95,7 +95,7 @@ fun RecruitmentPostEditorDialog(
     val dbActorPhone = effectiveContext.actorPhone?.trim().orEmpty()
     val isMissingRequiredActorPhone = usesDbActorPhone && dbActorPhone.isEmpty()
     val canSubmitCurrentMode = isEditMode ||
-        (effectiveContext.canCreate && effectiveContext.managedProjects.isNotEmpty() && !isMissingRequiredActorPhone)
+        (effectiveContext.canCreate && effectiveContext.managedProjects.isNotEmpty())
 
     val seedContent = remember(initialPost, mode, defaultManagerName) {
         if (initialPost != null) {
@@ -457,16 +457,16 @@ fun RecruitmentPostEditorDialog(
                     if (isMissingRequiredActorPhone) {
                         Surface(
                             shape = RoundedCornerShape(HrpDesignTokens.RadiusMD),
-                            color = SemanticColors.WarningBg,
-                            border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+                            color = SemanticColors.InfoBg,
+                            border = BorderStroke(1.dp, SemanticColors.InfoBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("recruitment_editor_actor_phone_missing_warning")
                         ) {
                             Text(
-                                text = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED"),
+                                text = "Chưa có SĐT cá nhân — hiển thị Hotline tuyển dụng ${RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE} trên Cổng việc làm.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = SemanticColors.WarningText,
+                                color = SemanticColors.InfoText,
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
@@ -548,12 +548,6 @@ fun RecruitmentPostEditorDialog(
 
                     // Section 1: General
                     EditorSectionTitle("1. Thông tin chung")
-                    EditorTextField(
-                        value = customerName,
-                        onValueChange = { localError = null; customerName = it },
-                        label = "Tên khách hàng / Nhà máy *",
-                        testTag = "recruitment_editor_customer_name"
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -685,7 +679,11 @@ fun RecruitmentPostEditorDialog(
                         Box(modifier = Modifier.weight(1f)) {
                             val phoneReadOnly = isEditMode || usesDbActorPhone
                             EditorTextField(
-                                value = if (usesDbActorPhone) dbActorPhone else managerPhone,
+                                value = if (usesDbActorPhone) {
+                                    dbActorPhone.ifEmpty { RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE }
+                                } else {
+                                    managerPhone
+                                },
                                 onValueChange = {
                                     if (!phoneReadOnly) {
                                         localError = null
@@ -698,7 +696,7 @@ fun RecruitmentPostEditorDialog(
                                 supportingText = when {
                                     isEditMode -> "Khóa theo bài gốc"
                                     usesDbActorPhone && dbActorPhone.isNotEmpty() -> "Lấy từ Hồ sơ cá nhân"
-                                    usesDbActorPhone -> "Chưa có trong Hồ sơ cá nhân"
+                                    usesDbActorPhone -> "Chưa có SĐT cá nhân — dùng Hotline tuyển dụng"
                                     else -> null
                                 },
                                 testTag = "recruitment_editor_manager_phone"
@@ -1128,10 +1126,6 @@ fun RecruitmentPostEditorDialog(
                     Button(
                         onClick = {
                             if (busy) return@Button
-                            if (isMissingRequiredActorPhone) {
-                                localError = RecruitmentPostContract.errorMessageForCode("RECRUITMENT_POST_ACTOR_PHONE_REQUIRED")
-                                return@Button
-                            }
                             val parsedHeadcount = expectedHeadcountText.trim().let {
                                 if (it.isEmpty()) null else it.toIntOrNull()
                             }
@@ -1151,9 +1145,19 @@ fun RecruitmentPostEditorDialog(
                                 localError = "Độ tuổi phải là số nguyên."
                                 return@Button
                             }
+                            val effectiveCustomerName = if (mode == RecruitmentPostEditorMode.EDIT && initialPost != null) {
+                                initialPost.general.customerName.trim().ifEmpty { initialPost.project.displayName.trim() }
+                            } else {
+                                effectiveContext.managedProjects
+                                    .firstOrNull { it.projectId == selectedProjectId }
+                                    ?.displayName
+                                    ?.trim()
+                                    .orEmpty()
+                                    .ifEmpty { customerName.trim().ifEmpty { selectedProjectId.trim() } }
+                            }
                             val contentInput = RecruitmentPostContentInput(
                                 general = RecruitmentPostGeneralInput(
-                                    customerName = customerName,
+                                    customerName = effectiveCustomerName,
                                     investmentOrigin = investmentOrigin.ifBlank { null },
                                     manufacturingIndustry = manufacturingIndustry.ifBlank { null },
                                     jobDescription = jobDescription,
@@ -1162,7 +1166,11 @@ fun RecruitmentPostEditorDialog(
                                     shiftPattern = shiftPattern,
                                     shiftDetails = shiftDetails.ifBlank { null },
                                     managerName = managerName,
-                                    managerPhone = if (usesDbActorPhone) dbActorPhone else managerPhone,
+                                    managerPhone = if (usesDbActorPhone) {
+                                        dbActorPhone.ifEmpty { RecruitmentPostContract.DEFAULT_SUPPORT_HOTLINE }
+                                    } else {
+                                        managerPhone
+                                    },
                                     laborTypeKeys = laborTypeKeys.toList(),
                                     supplyScheduleText = supplyScheduleText.ifBlank { null },
                                     expectedHeadcount = parsedHeadcount

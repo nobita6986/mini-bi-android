@@ -932,8 +932,12 @@ class HrpPasswordAndMyRecruitmentPostsTest {
         composeTestRule.onNodeWithTag("recruitment_editor_submit_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             ShadowLooper.idleMainLooper()
-            createPayloads.isNotEmpty() && !vm.recruitmentPostMutationBusy.value
+            createPayloads.isNotEmpty() &&
+                !vm.recruitmentPostMutationBusy.value &&
+                !vm.myRecruitmentPostsLoading.value &&
+                !vm.recruitmentPostsLoading.value
         }
+        composeTestRule.waitForIdle()
         val repostGeneral = createPayloads.single().getJSONObject("content").getJSONObject("general")
         assertEquals("SEASONAL", repostGeneral.getJSONArray("labor_type_keys").getString(0))
         assertEquals(

@@ -354,7 +354,7 @@ class CrmPushAndBubblesContractTest {
             }
         }
 
-        val repo = createRepository(fcmTokenProvider = { "fcm_token_should_never_register" })
+        val repo = createRepository(fcmTokenProvider = { "fcm_token_bod_asset_push" })
         MiniBiRepository.testSharedInstanceOverride = repo
 
         // 1. Direct Partner check -> 0 calls
@@ -364,7 +364,8 @@ class CrmPushAndBubblesContractTest {
         assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(partnerActor, null))
         assertTrue(pushPaths.isEmpty())
 
-        // 2. Direct CRM_BOD_VIEWER check -> 0 calls
+        // 2. Direct CRM_BOD_VIEWER check -> registers FCM token on /api/push/devices (Migration #386 Asset Handover push),
+        // while CrmPushContract.isEligibleForPush remains false for CRM-only notifications
         val bodActor = sampleHrpActor(bodUserId)
         val bodAccess = CrmAccess(
             canAccess = true,
@@ -375,15 +376,18 @@ class CrmPushAndBubblesContractTest {
             canViewBodAnalytics = true
         )
         assertTrue(bodAccess.isPureBodViewer)
-        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
-        assertFalse(repo.pushDeviceSyncManager.onNewFcmToken("fcm_token_rotated", crmAccessOverride = bodAccess))
-        assertTrue(pushPaths.isEmpty())
+        assertFalse(CrmPushContract.isEligibleForPush(bodActor, bodAccess))
+        assertTrue(CrmPushContract.isEligibleForDevicePushRegistration(bodActor))
+        assertTrue(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
+        assertTrue(repo.pushDeviceSyncManager.onNewFcmToken("fcm_token_rotated", crmAccessOverride = bodAccess))
+        assertEquals(listOf("POST /api/push/devices", "POST /api/push/devices"), pushPaths.toList())
+        pushPaths.clear()
 
-        // 3. Full MiniBiViewModel bootstrapSession -> loadCrmAccess (CRM_BOD_VIEWER) -> 0 calls to /api/push/devices
+        // 3. Full MiniBiViewModel bootstrapSession -> loadCrmAccess (CRM_BOD_VIEWER) -> registers /api/push/devices
         val vm = MiniBiViewModel(context.applicationContext as Application, repo)
         activeViewModels.add(vm)
         var attempts = 0
-        while ((vm.sessionBootstrapping.value || vm.currentActor.value == null || vm.crmAccess.value == null) && attempts < 500) {
+        while ((vm.sessionBootstrapping.value || vm.currentActor.value == null || vm.crmAccess.value == null || pushPaths.isEmpty()) && attempts < 500) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(15)
             attempts++
@@ -391,11 +395,10 @@ class CrmPushAndBubblesContractTest {
         ShadowLooper.idleMainLooper()
         assertNotNull(vm.currentActor.value)
         assertNotNull(vm.crmAccess.value)
-        Thread.sleep(60)
         assertTrue(vm.crmAccess.value?.isPureBodViewer == true)
-        assertTrue("CRM_BOD_VIEWER must make ZERO calls to /api/push/devices", pushPaths.isEmpty())
+        assertTrue("CRM_BOD_VIEWER must register FCM token on /api/push/devices for Asset Handover push", pushPaths.contains("POST /api/push/devices"))
 
-        // 4. Incoming FCM message while CRM_BOD_VIEWER is active -> 0 notifications shown!
+        // 4. Incoming CRM FCM message while CRM_BOD_VIEWER is active -> STILL 0 CRM notifications shown!
         CrmFirebaseMessagingService.handleFcmDataMessage(
             context,
             mapOf(
@@ -410,6 +413,19 @@ class CrmPushAndBubblesContractTest {
         )
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         assertNull(Shadows.shadowOf(nm).getNotification(CrmPushContract.notificationIdForConversation("conv_bod_blocked")))
+
+        // 5. Incoming Asset Handover FCM message while CRM_BOD_VIEWER is active -> delivered cleanly!
+        val bodAssetMap = mapOf(
+            "event_type" to "asset_handover_pending",
+            "asset_id" to "aaaaaaaa-0000-4000-8000-000000000001",
+            "asset_code" to "TS-BOD-01",
+            "holding_id" to "bbbbbbbb-0000-4000-8000-000000000002",
+            "title" to "Bàn giao tài sản mới",
+            "body" to "MacBook Pro M4 bàn giao cho Ban Giám Đốc"
+        )
+        CrmFirebaseMessagingService.handleFcmDataMessage(context, bodAssetMap)
+        val bodAssetParsed = CrmPushContract.parseAssetFcmDataPayload(bodAssetMap)!!
+        assertNotNull(Shadows.shadowOf(nm).getNotification(CrmPushContract.notificationIdForAssetPush(bodAssetParsed)))
     }
 
     @Test
@@ -1035,10 +1051,14 @@ class CrmPushAndBubblesContractTest {
             )
         )
 
-        // Now syncDeviceRegistration resolves CRM_BOD_VIEWER -> clears stale registration with 0 HTTP calls
-        assertFalse(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
+        // Now syncDeviceRegistration resolves CRM_BOD_VIEWER -> re-binds device registration to bodActor while keeping CRM push blocked, and unregisters on logout
+        assertTrue(repo.pushDeviceSyncManager.syncDeviceRegistration(bodActor, bodAccess))
+        assertEquals(listOf("POST /api/push/devices"), pushRequests.toList())
+        assertFalse(repo.pushDeviceSyncManager.isCurrentSessionEligibleForCrmPush(server.url("/").toString()))
+        assertTrue(repo.pushDeviceSyncManager.isCurrentSessionEligibleForAssetPush(server.url("/").toString()))
+        pushRequests.clear()
         repo.logout()
-        assertTrue("CRM_BOD_VIEWER sync + logout with stale registration MUST make 0 /api/push/devices calls", pushRequests.isEmpty())
+        assertTrue("CRM_BOD_VIEWER logout unregisters DELETE /api/push/devices", pushRequests.any { it.startsWith("DELETE /api/push/devices") })
     }
 
     @Test

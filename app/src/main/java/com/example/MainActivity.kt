@@ -42,8 +42,10 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ContactPhone
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -101,6 +103,7 @@ import com.example.data.CrmPushContract
 import com.example.data.CrmPushNotificationManager
 import com.example.data.HrpBulletinManager
 import com.example.data.PublicJobsPortalService
+import com.example.data.SalaryAdvanceContract
 import com.example.data.TaskReminderManager
 import com.example.ui.BottomBarSlot
 import com.example.ui.MainDestination
@@ -124,8 +127,10 @@ import com.example.ui.screens.DirectEntryNewWorkersScreen
 import com.example.ui.screens.HrpBulletinDialog
 import com.example.ui.screens.HrpChangePasswordDialog
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.MyAssetsBottomSheet
 import com.example.ui.screens.PublicJobsPortalContent
 import com.example.ui.screens.RecruitmentPostsScreen
+import com.example.ui.screens.SalaryAdvanceWorkspaceScreen
 import com.example.ui.screens.TaskReminderDialog
 import com.example.ui.screens.TemporaryLoanDecisionDialog
 import com.example.ui.screens.UnifiedNotificationsDialog
@@ -145,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private val pendingBulletinDeepLinkId = MutableStateFlow<String?>(null)
     private val pendingCrmInboxConversationId = MutableStateFlow<String?>(null)
     private val pendingCrmInboxCareCycleId = MutableStateFlow<String?>(null)
+    private val pendingOpenMyAssets = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -165,6 +171,7 @@ class MainActivity : ComponentActivity() {
             val pendingBulletinId by pendingBulletinDeepLinkId.collectAsStateWithLifecycle()
             val pendingCrmConvId by pendingCrmInboxConversationId.collectAsStateWithLifecycle()
             val pendingCrmCycleId by pendingCrmInboxCareCycleId.collectAsStateWithLifecycle()
+            val pendingAssetsOpen by pendingOpenMyAssets.collectAsStateWithLifecycle()
 
             LaunchedEffect(viewModel) {
                 Coil.setImageLoader(viewModel.imageLoader)
@@ -180,7 +187,9 @@ class MainActivity : ComponentActivity() {
                     onConsumePendingCrmInboxDeepLink = {
                         pendingCrmInboxConversationId.value = null
                         pendingCrmInboxCareCycleId.value = null
-                    }
+                    },
+                    pendingOpenMyAssets = pendingAssetsOpen,
+                    onConsumePendingOpenMyAssets = { pendingOpenMyAssets.value = false }
                 )
             }
         }
@@ -206,6 +215,21 @@ class MainActivity : ComponentActivity() {
                 ?.takeIf { it.isNotEmpty() }
             intent?.removeExtra(CrmPushContract.EXTRA_CONVERSATION_ID)
             intent?.removeExtra(CrmPushContract.EXTRA_CARE_CYCLE_ID)
+        }
+        val assetDeepLink = intent?.getStringExtra(CrmPushContract.EXTRA_ASSET_DEEP_LINK_PATH)?.trim().orEmpty()
+        if (intent?.action == CrmPushContract.ACTION_OPEN_MY_ASSETS ||
+            intent?.getBooleanExtra(CrmPushContract.EXTRA_OPEN_MY_ASSETS, false) == true ||
+            assetDeepLink.startsWith("/assets")
+        ) {
+            pendingOpenMyAssets.value = true
+            if (intent?.action == CrmPushContract.ACTION_OPEN_MY_ASSETS) {
+                intent.action = null
+            }
+            intent?.removeExtra(CrmPushContract.EXTRA_OPEN_MY_ASSETS)
+            intent?.removeExtra(CrmPushContract.EXTRA_ASSET_ID)
+            intent?.removeExtra(CrmPushContract.EXTRA_ASSET_CODE)
+            intent?.removeExtra(CrmPushContract.EXTRA_HOLDING_ID)
+            intent?.removeExtra(CrmPushContract.EXTRA_ASSET_DEEP_LINK_PATH)
         }
     }
 }
@@ -233,6 +257,8 @@ fun MiniBiAppRoot(
     pendingCrmInboxConversationId: String? = null,
     pendingCrmInboxCareCycleId: String? = null,
     onConsumePendingCrmInboxDeepLink: () -> Unit = {},
+    pendingOpenMyAssets: Boolean = false,
+    onConsumePendingOpenMyAssets: () -> Unit = {},
     publicJobsService: PublicJobsPortalService? = null
 ) {
     val sessionBootstrapping by viewModel.sessionBootstrapping.collectAsStateWithLifecycle()
@@ -245,6 +271,7 @@ fun MiniBiAppRoot(
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
     val currentDestination by viewModel.currentDestination.collectAsStateWithLifecycle()
     val salaryAdvanceDialogOpen by viewModel.salaryAdvanceDialogOpen.collectAsStateWithLifecycle()
+    val salaryAdvanceContext by viewModel.salaryAdvanceContext.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val bannerIsError by viewModel.statusBannerIsError.collectAsStateWithLifecycle()
     val hasFailedBackgroundUploads by viewModel.hasFailedBackgroundUploads.collectAsStateWithLifecycle()
@@ -434,6 +461,14 @@ fun MiniBiAppRoot(
     val crmMutationBusy by viewModel.crmMutationBusy.collectAsStateWithLifecycle()
     val temporaryLoanDecisionTarget by viewModel.temporaryLoanDecisionTarget.collectAsStateWithLifecycle()
     val temporaryLoanDecisionBusy by viewModel.temporaryLoanDecisionBusy.collectAsStateWithLifecycle()
+    val myAssetsSheetOpen by viewModel.myAssetsSheetOpen.collectAsStateWithLifecycle()
+    val myAssetsActiveTab by viewModel.myAssetsActiveTab.collectAsStateWithLifecycle()
+    val myAssetHoldings by viewModel.myAssetHoldings.collectAsStateWithLifecycle()
+    val myAssetsLoading by viewModel.myAssetsLoading.collectAsStateWithLifecycle()
+    val myAssetsError by viewModel.myAssetsError.collectAsStateWithLifecycle()
+    val myAssetsAcknowledgingHoldingId by viewModel.myAssetsAcknowledgingHoldingId.collectAsStateWithLifecycle()
+    val assetNotifications by viewModel.assetNotifications.collectAsStateWithLifecycle()
+    val assetNotificationUnreadCount by viewModel.assetNotificationUnreadCount.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, authenticatedActor.appUserId) {
@@ -446,6 +481,7 @@ fun MiniBiAppRoot(
                     viewModel.consumePendingCrmDialOnResume()
                     viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
                     viewModel.loadCrmNotifications(actorOverride = authenticatedActor)
+                    viewModel.loadAssetNotifications(actorOverride = authenticatedActor)
                 }
                 else -> Unit
             }
@@ -476,9 +512,8 @@ fun MiniBiAppRoot(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    LaunchedEffect(authenticatedActor.appUserId, crmAccess) {
-        val access = crmAccess ?: return@LaunchedEffect
-        if (access.isPureBodViewer) return@LaunchedEffect
+    LaunchedEffect(authenticatedActor.appUserId) {
+        if (authenticatedActor.isPartner || authenticatedActor.appUserId.isBlank()) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -542,6 +577,13 @@ fun MiniBiAppRoot(
             bulletinDialogInitialId = targetId
             bulletinDialogOpen = true
             onConsumePendingBulletinId()
+        }
+    }
+
+    LaunchedEffect(pendingOpenMyAssets, authenticatedActor.appUserId) {
+        if (pendingOpenMyAssets) {
+            viewModel.openMyAssetsSheet()
+            onConsumePendingOpenMyAssets()
         }
     }
 
@@ -613,11 +655,28 @@ fun MiniBiAppRoot(
 
     val isPureBodViewer = crmAccess?.isPureBodViewer == true
     val effectiveCrmUnreadCount = if (isPureBodViewer) 0 else crmNotificationUnreadCount
-    val unifiedBellBadgeCount = transferNotificationUnreadCount + effectiveCrmUnreadCount
+    val myAssetsUnacknowledgedCount = myAssetHoldings?.summary?.unacknowledgedCount
+        ?: homeSummary?.myAssetsSummary?.unacknowledgedCount
+        ?: 0
+    val canShowSalaryAdvanceShortcut = !authenticatedActor.isPartner && (
+        SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(salaryAdvanceContext) ||
+            homeSummary?.cardPartnerFinance?.salaryAdvanceAccountant != null ||
+            homeSummary?.cardBod0Pii?.salaryAdvanceSupervisory != null ||
+            "managed" in authenticatedActor.safeAllowedWorkerTabs
+        )
+    val salaryAdvanceShortcutBadgeCount = salaryAdvanceContext?.badgeCounts?.let {
+        it.pm + it.accountant
+    } ?: (
+        (homeSummary?.cardPartnerFinance?.salaryAdvanceAccountant?.let { it.openCount + it.pendingReviewCount } ?: 0) +
+            (homeSummary?.cardBod0Pii?.salaryAdvanceSupervisory?.let { it.openCount + it.pendingReviewCount } ?: 0)
+        )
+    val effectiveAssetBellCount = maxOf(assetNotificationUnreadCount, myAssetsUnacknowledgedCount)
+    val unifiedBellBadgeCount = transferNotificationUnreadCount + effectiveCrmUnreadCount + effectiveAssetBellCount
     val showUnifiedNotificationBell = workerIdentitySupported ||
         (!crmUnavailable && crmNotificationsSupported && !isPureBodViewer) ||
         unifiedBellBadgeCount > 0 ||
         transferNotifications.isNotEmpty() ||
+        assetNotifications.isNotEmpty() ||
         (!isPureBodViewer && crmNotifications.isNotEmpty())
 
     val drawerStatusBadgeText = if (authenticatedActor.scopes.isNotEmpty()) {
@@ -656,6 +715,18 @@ fun MiniBiAppRoot(
                     scope.launch { drawerState.close() }
                 },
                 onSelectTheme = { viewModel.setTheme(it) },
+                onOpenSalaryAdvance = if (canShowSalaryAdvanceShortcut) {
+                    {
+                        scope.launch { drawerState.close() }
+                        viewModel.openSalaryAdvanceDialog()
+                    }
+                } else null,
+                salaryAdvanceActionCount = salaryAdvanceShortcutBadgeCount,
+                onOpenMyAssets = {
+                    scope.launch { drawerState.close() }
+                    viewModel.openMyAssetsSheet()
+                },
+                myAssetsUnacknowledgedCount = myAssetsUnacknowledgedCount,
                 onChangePassword = {
                     scope.launch { drawerState.close() }
                     changePasswordDialogOpen = true
@@ -690,6 +761,7 @@ fun MiniBiAppRoot(
                                     HrpHaptics.tick(hapticFeedback)
                                     viewModel.loadTransferNotifications(actorOverride = authenticatedActor)
                                     viewModel.loadCrmNotifications(actorOverride = authenticatedActor)
+                                    viewModel.loadAssetNotifications(actorOverride = authenticatedActor)
                                     transferNotifDialogOpen = true
                                 }
                             )
@@ -760,7 +832,16 @@ fun MiniBiAppRoot(
                         .fillMaxSize()
                         .testTag("main_screen_content_layer")
                 ) {
-                    when (currentDestination) {
+                    val activeSaCtx = salaryAdvanceContext
+                    if (salaryAdvanceDialogOpen &&
+                        activeSaCtx != null &&
+                        SalaryAdvanceContract.canAccessSalaryAdvanceWorkspace(activeSaCtx)
+                    ) {
+                        SalaryAdvanceWorkspaceScreen(
+                            viewModel = viewModel,
+                            context = activeSaCtx
+                        )
+                    } else when (currentDestination) {
                         MainDestination.DASHBOARD -> {
                             DashboardScreen(
                                 actor = authenticatedActor,
@@ -808,7 +889,8 @@ fun MiniBiAppRoot(
                                 actor = authenticatedActor,
                                 viewModel = viewModel,
                                 onOpenNewEntryScreen = { viewModel.navigateTo(MainDestination.NEW_ENTRY) },
-                                onBackToDashboard = { viewModel.navigateTo(MainDestination.DASHBOARD) }
+                                onBackToDashboard = { viewModel.navigateTo(MainDestination.DASHBOARD) },
+                                hostSalaryAdvanceAtRoot = true
                             )
                         }
 
@@ -905,7 +987,21 @@ fun MiniBiAppRoot(
                     transferNotifDialogOpen = false
                     viewModel.openTransferNotificationDeepLink(notif)
                 },
-                loanDecisionBusy = temporaryLoanDecisionBusy
+                loanDecisionBusy = temporaryLoanDecisionBusy,
+                assetItems = assetNotifications,
+                assetUnreadCount = assetNotificationUnreadCount,
+                unacknowledgedAssetsCount = myAssetsUnacknowledgedCount,
+                onClickAssetItem = { notif ->
+                    if (!notif.isRead) {
+                        viewModel.markAssetNotificationRead(notif.notificationId)
+                    }
+                    transferNotifDialogOpen = false
+                    viewModel.openMyAssetsSheet()
+                },
+                onOpenMyAssets = {
+                    transferNotifDialogOpen = false
+                    viewModel.openMyAssetsSheet()
+                }
             )
         }
 
@@ -992,9 +1088,114 @@ fun MiniBiAppRoot(
                             )
                         }
                     }
+                    if (canShowSalaryAdvanceShortcut) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .hrpMutedTile(
+                                    cornerRadius = 12.dp,
+                                    containerColor = SemanticColors.SurfaceSubtle
+                                )
+                                .clickable {
+                                    moreOverflowSheetOpen = false
+                                    viewModel.openSalaryAdvanceDialog()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("overflow_nav_salary_advance"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = "Ứng lương NLĐ",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Ứng lương NLĐ",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .hrpMutedTile(
+                                cornerRadius = 12.dp,
+                                containerColor = if (myAssetsUnacknowledgedCount > 0) {
+                                    SemanticColors.WarningBg
+                                } else {
+                                    SemanticColors.SurfaceSubtle
+                                }
+                            )
+                            .clickable {
+                                moreOverflowSheetOpen = false
+                                viewModel.openMyAssetsSheet()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("overflow_nav_my_assets"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Inventory2,
+                            contentDescription = "Tài sản của tôi",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Tài sản của tôi",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (myAssetsUnacknowledgedCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = SemanticColors.ErrorBg
+                            ) {
+                                Text(
+                                    text = "$myAssetsUnacknowledgedCount chờ ký nhận",
+                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = SemanticColors.ErrorText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }
+        }
+
+        if (myAssetsSheetOpen) {
+            MyAssetsBottomSheet(
+                holdingsPayload = myAssetHoldings,
+                loading = myAssetsLoading,
+                errorMessage = myAssetsError,
+                activeTab = myAssetsActiveTab,
+                acknowledgingHoldingId = myAssetsAcknowledgingHoldingId,
+                assetNotifications = assetNotifications,
+                assetUnreadCount = assetNotificationUnreadCount,
+                onSelectTab = { viewModel.selectMyAssetsTab(it) },
+                onRefresh = { viewModel.loadMyAssetsAndNotifications(actorOverride = authenticatedActor) },
+                onAcknowledgeHolding = { viewModel.acknowledgeAssetHolding(it) },
+                onClickNotification = { notif ->
+                    if (!notif.isRead) {
+                        viewModel.markAssetNotificationRead(notif.notificationId)
+                    }
+                    viewModel.selectMyAssetsTab("ACTIVE")
+                },
+                onMarkAllNotificationsRead = { viewModel.markAllAssetNotificationsRead() },
+                onDismiss = { viewModel.closeMyAssetsSheet() }
+            )
         }
 
         activeCrmQuickLogTarget?.let { target ->
