@@ -13801,8 +13801,20 @@ class WorkerUiAuthorizationRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "w392dp-h900dp-xxhdpi")
     fun attendanceScreen_proactivelyRequestsPermissionsOnce_andShowsRecoveryCard() {
         val requestedBatches = mutableListOf<List<String>>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(404)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
+            }
+        }
+        server.start()
+
         val actor = AppActor(
             appUserId = "u-att-perm-1",
             displayName = "Nhân viên Chấm công",
@@ -13811,19 +13823,24 @@ class WorkerUiAuthorizationRobolectricTest {
             selfRecruiterSuggestion = null
         )
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val db = Room.inMemoryDatabaseBuilder(app, MiniBiDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "att_perm_${System.nanoTime()}.enc")
+        val savedCredsFile = File(app.cacheDir, "att_perm_saved_${System.nanoTime()}.enc")
+        val anchorFile = File(app.cacheDir, "att_perm_anchor_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "att_perm_prefs_${System.nanoTime()}.preferences_pb")
         val repo = MiniBiRepository(
             context = app,
             database = db,
             defaultServerUrl = server.url("/").toString().trimEnd('/'),
             allowDebugUrlOverride = true,
-            cookieStorageFile = File(app.cacheDir, "att_perm_${System.nanoTime()}.enc"),
-            timeAnchorStorageFile = File(app.cacheDir, "att_perm_anchor_${System.nanoTime()}.enc")
+            cookieStorageFile = cookieFile,
+            timeAnchorStorageFile = anchorFile,
+            savedCredentialsStorageFile = savedCredsFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
         )
         val vm = MiniBiViewModel(app, repo)
-        vm.setAuthenticatedActorForTest(actor)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, savedCredsFile, anchorFile, prefsFile)
 
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -13858,7 +13875,6 @@ class WorkerUiAuthorizationRobolectricTest {
         composeTestRule.onNodeWithTag("attendance_request_permission_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("attendance_open_gps_settings_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("attendance_open_app_settings_button").assertIsDisplayed()
-        db.close()
     }
 
     private fun waitForRow1LookupState(
