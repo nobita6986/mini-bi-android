@@ -680,7 +680,7 @@ object SalaryAdvanceContract {
      * Never recalculates duplicate CCCD or permissions on the client.
      */
     fun describeWorkerEligibility(worker: SalaryAdvanceWorkerOption): SalaryAdvanceWorkerEligibilityView {
-        val reasons = buildList {
+        val reasons = buildList<String> {
             for (raw in worker.ineligibleReasons) {
                 val code = raw.trim()
                 if (code.isEmpty()) continue
