@@ -27,6 +27,7 @@ import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendHttpClient
 import com.example.data.CookieCipher
+import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.CrmPushContract
 import com.example.data.CrmPushNotificationManager
 import com.example.data.DirectEntryContract
@@ -47,6 +48,7 @@ import com.example.data.RecruitmentPostDocumentsSection
 import com.example.data.RecruitmentPostGeneralInput
 import com.example.data.RecruitmentPostProjectSummary
 import com.example.data.SalaryAdvanceContract
+import com.example.data.SalaryAdvanceWorkerOption
 import com.example.data.StagedDocumentRef
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpImageLightboxTransformState
