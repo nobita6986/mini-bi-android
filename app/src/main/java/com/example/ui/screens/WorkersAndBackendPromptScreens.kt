@@ -133,6 +133,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.AppActor
+import com.example.data.CatalogBankOption
 import com.example.data.CccdQrDecoder
 import com.example.data.CrmContract
 import com.example.data.CrmPendingHandoffItem
@@ -8138,8 +8139,17 @@ internal fun SalaryAdvanceWorkspaceScreen(
     val historyItems by viewModel.salaryAdvanceHistoryItems.collectAsStateWithLifecycle()
     val historyHasMore by viewModel.salaryAdvanceHistoryHasMore.collectAsStateWithLifecycle()
 
+    val quickBankCatalog by viewModel.salaryAdvanceQuickBankCatalog.collectAsStateWithLifecycle()
+    val quickBankCatalogLoading by viewModel.salaryAdvanceQuickBankCatalogLoading.collectAsStateWithLifecycle()
+    val quickBankSaving by viewModel.salaryAdvanceQuickBankSaving.collectAsStateWithLifecycle()
+    val quickBankError by viewModel.salaryAdvanceQuickBankError.collectAsStateWithLifecycle()
+    val quickQrUploading by viewModel.salaryAdvanceQuickQrUploading.collectAsStateWithLifecycle()
+    val quickQrError by viewModel.salaryAdvanceQuickQrError.collectAsStateWithLifecycle()
+    val quickBankSuccess by viewModel.salaryAdvanceQuickBankSuccess.collectAsStateWithLifecycle()
+
     val anyMutationBusy =
-        createSubmitting || messageSubmitting || actionSubmitting || evidenceReviewSubmitting || evidenceUploading
+        createSubmitting || messageSubmitting || actionSubmitting || evidenceReviewSubmitting || evidenceUploading ||
+            quickBankSaving || quickQrUploading
 
     BackHandler(enabled = true) {
         when {
@@ -8343,12 +8353,36 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         onSubmitTransitionActionWithNote = { act, note ->
                             viewModel.submitSalaryAdvanceTransitionAction(act, noteOverride = note)
                         },
+                        onSubmitTransitionActionWithEvidence = { act, note, uris, alsoConfirm ->
+                            viewModel.submitSalaryAdvanceTransitionAction(
+                                action = act,
+                                noteOverride = note,
+                                evidenceUris = uris,
+                                alsoConfirmDisbursed = alsoConfirm
+                            )
+                        },
+                        isDisbursingAccountant = context.isDisbursingAccountant,
                         onSubmitEvidenceReview = { dec, note ->
                             viewModel.submitSalaryAdvanceEvidenceReview(dec, noteOverride = note)
                         },
                         onEvidenceCaptionChange = { viewModel.updateSalaryAdvanceEvidenceCaptionDraft(it) },
                         onUploadEvidenceUri = { uri -> viewModel.uploadSalaryAdvanceEvidenceUri(uri) },
-                        onUploadEvidenceUris = { uris -> viewModel.uploadSalaryAdvanceEvidenceUris(uris) }
+                        onUploadEvidenceUris = { uris -> viewModel.uploadSalaryAdvanceEvidenceUris(uris) },
+                        quickBankCatalog = quickBankCatalog,
+                        quickBankCatalogLoading = quickBankCatalogLoading,
+                        quickBankSaving = quickBankSaving,
+                        quickBankError = quickBankError,
+                        quickQrUploading = quickQrUploading,
+                        quickQrError = quickQrError,
+                        quickBankSuccess = quickBankSuccess,
+                        onLoadQuickBankCatalog = { viewModel.loadSalaryAdvanceQuickBankCatalogIfNeeded() },
+                        onClearQuickBankFeedback = { viewModel.clearSalaryAdvanceQuickBankFeedback() },
+                        onSaveQuickBankAccount = { entryId, bankId, customName, accNum, holder, onOk ->
+                            viewModel.saveSalaryAdvanceQuickBankAccount(entryId, bankId, customName, accNum, holder, onOk)
+                        },
+                        onUploadQuickBankQr = { entryId, uri, onOk ->
+                            viewModel.uploadSalaryAdvanceQuickBankQr(entryId, uri, onOk)
+                        }
                     )
                 }
 
@@ -8382,7 +8416,22 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         workerEligibilityFilter = workerEligibilityFilter,
                         onWorkerEligibilityFilterChange = { viewModel.updateSalaryAdvanceWorkerEligibilityFilter(it) },
                         workerPickerExpanded = workerPickerExpanded,
-                        onSetWorkerPickerExpanded = { viewModel.setSalaryAdvanceWorkerPickerExpanded(it) }
+                        onSetWorkerPickerExpanded = { viewModel.setSalaryAdvanceWorkerPickerExpanded(it) },
+                        quickBankCatalog = quickBankCatalog,
+                        quickBankCatalogLoading = quickBankCatalogLoading,
+                        quickBankSaving = quickBankSaving,
+                        quickBankError = quickBankError,
+                        quickQrUploading = quickQrUploading,
+                        quickQrError = quickQrError,
+                        quickBankSuccess = quickBankSuccess,
+                        onLoadQuickBankCatalog = { viewModel.loadSalaryAdvanceQuickBankCatalogIfNeeded() },
+                        onClearQuickBankFeedback = { viewModel.clearSalaryAdvanceQuickBankFeedback() },
+                        onSaveQuickBankAccount = { entryId, bankId, customName, accNum, holder, onOk ->
+                            viewModel.saveSalaryAdvanceQuickBankAccount(entryId, bankId, customName, accNum, holder, onOk)
+                        },
+                        onUploadQuickBankQr = { entryId, uri, onOk ->
+                            viewModel.uploadSalaryAdvanceQuickBankQr(entryId, uri, onOk)
+                        }
                     )
                 }
             }
@@ -8447,7 +8496,18 @@ internal fun SalaryAdvanceCreateRequestDialog(
     workerEligibilityFilter: String = "ALL",
     onWorkerEligibilityFilterChange: (String) -> Unit = {},
     workerPickerExpanded: Boolean = true,
-    onSetWorkerPickerExpanded: (Boolean) -> Unit = {}
+    onSetWorkerPickerExpanded: (Boolean) -> Unit = {},
+    quickBankCatalog: List<CatalogBankOption> = emptyList(),
+    quickBankCatalogLoading: Boolean = false,
+    quickBankSaving: Boolean = false,
+    quickBankError: String? = null,
+    quickQrUploading: Boolean = false,
+    quickQrError: String? = null,
+    quickBankSuccess: String? = null,
+    onLoadQuickBankCatalog: () -> Unit = {},
+    onClearQuickBankFeedback: () -> Unit = {},
+    onSaveQuickBankAccount: (entryId: String, bankId: String, customBankName: String, accountNumber: String, accountHolderName: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onUploadQuickBankQr: (entryId: String, uri: Uri, onSuccess: () -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val haptic = LocalHapticFeedback.current
     val activeProjects = remember(context) { context.activeManagedProjects }
@@ -9103,6 +9163,13 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                     )
                                 }
 
+                                Text(
+                                    text = SalaryAdvanceContract.summaryRuleNotice(summary30d?.qualifyingRule),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("salary_advance_worker_30d_rule_notice")
+                                )
+
                                 OutlinedButton(
                                     onClick = {
                                         HrpHaptics.tick(haptic)
@@ -9207,10 +9274,13 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                         color = bankColor
                                     )
                                     val detailText = bankStatus.blockingMessage
-                                        ?: if (selectedWorker.isBorrowedId && !bankStatus.isSelfOwned) {
-                                            "Cho phép chuyển khoản qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ."
-                                        } else {
-                                            "Tài khoản ngân hàng chính chủ đủ điều kiện nhận chuyển khoản."
+                                        ?: when {
+                                            bankStatus.isQrOnly ->
+                                                "Hồ sơ NLĐ đã có ảnh mã QR nhận tiền (BANK_QR) hợp lệ."
+                                            selectedWorker.isBorrowedId && !bankStatus.isSelfOwned ->
+                                                "Cho phép chuyển khoản qua STK người thân/chủ CCCD; QLDA cần tải kèm ảnh chứng minh mối quan hệ."
+                                            else ->
+                                                "Tài khoản ngân hàng chính chủ đủ điều kiện nhận chuyển khoản."
                                         }
                                     Text(
                                         text = detailText,
@@ -9232,6 +9302,29 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                     }
                                 }
                             }
+                        }
+
+                        if (selectedWorker != null && (paymentMethod == "BANK_TRANSFER" || bankStatus?.canUseBankTransfer != true)) {
+                            SalaryAdvanceQuickBankPanel(
+                                workerEntryId = selectedWorker.workerEntryId,
+                                workerDisplayName = selectedWorker.displayName,
+                                initialBankId = selectedWorker.bankAccount?.bankId,
+                                initialAccountNumber = selectedWorker.bankAccount?.accountNumber,
+                                initialAccountHolder = selectedWorker.bankAccount?.accountHolderName ?: selectedWorker.displayName,
+                                autoHighlight = paymentMethod == "BANK_TRANSFER" && bankStatus?.canUseBankTransfer == false,
+                                bankCatalog = quickBankCatalog,
+                                bankCatalogLoading = quickBankCatalogLoading,
+                                saving = quickBankSaving,
+                                bankError = quickBankError,
+                                qrUploading = quickQrUploading,
+                                qrError = quickQrError,
+                                successMessage = quickBankSuccess,
+                                enabled = !submitting,
+                                onLoadCatalog = onLoadQuickBankCatalog,
+                                onClearFeedback = onClearQuickBankFeedback,
+                                onSaveBankAccount = onSaveQuickBankAccount,
+                                onUploadBankQr = onUploadQuickBankQr
+                            )
                         }
                     }
 
@@ -9261,12 +9354,12 @@ internal fun SalaryAdvanceCreateRequestDialog(
                             .testTag("salary_advance_amount_input")
                     )
 
-                    // 6. Nội dung đề nghị
+                    // 6. Nội dung đề nghị (tùy chọn)
                     OutlinedTextField(
                         value = initialContent,
                         onValueChange = { onInitialContentChange(sanitizeMultiLineInput(it, 2000)) },
-                        label = { Text("Nội dung đề nghị *") },
-                        placeholder = { Text("Nhập lý do và chi tiết đề nghị ứng lương…") },
+                        label = { Text("Nội dung đề nghị (tùy chọn)") },
+                        placeholder = { Text("Nhập lý do hoặc ghi chú nếu cần (không bắt buộc)…") },
                         enabled = !submitting,
                         minLines = 2,
                         maxLines = 4,
@@ -9906,20 +9999,39 @@ private fun SalaryAdvanceRequestDetailTabContent(
         if (note != null) onActionNoteDraftChange(note)
         onSubmitTransitionAction(action)
     },
+    onSubmitTransitionActionWithEvidence: (action: String, note: String?, uris: List<Uri>, alsoConfirmDisbursed: Boolean) -> Unit = { action, note, _, _ ->
+        onSubmitTransitionActionWithNote(action, note)
+    },
+    isDisbursingAccountant: Boolean = false,
     onSubmitEvidenceReview: (decision: String, note: String?) -> Unit = { _, _ -> },
     onEvidenceCaptionChange: (String) -> Unit,
     onUploadEvidenceUri: (Uri) -> Unit,
-    onUploadEvidenceUris: (List<Uri>) -> Unit = { uris -> uris.firstOrNull()?.let(onUploadEvidenceUri) }
+    onUploadEvidenceUris: (List<Uri>) -> Unit = { uris -> uris.firstOrNull()?.let(onUploadEvidenceUri) },
+    quickBankCatalog: List<CatalogBankOption> = emptyList(),
+    quickBankCatalogLoading: Boolean = false,
+    quickBankSaving: Boolean = false,
+    quickBankError: String? = null,
+    quickQrUploading: Boolean = false,
+    quickQrError: String? = null,
+    quickBankSuccess: String? = null,
+    onLoadQuickBankCatalog: () -> Unit = {},
+    onClearQuickBankFeedback: () -> Unit = {},
+    onSaveQuickBankAccount: (entryId: String, bankId: String, customBankName: String, accountNumber: String, accountHolderName: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onUploadQuickBankQr: (entryId: String, uri: Uri, onSuccess: () -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     var cameraTempUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var dialogCameraTempUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var dialogEvidenceUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var approveConfirmDisbursedChecked by remember { mutableStateOf(false) }
+    var confirmDisbursedChecked by remember { mutableStateOf(true) }
     var localCameraError by remember { mutableStateOf<String?>(null) }
     var showConfirmDisbursedDialog by remember { mutableStateOf(false) }
     var confirmDisbursedNote by remember { mutableStateOf("") }
     var showRejectDialog by remember { mutableStateOf(false) }
     var showApproveDialog by remember { mutableStateOf(false) }
     var approveNoteInput by remember { mutableStateOf("") }
-    var pendingNoteAction by remember { mutableStateOf<String?>(null) } // "REQUEST_INFO" | "MARK_HANDLED_EXTERNALLY"
+    var pendingNoteAction by remember { mutableStateOf<String?>(null) } // "REQUEST_INFO"
     var pendingNoteActionInput by remember { mutableStateOf("") }
     var localPendingNoteActionError by remember { mutableStateOf<String?>(null) }
     var evidenceReviewNoteDraft by remember { mutableStateOf("") }
@@ -9927,6 +10039,54 @@ private fun SalaryAdvanceRequestDetailTabContent(
     var rejectReasonInput by remember { mutableStateOf("") }
     var localRejectError by remember { mutableStateOf<String?>(null) }
     var salaryAdvanceLightboxTarget by remember { mutableStateOf<HrpLightboxImageTarget?>(null) }
+
+    val dialogMultiImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val remaining = (SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH - dialogEvidenceUris.size).coerceAtLeast(0)
+            dialogEvidenceUris = (dialogEvidenceUris + uris.take(remaining)).distinct()
+        }
+    }
+
+    val dialogTakePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val savedUriStr = dialogCameraTempUriString
+        dialogCameraTempUriString = null
+        if (success && !savedUriStr.isNullOrBlank()) {
+            val parsed = Uri.parse(savedUriStr)
+            if (dialogEvidenceUris.size < SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH) {
+                dialogEvidenceUris = (dialogEvidenceUris + parsed).distinct()
+            }
+        }
+    }
+
+    val launchDialogCameraCapture: () -> Unit = {
+        runCatching {
+            val captureDir = File(context.cacheDir, "worker_captures").apply { mkdirs() }
+            val photoFile = File(captureDir, "sa_disb_evidence_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            dialogCameraTempUriString = uri.toString()
+            dialogTakePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            localCameraError = "Không thể mở máy ảnh: ${err.message.orEmpty()}"
+        }
+    }
+
+    val dialogCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            launchDialogCameraCapture()
+        } else {
+            localCameraError = "Vui lòng cấp quyền Máy ảnh (Camera) để chụp Bill CK / Phiếu chi."
+        }
+    }
 
     val multiImagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
@@ -10308,6 +10468,39 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         }
                     }
 
+                    if (req.paymentMethod.equals("BANK_TRANSFER", ignoreCase = true) && req.requestState in setOf("OPEN", "NEEDS_INFO")) {
+                        SalaryAdvanceQuickBankPanel(
+                            workerEntryId = req.workerEntryId,
+                            workerDisplayName = req.workerDisplayName,
+                            initialBankId = req.paymentDestinationSnapshot?.bankId,
+                            initialAccountNumber = req.paymentDestinationSnapshot?.accountNumber,
+                            initialAccountHolder = req.paymentDestinationSnapshot?.accountHolderName ?: req.workerDisplayName,
+                            autoHighlight = req.paymentDestinationSnapshot == null && req.workerBankQr == null,
+                            bankCatalog = quickBankCatalog,
+                            bankCatalogLoading = quickBankCatalogLoading,
+                            saving = quickBankSaving,
+                            bankError = quickBankError,
+                            qrUploading = quickQrUploading,
+                            qrError = quickQrError,
+                            successMessage = quickBankSuccess,
+                            enabled = !anyBusy,
+                            onLoadCatalog = onLoadQuickBankCatalog,
+                            onClearFeedback = onClearQuickBankFeedback,
+                            onSaveBankAccount = { entryId, bankId, customName, accNum, holder, onOk ->
+                                onSaveQuickBankAccount(entryId, bankId, customName, accNum, holder) {
+                                    onOk()
+                                    onRefresh()
+                                }
+                            },
+                            onUploadBankQr = { entryId, uri, onOk ->
+                                onUploadQuickBankQr(entryId, uri) {
+                                    onOk()
+                                    onRefresh()
+                                }
+                            }
+                        )
+                    }
+
                     if (!req.disbursedAt.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -10476,11 +10669,10 @@ private fun SalaryAdvanceRequestDetailTabContent(
                 }
             }
 
-            // 2a. Thao tác Kế toán / Duyệt chi (APPROVE, REQUEST_INFO, MARK_HANDLED_EXTERNALLY, CONFIRM_DISBURSED, REJECT theo đúng quyền backend)
+            // 2a. Thao tác Kế toán / Duyệt chi (APPROVE, REQUEST_INFO, CONFIRM_DISBURSED, REJECT theo đúng quyền backend)
             if (
                 req.allowedActions.canApprove ||
                 req.allowedActions.canRequestInfo ||
-                req.allowedActions.canMarkHandledExternally ||
                 req.canConfirmDisbursed ||
                 req.allowedActions.canReject
             ) {
@@ -10510,6 +10702,8 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     Button(
                                         onClick = {
                                             approveNoteInput = ""
+                                            approveConfirmDisbursedChecked = false
+                                            dialogEvidenceUris = emptyList()
                                             showApproveDialog = true
                                         },
                                         enabled = !anyBusy,
@@ -10539,7 +10733,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 }
                             }
                         }
-                        if (req.canConfirmDisbursed || req.allowedActions.canReject || req.allowedActions.canMarkHandledExternally) {
+                        if (req.canConfirmDisbursed || req.allowedActions.canReject) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -10548,6 +10742,8 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     Button(
                                         onClick = {
                                             confirmDisbursedNote = ""
+                                            confirmDisbursedChecked = true
+                                            dialogEvidenceUris = emptyList()
                                             showConfirmDisbursedDialog = true
                                         },
                                         enabled = !anyBusy,
@@ -10557,22 +10753,6 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                             .testTag("salary_advance_confirm_disbursed_button")
                                     ) {
                                         Text(if (actionSubmitting) "Đang xử lý…" else "Xác nhận đã chi tiền")
-                                    }
-                                }
-                                if (req.allowedActions.canMarkHandledExternally) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            pendingNoteActionInput = ""
-                                            localPendingNoteActionError = null
-                                            pendingNoteAction = "MARK_HANDLED_EXTERNALLY"
-                                        },
-                                        enabled = !anyBusy,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("salary_advance_handled_externally_button")
-                                    ) {
-                                        Text("Xử lý ngoài BI")
                                     }
                                 }
                                 if (req.allowedActions.canReject) {
@@ -10631,7 +10811,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                             label = {
                                 Text(
                                     if (req.allowedActions.canProvideInfo) {
-                                        "Nội dung bổ sung thông tin cho Kế toán (hoặc lý do rút yêu cầu) *"
+                                        "Nội dung bổ sung thông tin cho Kế toán (hoặc lý do rút yêu cầu, tùy chọn)"
                                     } else {
                                         "Ghi chú lý do rút yêu cầu (tùy chọn)"
                                     }
@@ -10878,7 +11058,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     localEvidenceReviewError = null
                                     evidenceReviewNoteDraft = sanitizeMultiLineInput(it, 1000)
                                 },
-                                label = { Text("Nhận xét đối chiếu / Lý do yêu cầu chụp lại") },
+                                label = { Text("Nhận xét đối chiếu / Lý do yêu cầu chụp lại (tùy chọn)") },
                                 enabled = !anyBusy,
                                 minLines = 2,
                                 maxLines = 4,
@@ -10918,13 +11098,8 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val cleanNote = evidenceReviewNoteDraft.trim()
-                                        if (cleanNote.isEmpty()) {
-                                            localEvidenceReviewError =
-                                                "Vui lòng nhập lý do yêu cầu QLDA chụp / gửi lại ảnh chứng từ."
-                                            return@OutlinedButton
-                                        }
                                         localEvidenceReviewError = null
+                                        val cleanNote = evidenceReviewNoteDraft.trim().ifEmpty { null }
                                         onSubmitEvidenceReview("RETAKE_REQUIRED", cleanNote)
                                     },
                                     enabled = !anyBusy,
@@ -11154,6 +11329,15 @@ private fun SalaryAdvanceRequestDetailTabContent(
             }
 
             if (showApproveDialog) {
+                val approveUi = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+                    action = "APPROVE",
+                    paymentMethod = req.paymentMethod,
+                    canDisburse = isDisbursingAccountant,
+                    confirmDisbursedChecked = approveConfirmDisbursedChecked,
+                    selectedFileCount = dialogEvidenceUris.size,
+                    remainingEvidenceSlots = SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH,
+                    defaultSubmitLabel = "Chấp thuận"
+                )
                 Dialog(
                     onDismissRequest = { if (!actionSubmitting) showApproveDialog = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -11168,6 +11352,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -11192,6 +11377,32 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     .fillMaxWidth()
                                     .testTag("salary_advance_approve_note_input")
                             )
+                            if (approveUi.showDisbursementSection) {
+                                SalaryAdvanceDisbursementEvidenceSection(
+                                    uiState = approveUi,
+                                    confirmDisbursedChecked = approveConfirmDisbursedChecked,
+                                    onConfirmCheckedChange = { checked ->
+                                        approveConfirmDisbursedChecked = checked
+                                        if (!checked) dialogEvidenceUris = emptyList()
+                                    },
+                                    selectedUris = dialogEvidenceUris,
+                                    onRemoveUri = { target -> dialogEvidenceUris = dialogEvidenceUris.filterNot { it == target } },
+                                    onPickImages = {
+                                        dialogMultiImagePickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onCaptureImage = {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.CAMERA
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) launchDialogCameraCapture()
+                                        else dialogCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    },
+                                    enabled = !actionSubmitting
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
@@ -11205,15 +11416,18 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Button(
-                                    enabled = !actionSubmitting,
+                                    enabled = !actionSubmitting && !approveUi.submitBlockedByCheckbox,
                                     modifier = Modifier.testTag("salary_advance_approve_submit_button"),
                                     onClick = {
                                         val cleanNote = approveNoteInput.trim().ifEmpty { null }
+                                        val attached = if (approveConfirmDisbursedChecked) dialogEvidenceUris else emptyList()
+                                        val alsoConfirm = approveUi.showDisbursementSection && approveConfirmDisbursedChecked
                                         showApproveDialog = false
-                                        onSubmitTransitionActionWithNote("APPROVE", cleanNote)
+                                        dialogEvidenceUris = emptyList()
+                                        onSubmitTransitionActionWithEvidence("APPROVE", cleanNote, attached, alsoConfirm)
                                     }
                                 ) {
-                                    Text("Chấp thuận")
+                                    Text(approveUi.submitLabel)
                                 }
                             }
                         }
@@ -11221,8 +11435,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                 }
             }
 
-            pendingNoteAction?.let { targetAction ->
-                val isRequestInfo = targetAction == "REQUEST_INFO"
+            if (pendingNoteAction == "REQUEST_INFO") {
                 Dialog(
                     onDismissRequest = { if (!actionSubmitting) pendingNoteAction = null },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -11232,13 +11445,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         color = SemanticColors.SurfaceLight,
                         modifier = Modifier
                             .fillMaxWidth(0.95f)
-                            .testTag(
-                                if (isRequestInfo) {
-                                    "salary_advance_request_info_dialog"
-                                } else {
-                                    "salary_advance_handled_externally_dialog"
-                                }
-                            )
+                            .testTag("salary_advance_request_info_dialog")
                     ) {
                         Column(
                             modifier = Modifier
@@ -11247,7 +11454,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = if (isRequestInfo) "Yêu cầu QLDA bổ sung thông tin" else "Đánh dấu xử lý ngoài hệ thống",
+                                text = "Yêu cầu QLDA bổ sung thông tin",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -11257,11 +11464,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     localPendingNoteActionError = null
                                     pendingNoteActionInput = sanitizeMultiLineInput(it, 1000)
                                 },
-                                label = {
-                                    Text(
-                                        if (isRequestInfo) "Nội dung cần QLDA bổ sung *" else "Ghi chú xử lý ngoài hệ thống *"
-                                    )
-                                },
+                                label = { Text("Nội dung cần QLDA bổ sung (tùy chọn)") },
                                 enabled = !actionSubmitting,
                                 isError = !localPendingNoteActionError.isNullOrBlank(),
                                 minLines = 2,
@@ -11293,17 +11496,12 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     enabled = !actionSubmitting,
                                     modifier = Modifier.testTag("salary_advance_pending_action_submit_button"),
                                     onClick = {
-                                        val cleanNote = pendingNoteActionInput.trim()
-                                        if (cleanNote.isEmpty()) {
-                                            localPendingNoteActionError = "Vui lòng nhập nội dung ghi chú."
-                                            return@Button
-                                        }
-                                        val act = targetAction
+                                        val cleanNote = pendingNoteActionInput.trim().ifEmpty { null }
                                         pendingNoteAction = null
-                                        onSubmitTransitionActionWithNote(act, cleanNote)
+                                        onSubmitTransitionActionWithNote("REQUEST_INFO", cleanNote)
                                     }
                                 ) {
-                                    Text(if (isRequestInfo) "Gửi yêu cầu" else "Xác nhận")
+                                    Text("Gửi yêu cầu")
                                 }
                             }
                         }
@@ -11312,6 +11510,15 @@ private fun SalaryAdvanceRequestDetailTabContent(
             }
 
             if (showConfirmDisbursedDialog) {
+                val disbUi = SalaryAdvanceContract.resolveTransitionDisbursementUiState(
+                    action = "CONFIRM_DISBURSED",
+                    paymentMethod = req.paymentMethod,
+                    canDisburse = req.canConfirmDisbursed,
+                    confirmDisbursedChecked = confirmDisbursedChecked,
+                    selectedFileCount = dialogEvidenceUris.size,
+                    remainingEvidenceSlots = (SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH - detail.evidenceVersions.size).coerceAtLeast(0),
+                    defaultSubmitLabel = "Xác nhận đã chi"
+                )
                 Dialog(
                     onDismissRequest = { if (!actionSubmitting) showConfirmDisbursedDialog = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -11326,6 +11533,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -11339,11 +11547,6 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextPrimary
                             )
-                            Text(
-                                text = "Lưu ý: Việc tải ảnh Bill / biên lai chuyển khoản là tùy chọn (không bắt buộc).",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SemanticColors.InfoText
-                            )
                             OutlinedTextField(
                                 value = confirmDisbursedNote,
                                 onValueChange = { confirmDisbursedNote = sanitizeMultiLineInput(it, 1000) },
@@ -11354,6 +11557,30 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("salary_advance_confirm_disbursed_note_input")
+                            )
+                            SalaryAdvanceDisbursementEvidenceSection(
+                                uiState = disbUi,
+                                confirmDisbursedChecked = confirmDisbursedChecked,
+                                onConfirmCheckedChange = { checked ->
+                                    confirmDisbursedChecked = checked
+                                    if (!checked) dialogEvidenceUris = emptyList()
+                                },
+                                selectedUris = dialogEvidenceUris,
+                                onRemoveUri = { target -> dialogEvidenceUris = dialogEvidenceUris.filterNot { it == target } },
+                                onPickImages = {
+                                    dialogMultiImagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onCaptureImage = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) launchDialogCameraCapture()
+                                    else dialogCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                enabled = !actionSubmitting
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -11368,15 +11595,17 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Button(
-                                    enabled = !actionSubmitting,
+                                    enabled = !actionSubmitting && !disbUi.submitBlockedByCheckbox,
                                     modifier = Modifier.testTag("salary_advance_confirm_disbursed_submit_button"),
                                     onClick = {
                                         val cleanNote = confirmDisbursedNote.trim().ifEmpty { null }
+                                        val attached = dialogEvidenceUris
                                         showConfirmDisbursedDialog = false
-                                        onSubmitTransitionActionWithNote("CONFIRM_DISBURSED", cleanNote)
+                                        dialogEvidenceUris = emptyList()
+                                        onSubmitTransitionActionWithEvidence("CONFIRM_DISBURSED", cleanNote, attached, true)
                                     }
                                 ) {
-                                    Text("Xác nhận đã chi")
+                                    Text(disbUi.submitLabel)
                                 }
                             }
                         }
@@ -11410,7 +11639,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                 color = MaterialTheme.colorScheme.error
                             )
                             Text(
-                                text = "Vui lòng nhập lý do ${if (isApprovedCancel) "hủy đơn" else "từ chối"} yêu cầu ứng lương của ${req.workerDisplayName}.",
+                                text = "Nhập lý do ${if (isApprovedCancel) "hủy đơn" else "từ chối"} yêu cầu ứng lương của ${req.workerDisplayName} (tùy chọn).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SemanticColors.TextPrimary
                             )
@@ -11420,7 +11649,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     localRejectError = null
                                     rejectReasonInput = sanitizeMultiLineInput(it, 1000)
                                 },
-                                label = { Text("Lý do *") },
+                                label = { Text("Lý do (tùy chọn)") },
                                 enabled = !actionSubmitting,
                                 isError = !localRejectError.isNullOrBlank(),
                                 minLines = 2,
@@ -11453,11 +11682,7 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                     modifier = Modifier.testTag("salary_advance_reject_submit_button"),
                                     onClick = {
-                                        val cleanReason = rejectReasonInput.trim()
-                                        if (cleanReason.isEmpty()) {
-                                            localRejectError = "Vui lòng nhập lý do."
-                                            return@Button
-                                        }
+                                        val cleanReason = rejectReasonInput.trim().ifEmpty { null }
                                         showRejectDialog = false
                                         onSubmitTransitionActionWithNote("REJECT", cleanReason)
                                     }
@@ -11476,6 +11701,345 @@ private fun SalaryAdvanceRequestDetailTabContent(
                     title = target.title,
                     onDismiss = { salaryAdvanceLightboxTarget = null }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SalaryAdvanceDisbursementEvidenceSection(
+    uiState: com.example.data.TransitionDisbursementUiState,
+    confirmDisbursedChecked: Boolean,
+    onConfirmCheckedChange: (Boolean) -> Unit,
+    selectedUris: List<Uri>,
+    onRemoveUri: (Uri) -> Unit,
+    onPickImages: () -> Unit,
+    onCaptureImage: () -> Unit,
+    enabled: Boolean
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("salary_advance_disbursement_evidence_section")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled) { onConfirmCheckedChange(!confirmDisbursedChecked) }
+                    .testTag("salary_advance_confirm_disbursed_checkbox_row")
+            ) {
+                Checkbox(
+                    checked = confirmDisbursedChecked,
+                    onCheckedChange = onConfirmCheckedChange,
+                    enabled = enabled,
+                    modifier = Modifier.testTag("salary_advance_confirm_disbursed_checkbox")
+                )
+                Text(
+                    text = "Xác nhận đã chi tiền",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = uiState.uploadSectionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = uiState.uploadHelperText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCaptureImage,
+                    enabled = enabled && uiState.uploadButtonEnabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("salary_advance_disbursed_camera_button")
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Chụp ảnh", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onPickImages,
+                    enabled = enabled && uiState.uploadButtonEnabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("salary_advance_disbursed_picker_button")
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (selectedUris.isNotEmpty()) "Thêm ảnh (${selectedUris.size})" else "Chọn ảnh",
+                        maxLines = 1
+                    )
+                }
+            }
+            if (selectedUris.isNotEmpty()) {
+                selectedUris.forEachIndexed { idx, uri ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ảnh chứng từ #${idx + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onRemoveUri(uri) },
+                            enabled = enabled,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Bỏ ảnh", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SalaryAdvanceQuickBankPanel(
+    workerEntryId: String,
+    workerDisplayName: String,
+    initialBankId: String?,
+    initialAccountNumber: String?,
+    initialAccountHolder: String,
+    autoHighlight: Boolean,
+    bankCatalog: List<CatalogBankOption>,
+    bankCatalogLoading: Boolean,
+    saving: Boolean,
+    bankError: String?,
+    qrUploading: Boolean,
+    qrError: String?,
+    successMessage: String?,
+    enabled: Boolean,
+    onLoadCatalog: () -> Unit,
+    onClearFeedback: () -> Unit,
+    onSaveBankAccount: (entryId: String, bankId: String, customBankName: String, accountNumber: String, accountHolderName: String, onSuccess: () -> Unit) -> Unit,
+    onUploadBankQr: (entryId: String, uri: Uri, onSuccess: () -> Unit) -> Unit
+) {
+    var expanded by remember(workerEntryId) { mutableStateOf(false) }
+    var bankId by remember(workerEntryId, initialBankId) { mutableStateOf(initialBankId.orEmpty()) }
+    var customBankName by remember(workerEntryId) { mutableStateOf("") }
+    var accountNumber by remember(workerEntryId, initialAccountNumber) { mutableStateOf(initialAccountNumber.orEmpty()) }
+    var accountHolder by remember(workerEntryId, initialAccountHolder) { mutableStateOf(initialAccountHolder.ifBlank { workerDisplayName }) }
+
+    val qrPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onUploadBankQr(workerEntryId, uri) {
+                expanded = false
+            }
+        }
+    }
+
+    val panelBorderColor = if (autoHighlight) SemanticColors.WarningBorder else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (autoHighlight) SemanticColors.WarningBg.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        border = BorderStroke(1.dp, panelBorderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("salary_advance_quick_bank_panel")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled && !saving && !qrUploading) {
+                        val next = !expanded
+                        expanded = next
+                        if (next) {
+                            onClearFeedback()
+                            onLoadCatalog()
+                        }
+                    }
+                    .testTag("salary_advance_quick_bank_toggle_button"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Cập nhật nhanh STK / Mã QR",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (autoHighlight) SemanticColors.WarningText else MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            if (!successMessage.isNullOrBlank()) {
+                Text(
+                    text = successMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SemanticColors.SuccessLight,
+                    modifier = Modifier.testTag("salary_advance_quick_bank_success")
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val selectedBankLabel = when {
+                        bankId == "__OTHER__" -> "Ngân hàng / Ví khác"
+                        bankId.isNotBlank() -> bankCatalog.firstOrNull { it.bankId == bankId }?.displayName ?: bankId
+                        else -> ""
+                    }
+                    KeyedSelectDropdownField(
+                        label = "Ngân hàng / Ví",
+                        selectedLabel = selectedBankLabel,
+                        placeholder = if (bankCatalogLoading) "Đang tải danh mục ngân hàng…" else "Chọn ngân hàng hoặc ví",
+                        options = buildList {
+                            bankCatalog.forEach { b ->
+                                add(DropdownOptionItem(id = b.bankId, label = b.displayName))
+                            }
+                            add(DropdownOptionItem(id = "__OTHER__", label = "Ngân hàng / Ví khác (nhập tay)"))
+                        },
+                        enabled = enabled && !saving && !qrUploading,
+                        onSelect = { bankId = it.id },
+                        testTag = "salary_advance_quick_bank_dropdown"
+                    )
+                    if (bankId == "__OTHER__" || (bankCatalog.isEmpty() && bankId.isBlank())) {
+                        OutlinedTextField(
+                            value = customBankName,
+                            onValueChange = { customBankName = sanitizeSingleLineInput(it, 120) },
+                            label = { Text("Tên ngân hàng / ví") },
+                            enabled = enabled && !saving && !qrUploading,
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("salary_advance_quick_bank_custom_name_input")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = accountNumber,
+                        onValueChange = {
+                            accountNumber = DirectEntryContract.sanitizePaymentAccountNumberInput(it)
+                        },
+                        label = { Text("Số tài khoản (chữ cái không dấu & số)") },
+                        enabled = enabled && !saving && !qrUploading,
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_advance_quick_bank_account_input")
+                    )
+                    OutlinedTextField(
+                        value = accountHolder,
+                        onValueChange = { accountHolder = sanitizeSingleLineInput(it, 120) },
+                        label = { Text("Tên chủ tài khoản") },
+                        enabled = enabled && !saving && !qrUploading,
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_advance_quick_bank_holder_input")
+                    )
+                    if (!bankError.isNullOrBlank()) {
+                        Text(
+                            text = bankError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("salary_advance_quick_bank_error")
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onSaveBankAccount(
+                                workerEntryId,
+                                bankId,
+                                customBankName,
+                                accountNumber,
+                                accountHolder
+                            ) {
+                                expanded = false
+                            }
+                        },
+                        enabled = enabled && !saving && !qrUploading,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_advance_create_save_bank_btn")
+                    ) {
+                        if (saving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Đang lưu STK…")
+                        } else {
+                            Text("Lưu STK vào hồ sơ NLĐ")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    if (!qrError.isNullOrBlank()) {
+                        Text(
+                            text = qrError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("salary_advance_quick_qr_error")
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            qrPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = enabled && !saving && !qrUploading,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_advance_quick_qr_upload_btn")
+                    ) {
+                        if (qrUploading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Đang tải ảnh mã QR…")
+                        } else {
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Tải ảnh mã QR nhận tiền (JPEG/PNG)")
+                        }
+                    }
+                }
             }
         }
     }
@@ -11694,6 +12258,12 @@ internal fun SalaryAdvanceWorkerHistoryDialog(
                                     text = "Tổng số lần ứng: ${historyResponse.totalCount} lần · Tổng tiền: ${SalaryAdvanceContract.formatVndAmount(historyResponse.totalAmountVnd)}",
                                     style = MaterialTheme.typography.bodySmall.tabularNums(),
                                     fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = SalaryAdvanceContract.summaryRuleNotice(historyResponse.qualifyingRule),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("salary_advance_history_rule_notice")
                                 )
                             }
                         }

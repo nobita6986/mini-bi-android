@@ -53,7 +53,8 @@ data class SalaryAdvanceActorContext(
     val requestCreators: List<SalaryAdvanceRequestCreatorOption> = emptyList(),
     val accountantProjects: List<SalaryAdvanceProjectOption> = emptyList(),
     val supervisoryProjects: List<SalaryAdvanceProjectOption> = emptyList(),
-    val badgeCounts: SalaryAdvanceBadgeCounts = SalaryAdvanceBadgeCounts()
+    val badgeCounts: SalaryAdvanceBadgeCounts = SalaryAdvanceBadgeCounts(),
+    val isDisbursingAccountant: Boolean = false
 ) {
     val activeManagedProjects: List<SalaryAdvanceManagedProjectOption>
         get() = managedProjects.filter { it.active }
@@ -72,7 +73,8 @@ data class SalaryAdvanceWorkerBankAccountInfo(
     val accountNumber: String?,
     val accountNumberMasked: String?,
     val accountHolderName: String?,
-    val isSelfOwned: Boolean
+    val isSelfOwned: Boolean,
+    val isQrOnly: Boolean = false
 )
 
 data class SalaryAdvanceWorker30dSummary(
@@ -143,8 +145,32 @@ data class SalaryAdvanceWorkerBankTransferView(
     val bankId: String?,
     val institutionName: String?,
     val accountNumberDisplay: String?,
-    val accountHolderName: String?
+    val accountHolderName: String?,
+    val isQrOnly: Boolean = false
 )
+
+data class TransitionDisbursementUiState(
+    val showDisbursementSection: Boolean,
+    val requireDisbursedCheckboxToSubmit: Boolean,
+    val uploadButtonEnabled: Boolean,
+    val submitBlockedByCheckbox: Boolean,
+    val uploadButtonLabel: String,
+    val uploadSectionLabel: String,
+    val uploadHelperText: String,
+    val submitLabel: String
+)
+
+sealed class QuickBankAccountValidationResult {
+    data class Valid(
+        val bankId: String?,
+        val customBankName: String?,
+        val accountNumber: String,
+        val accountHolderName: String,
+        val patch: JSONObject
+    ) : QuickBankAccountValidationResult()
+
+    data class Invalid(val message: String) : QuickBankAccountValidationResult()
+}
 
 data class SalaryAdvanceWorkerHistoryItem(
     val requestId: String,
@@ -420,8 +446,7 @@ object SalaryAdvanceContract {
         "NEEDS_INFO" to "Cần bổ sung",
         "APPROVED" to "Đã chấp thuận",
         "REJECTED" to "Đã từ chối",
-        "WITHDRAWN" to "Đã rút",
-        "HANDLED_EXTERNALLY" to "Xử lý ngoài BI"
+        "WITHDRAWN" to "Đã rút"
     )
 
     val EVIDENCE_REVIEW_STATE_FILTER_OPTIONS = listOf(
@@ -446,8 +471,21 @@ object SalaryAdvanceContract {
         "CUSTOM_RANGE" to "Tùy chỉnh khoảng ngày"
     )
 
-    const val SUMMARY_30D_RULE_NOTICE =
+    const val SUMMARY_30D_RULE_APPROVED_NOTICE =
+        "Tính tất cả các yêu cầu ứng lương đã được Kế toán chấp thuận (APPROVED), tính theo ngày duyệt ứng (múi giờ Asia/Ho_Chi_Minh)."
+
+    const val SUMMARY_30D_RULE_LEGACY_REVIEWED_NOTICE =
         "Chỉ tính các yêu cầu ứng lương đã được Kế toán chấp thuận và đã xác nhận đối chiếu chứng từ nhận tiền (APPROVED + REVIEWED), tính theo ngày hoàn tất đối chiếu chứng từ (múi giờ Asia/Ho_Chi_Minh)."
+
+    const val SUMMARY_30D_RULE_NOTICE = SUMMARY_30D_RULE_APPROVED_NOTICE
+
+    fun summaryRuleNotice(qualifyingRule: String?): String {
+        return if (qualifyingRule?.trim()?.uppercase(Locale.ROOT) == "APPROVED_AND_EVIDENCE_REVIEWED") {
+            SUMMARY_30D_RULE_LEGACY_REVIEWED_NOTICE
+        } else {
+            SUMMARY_30D_RULE_APPROVED_NOTICE
+        }
+    }
 
     private val UUID_PATTERN =
         Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
@@ -489,7 +527,7 @@ object SalaryAdvanceContract {
         "SALARY_ADVANCE_WORKER_MULTI_PROJECT_ON" to "Người lao động đang ở trạng thái làm việc (ON) tại từ 2 dự án trở lên nên không đủ điều kiện ứng lương.",
         "SALARY_ADVANCE_WORKER_DUPLICATE_CCCD" to "Hồ sơ người lao động đang thuộc nhóm trùng CCCD cần rà soát nên tạm thời bị chặn ứng lương.",
         "SALARY_ADVANCE_PAYMENT_METHOD_INVALID" to "Vui lòng chọn phương thức nhận tiền hợp lệ (Tiền mặt hoặc Chuyển khoản).",
-        "SALARY_ADVANCE_BANK_ACCOUNT_MISSING" to "Hồ sơ người lao động chưa có đầy đủ thông tin tài khoản ngân hàng để nhận chuyển khoản.",
+        "SALARY_ADVANCE_BANK_ACCOUNT_MISSING" to "Hồ sơ người lao động chưa có đầy đủ thông tin tài khoản ngân hàng hoặc ảnh mã QR nhận tiền (BANK_QR) để nhận chuyển khoản.",
         "SALARY_ADVANCE_BANK_ACCOUNT_NOT_SELF_OWNED" to "Tên chủ tài khoản ngân hàng không trùng khớp với họ tên người lao động (không chính chủ). Không thể tạo yêu cầu chuyển khoản.",
         "SALARY_ADVANCE_AMOUNT_INVALID" to "Số tiền ứng lương không hợp lệ (phải là số nguyên dương VNĐ).",
         "SALARY_ADVANCE_CONTENT_INVALID" to "Nội dung tin nhắn hoặc ghi chú không hợp lệ.",
@@ -531,7 +569,7 @@ object SalaryAdvanceContract {
     )
 
     private val BANK_INELIGIBLE_REASON_LABELS = mapOf(
-        "BANK_ACCOUNT_MISSING" to "Hồ sơ NLĐ chưa có đầy đủ thông tin tài khoản ngân hàng",
+        "BANK_ACCOUNT_MISSING" to "Hồ sơ NLĐ chưa có đầy đủ thông tin tài khoản ngân hàng hoặc ảnh mã QR nhận tiền (BANK_QR)",
         "BANK_ACCOUNT_NOT_SELF_OWNED" to "Tên chủ tài khoản ngân hàng không trùng khớp với họ tên NLĐ (không chính chủ)"
     )
 
@@ -554,7 +592,7 @@ object SalaryAdvanceContract {
             if (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) {
                 add("PM")
             }
-            if (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) {
+            if ((context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) || context.isDisbursingAccountant) {
                 add("ACCOUNTANT")
             }
             if (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty()) {
@@ -567,6 +605,7 @@ object SalaryAdvanceContract {
         if (context == null) return false
         return (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) ||
             (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) ||
+            context.isDisbursingAccountant ||
             (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty())
     }
 
@@ -838,26 +877,29 @@ object SalaryAdvanceContract {
         val accountHolderName = acct?.accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
         val bankId = acct?.bankId?.trim()?.takeIf { it.isNotEmpty() }
         val hasBankAccount = acct?.hasBankAccount ?: (accountNumber != null && accountHolderName != null)
+        val isQrOnly = acct?.isQrOnly ?: false
         val isSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
 
         if (worker.bankTransferEligible) {
             val effectiveSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
             val isBorrowedNonSelf = worker.isBorrowedId && !effectiveSelfOwned
+            val statusLabel = when {
+                isQrOnly -> "Hợp lệ (Chuyển khoản qua ảnh mã QR)"
+                isBorrowedNonSelf -> "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)"
+                else -> "Tài khoản chính chủ hợp lệ"
+            }
             return SalaryAdvanceWorkerBankTransferView(
                 canUseBankTransfer = true,
                 hasBankAccount = hasBankAccount,
                 isSelfOwned = effectiveSelfOwned,
-                statusLabel = if (isBorrowedNonSelf) {
-                    "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)"
-                } else {
-                    "Tài khoản chính chủ hợp lệ"
-                },
+                statusLabel = statusLabel,
                 reasonCode = null,
                 blockingMessage = null,
                 bankId = bankId,
                 institutionName = institutionName,
                 accountNumberDisplay = accountNumberMasked ?: accountNumber,
-                accountHolderName = accountHolderName
+                accountHolderName = accountHolderName,
+                isQrOnly = isQrOnly
             )
         }
 
@@ -875,14 +917,15 @@ object SalaryAdvanceContract {
             statusLabel = if (reasonCode == "BANK_ACCOUNT_NOT_SELF_OWNED") {
                 "Tài khoản không chính chủ"
             } else {
-                "Thiếu tài khoản ngân hàng"
+                "Thiếu STK hoặc mã QR"
             },
             reasonCode = reasonCode,
             blockingMessage = "${getBankIneligibleReasonLabel(reasonCode)}.",
             bankId = bankId,
             institutionName = institutionName,
             accountNumberDisplay = accountNumberMasked ?: accountNumber,
-            accountHolderName = accountHolderName
+            accountHolderName = accountHolderName,
+            isQrOnly = isQrOnly
         )
     }
 
@@ -1103,9 +1146,7 @@ object SalaryAdvanceContract {
         }
 
         val cleanContent = initialContent.trim()
-        if (cleanContent.isEmpty()) {
-            fieldErrors["initialContent"] = "Vui lòng nhập nội dung đề nghị ứng lương."
-        } else if (cleanContent.length > 2000) {
+        if (cleanContent.length > 2000) {
             fieldErrors["initialContent"] =
                 "Nội dung đề nghị ứng lương không được vượt quá 2.000 ký tự."
         }
@@ -1267,7 +1308,8 @@ object SalaryAdvanceContract {
             requestCreators = requestCreators,
             accountantProjects = parseSimpleProjects("accountant_projects"),
             supervisoryProjects = parseSimpleProjects("supervisory_projects"),
-            badgeCounts = badgeCounts
+            badgeCounts = badgeCounts,
+            isDisbursingAccountant = data.optBoolean("is_disbursing_accountant", false)
         )
     }
 
@@ -1288,12 +1330,18 @@ object SalaryAdvanceContract {
         ) {
             return null
         }
+        val rawRule = obj.optString("qualifying_rule").trim()
+        val normalizedRule = if (rawRule == "APPROVED_AND_EVIDENCE_REVIEWED") {
+            "APPROVED_AND_EVIDENCE_REVIEWED"
+        } else {
+            "APPROVED"
+        }
         return SalaryAdvanceWorker30dSummary(
             windowDays = windowDays,
             windowFromDate = fromDate,
             windowToDate = toDate,
             timezone = obj.optString("timezone").trim().ifEmpty { "Asia/Ho_Chi_Minh" },
-            qualifyingRule = obj.optString("qualifying_rule").trim().ifEmpty { "APPROVED_AND_EVIDENCE_REVIEWED" },
+            qualifyingRule = normalizedRule,
             totalCount = totalCount,
             totalAmountVnd = totalAmount
         )
@@ -1328,7 +1376,8 @@ object SalaryAdvanceContract {
                         accountNumber = it.optNullableString("account_number"),
                         accountNumberMasked = it.optNullableString("account_number_masked"),
                         accountHolderName = it.optNullableString("account_holder_name"),
-                        isSelfOwned = it.optBoolean("is_self_owned", false)
+                        isSelfOwned = it.optBoolean("is_self_owned", false),
+                        isQrOnly = it.optBoolean("is_qr_only", false)
                     )
                 }
 
@@ -1446,7 +1495,11 @@ object SalaryAdvanceContract {
             fromDate = if (data.isNull("from_date")) null else data.optString("from_date").trim().ifEmpty { null },
             toDate = if (data.isNull("to_date")) null else data.optString("to_date").trim().ifEmpty { null },
             timezone = data.optString("timezone", "Asia/Ho_Chi_Minh").trim().ifEmpty { "Asia/Ho_Chi_Minh" },
-            qualifyingRule = data.optString("qualifying_rule", "APPROVED_AND_EVIDENCE_REVIEWED").trim(),
+            qualifyingRule = if (data.optString("qualifying_rule", "APPROVED").trim() == "APPROVED_AND_EVIDENCE_REVIEWED") {
+                "APPROVED_AND_EVIDENCE_REVIEWED"
+            } else {
+                "APPROVED"
+            },
             totalCount = data.optInt("total_count", 0).coerceAtLeast(0),
             totalAmountVnd = data.optString("total_amount_vnd", "0").trim().ifEmpty { "0" },
             items = items,
@@ -2040,6 +2093,131 @@ object SalaryAdvanceContract {
             evidenceVersions = evidenceVersions,
             workerAdvance30dSummary = parseWorker30dSummary(data.optJSONObject("worker_advance_30d_summary")),
             replayed = data.optBoolean("replayed", false)
+        )
+    }
+
+    fun resolveTransitionDisbursementUiState(
+        action: String,
+        paymentMethod: String?,
+        canDisburse: Boolean,
+        confirmDisbursedChecked: Boolean,
+        selectedFileCount: Int,
+        remainingEvidenceSlots: Int,
+        defaultSubmitLabel: String
+    ): TransitionDisbursementUiState {
+        val cleanAction = action.trim().uppercase(Locale.ROOT)
+        val showDisbursementSection =
+            cleanAction == "CONFIRM_DISBURSED" || (cleanAction == "APPROVE" && canDisburse)
+        val isBankTransfer = paymentMethod.equals("BANK_TRANSFER", ignoreCase = true)
+        val uploadSectionLabel = if (isBankTransfer) {
+            "Bill chuyển khoản hoặc Phiếu chi (tùy chọn)"
+        } else {
+            "Phiếu chi hoặc Bill chuyển khoản (tùy chọn)"
+        }
+
+        if (!showDisbursementSection) {
+            return TransitionDisbursementUiState(
+                showDisbursementSection = false,
+                requireDisbursedCheckboxToSubmit = false,
+                uploadButtonEnabled = false,
+                submitBlockedByCheckbox = false,
+                uploadButtonLabel = "Tải lên Bill CK / Phiếu chi",
+                uploadSectionLabel = uploadSectionLabel,
+                uploadHelperText = "",
+                submitLabel = defaultSubmitLabel
+            )
+        }
+
+        val requireDisbursedCheckboxToSubmit = cleanAction == "CONFIRM_DISBURSED"
+        val submitBlockedByCheckbox = requireDisbursedCheckboxToSubmit && !confirmDisbursedChecked
+        val hasRemainingSlots = remainingEvidenceSlots - selectedFileCount > 0
+        val uploadButtonEnabled = confirmDisbursedChecked && hasRemainingSlots
+
+        val uploadButtonLabel = when {
+            selectedFileCount > 0 -> "Chọn thêm ảnh Bill CK / Phiếu chi"
+            isBankTransfer -> "Tải lên Bill CK / Phiếu chi"
+            else -> "Tải lên Phiếu chi / Bill CK"
+        }
+
+        val uploadHelperText = when {
+            !confirmDisbursedChecked ->
+                "Tick «Xác nhận đã chi tiền» ở trên để bật nút tải lên Bill chuyển khoản hoặc Phiếu chi."
+            !hasRemainingSlots ->
+                "Đã đạt giới hạn tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh chứng từ cho đợt hiện tại."
+            else ->
+                "Đính kèm ảnh Bill chuyển khoản hoặc Phiếu chi (JPEG/PNG, tối đa 10 MB · không bắt buộc)."
+        }
+
+        val submitLabel = when (cleanAction) {
+            "APPROVE" -> if (confirmDisbursedChecked) {
+                if (selectedFileCount > 0) {
+                    "Chấp thuận, Xác nhận chi & Tải chứng từ"
+                } else {
+                    "Chấp thuận & Xác nhận đã chi tiền"
+                }
+            } else {
+                defaultSubmitLabel
+            }
+            "CONFIRM_DISBURSED" -> if (selectedFileCount > 0) {
+                "Xác nhận đã chi & Tải chứng từ"
+            } else {
+                defaultSubmitLabel
+            }
+            else -> defaultSubmitLabel
+        }
+
+        return TransitionDisbursementUiState(
+            showDisbursementSection = true,
+            requireDisbursedCheckboxToSubmit = requireDisbursedCheckboxToSubmit,
+            uploadButtonEnabled = uploadButtonEnabled,
+            submitBlockedByCheckbox = submitBlockedByCheckbox,
+            uploadButtonLabel = uploadButtonLabel,
+            uploadSectionLabel = uploadSectionLabel,
+            uploadHelperText = uploadHelperText,
+            submitLabel = submitLabel
+        )
+    }
+
+    fun validateQuickBankAccountInput(
+        bankId: String,
+        customBankName: String,
+        accountNumberRaw: String,
+        accountHolderNameRaw: String
+    ): QuickBankAccountValidationResult {
+        val trimmedAcc = accountNumberRaw.replace(Regex("\\s+"), "")
+        if (!DirectEntryContract.isValidPaymentAccountNumber(trimmedAcc)) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không khoảng trắng)."
+            )
+        }
+        val trimmedHolder = accountHolderNameRaw.trim()
+        if (trimmedHolder.isEmpty()) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Vui lòng nhập tên chủ tài khoản ngân hàng (chính chủ NLĐ)."
+            )
+        }
+        val cleanBankId = bankId.trim()
+        val useCatalogBank = cleanBankId.isNotEmpty() && cleanBankId != "__OTHER__"
+        val trimmedCustomName = customBankName.trim()
+        if (!useCatalogBank && trimmedCustomName.isEmpty()) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Vui lòng chọn ngân hàng trong danh sách hoặc nhập tên ngân hàng / ví."
+            )
+        }
+        val paymentObj = JSONObject().apply {
+            put("state", "provided")
+            put("bank_id", if (useCatalogBank) cleanBankId else JSONObject.NULL)
+            put("bank_name", if (useCatalogBank) JSONObject.NULL else trimmedCustomName)
+            put("account_number", trimmedAcc)
+            put("account_holder_name", trimmedHolder)
+        }
+        val patch = JSONObject().put("payment", paymentObj)
+        return QuickBankAccountValidationResult.Valid(
+            bankId = if (useCatalogBank) cleanBankId else null,
+            customBankName = if (useCatalogBank) null else trimmedCustomName,
+            accountNumber = trimmedAcc,
+            accountHolderName = trimmedHolder,
+            patch = patch
         )
     }
 
