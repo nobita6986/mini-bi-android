@@ -149,6 +149,7 @@ import com.example.data.NewWorkerEntryDraft
 import com.example.data.OwnSubmissionItem
 import com.example.data.PendingDuplicateCccdSubmission
 import com.example.data.SalaryAdvanceActorContext
+import com.example.data.SalaryAdvanceCompletionFilter
 import com.example.data.SalaryAdvanceContract
 import com.example.data.SalaryAdvanceEventItem
 import com.example.data.SalaryAdvanceEvidenceVersionItem
@@ -8146,10 +8147,15 @@ internal fun SalaryAdvanceWorkspaceScreen(
     val quickQrUploading by viewModel.salaryAdvanceQuickQrUploading.collectAsStateWithLifecycle()
     val quickQrError by viewModel.salaryAdvanceQuickQrError.collectAsStateWithLifecycle()
     val quickBankSuccess by viewModel.salaryAdvanceQuickBankSuccess.collectAsStateWithLifecycle()
+    val quickPortraitUploading by viewModel.salaryAdvanceQuickPortraitUploading.collectAsStateWithLifecycle()
+    val quickPortraitError by viewModel.salaryAdvanceQuickPortraitError.collectAsStateWithLifecycle()
+    val detailPortraitUploading by viewModel.salaryAdvanceDetailPortraitUploading.collectAsStateWithLifecycle()
+    val detailPortraitError by viewModel.salaryAdvanceDetailPortraitError.collectAsStateWithLifecycle()
+    val listCompletionFilter by viewModel.salaryAdvanceListCompletionFilter.collectAsStateWithLifecycle()
 
     val anyMutationBusy =
         createSubmitting || messageSubmitting || actionSubmitting || evidenceReviewSubmitting || evidenceUploading ||
-            quickBankSaving || quickQrUploading
+            quickBankSaving || quickQrUploading || quickPortraitUploading || detailPortraitUploading
 
     BackHandler(enabled = true) {
         when {
@@ -8313,6 +8319,8 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         evidenceFilter = listEvidenceFilter,
                         creatorFilter = listCreatorFilter,
                         searchQuery = listSearch,
+                        completionFilter = listCompletionFilter,
+                        onCompletionFilterChange = { viewModel.updateSalaryAdvanceListCompletionFilter(it) },
                         onProjectFilterChange = { viewModel.updateSalaryAdvanceListProjectFilter(it) },
                         onStateFilterChange = { viewModel.updateSalaryAdvanceListStateFilter(it) },
                         onEvidenceFilterChange = { viewModel.updateSalaryAdvanceListEvidenceFilter(it) },
@@ -8363,6 +8371,11 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         },
                         isDisbursingAccountant = context.isDisbursingAccountant,
                         viewerContext = context,
+                        detailPortraitUploading = detailPortraitUploading,
+                        detailPortraitError = detailPortraitError,
+                        onUploadDetailPortrait = { entryId, uri ->
+                            viewModel.uploadSalaryAdvanceDetailQuickPortrait(entryId, uri)
+                        },
                         onSubmitEvidenceReview = { dec, note ->
                             viewModel.submitSalaryAdvanceEvidenceReview(dec, noteOverride = note)
                         },
@@ -8432,6 +8445,11 @@ internal fun SalaryAdvanceWorkspaceScreen(
                         },
                         onUploadQuickBankQr = { entryId, uri, onOk ->
                             viewModel.uploadSalaryAdvanceQuickBankQr(entryId, uri, onOk)
+                        },
+                        quickPortraitUploading = quickPortraitUploading,
+                        quickPortraitError = quickPortraitError,
+                        onUploadQuickPortrait = { entryId, uri ->
+                            viewModel.uploadSalaryAdvanceCreateQuickPortrait(entryId, uri)
                         }
                     )
                 }
@@ -8508,7 +8526,10 @@ internal fun SalaryAdvanceCreateRequestDialog(
     onLoadQuickBankCatalog: () -> Unit = {},
     onClearQuickBankFeedback: () -> Unit = {},
     onSaveQuickBankAccount: (entryId: String, bankId: String, customBankName: String, accountNumber: String, accountHolderName: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
-    onUploadQuickBankQr: (entryId: String, uri: Uri, onSuccess: () -> Unit) -> Unit = { _, _, _ -> }
+    onUploadQuickBankQr: (entryId: String, uri: Uri, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
+    quickPortraitUploading: Boolean = false,
+    quickPortraitError: String? = null,
+    onUploadQuickPortrait: (entryId: String, uri: Uri) -> Unit = { _, _ -> }
 ) {
     val haptic = LocalHapticFeedback.current
     val activeProjects = remember(context) { context.activeManagedProjects }
@@ -9327,6 +9348,47 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                 onUploadBankQr = onUploadQuickBankQr
                             )
                         }
+
+                        if (paymentMethod == "CASH" && selectedWorker != null) {
+                            if (!selectedWorker.hasPortrait) {
+                                SalaryAdvanceQuickPortraitUploadBox(
+                                    workerEntryId = selectedWorker.workerEntryId,
+                                    workerDisplayName = selectedWorker.displayName,
+                                    isDetailMode = false,
+                                    uploading = quickPortraitUploading,
+                                    errorMessage = quickPortraitError,
+                                    enabled = !submitting,
+                                    onUploadPortrait = onUploadQuickPortrait
+                                )
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SemanticColors.SuccessBg,
+                                    border = BorderStroke(1.dp, SemanticColors.SuccessBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("salary_advance_create_has_portrait_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = SemanticColors.SuccessText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Hồ sơ NLĐ đã có ảnh chân dung chuẩn — sẵn sàng đối chiếu ứng lương tiền mặt.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SemanticColors.SuccessText
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 5. Số tiền ứng nguyên dương (VND)
@@ -9503,6 +9565,8 @@ private fun SalaryAdvanceRequestListTabContent(
     evidenceFilter: String,
     creatorFilter: String = "ALL",
     searchQuery: String,
+    completionFilter: SalaryAdvanceCompletionFilter = SalaryAdvanceCompletionFilter.PENDING,
+    onCompletionFilterChange: (SalaryAdvanceCompletionFilter) -> Unit = {},
     onProjectFilterChange: (String) -> Unit,
     onStateFilterChange: (String) -> Unit,
     onEvidenceFilterChange: (String) -> Unit,
@@ -9545,6 +9609,27 @@ private fun SalaryAdvanceRequestListTabContent(
             requestCreators.firstOrNull { it.userId == creatorFilter }?.displayName ?: "Tất cả người tạo"
         }
     }
+    val roleMode = remember(activeQueue, context) {
+        SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode(
+            activeQueue = activeQueue,
+            isDisbursingAccountant = context.isDisbursingAccountant,
+            isProjectAccountant = context.isProjectAccountant
+        )
+    }
+    val completionCopy = remember(roleMode) {
+        SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(roleMode)
+    }
+    val completionResult = remember(requests, completionFilter, roleMode, stateFilter, evidenceFilter, searchQuery) {
+        SalaryAdvanceContract.filterSalaryAdvanceRequestsByCompletion(
+            requests = requests,
+            completionFilter = completionFilter,
+            roleMode = roleMode,
+            requestStateFilter = stateFilter,
+            evidenceStateFilter = evidenceFilter,
+            appliedSearch = searchQuery
+        )
+    }
+    val visibleRequests = completionResult.visibleRequests
 
     LazyColumn(
         modifier = Modifier
@@ -9565,6 +9650,42 @@ private fun SalaryAdvanceRequestListTabContent(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("salary_advance_completion_filter_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HrpTonalChip(
+                            label = "${completionCopy.pendingLabel} (${completionResult.pendingCount})",
+                            selected = completionFilter == SalaryAdvanceCompletionFilter.PENDING,
+                            onClick = { onCompletionFilterChange(SalaryAdvanceCompletionFilter.PENDING) },
+                            testTag = "salary_advance_completion_filter_PENDING"
+                        )
+                        HrpTonalChip(
+                            label = "${completionCopy.completedLabel} (${completionResult.completedCount})",
+                            selected = completionFilter == SalaryAdvanceCompletionFilter.COMPLETED,
+                            onClick = { onCompletionFilterChange(SalaryAdvanceCompletionFilter.COMPLETED) },
+                            testTag = "salary_advance_completion_filter_COMPLETED"
+                        )
+                        HrpTonalChip(
+                            label = "${completionCopy.allLabel} (${requests.size})",
+                            selected = completionFilter == SalaryAdvanceCompletionFilter.ALL,
+                            onClick = { onCompletionFilterChange(SalaryAdvanceCompletionFilter.ALL) },
+                            testTag = "salary_advance_completion_filter_ALL"
+                        )
+                    }
+                    if (completionFilter == SalaryAdvanceCompletionFilter.PENDING && completionResult.autoHidingCompleted) {
+                        Text(
+                            text = completionCopy.pendingHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("salary_advance_completion_filter_hint")
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -9768,7 +9889,7 @@ private fun SalaryAdvanceRequestListTabContent(
                     )
                 }
             }
-        } else if (requests.isEmpty()) {
+        } else if (visibleRequests.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -9784,11 +9905,23 @@ private fun SalaryAdvanceRequestListTabContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Chưa có yêu cầu ứng lương nào khớp bộ lọc.",
+                            text = if (completionFilter == SalaryAdvanceCompletionFilter.PENDING && completionResult.completedCount > 0) {
+                                "Không còn đơn chờ xử lý trong danh sách hiện tại (${completionResult.completedCount} đơn đã xong)."
+                            } else {
+                                "Chưa có yêu cầu ứng lương nào khớp bộ lọc."
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        if (canCreateRequest) {
+                        if (completionFilter == SalaryAdvanceCompletionFilter.PENDING && completionResult.completedCount > 0) {
+                            OutlinedButton(
+                                onClick = { onCompletionFilterChange(SalaryAdvanceCompletionFilter.COMPLETED) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("salary_advance_view_completed_shortcut")
+                            ) {
+                                Text("Xem ${completionCopy.completedLabel} (${completionResult.completedCount})")
+                            }
+                        } else if (canCreateRequest) {
                             Text(
                                 text = "Bạn có thể chuyển sang tab «Tạo yêu cầu» để gửi đề nghị ứng lương cho NLĐ.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -9808,7 +9941,7 @@ private fun SalaryAdvanceRequestListTabContent(
                 }
             }
         } else {
-            items(requests, key = { it.requestId }) { item ->
+            items(visibleRequests, key = { it.requestId }) { item ->
                 val attention = SalaryAdvanceContract.evaluateRequestAttention(item)
                 val reqStateColor = when (item.requestState.uppercase(Locale.ROOT)) {
                     "APPROVED" -> SemanticColors.SuccessLight
@@ -9940,6 +10073,13 @@ private fun SalaryAdvanceRequestListTabContent(
                                     text = SalaryAdvanceContract.evidenceReviewStateShortLabel(item.evidenceReviewState),
                                     tint = evStateColor
                                 )
+                                if (SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(item)) {
+                                    HrpStatusBadge(
+                                        text = "Thiếu ảnh bill",
+                                        containerColor = SemanticColors.WarningBg,
+                                        contentColor = SemanticColors.WarningText
+                                    )
+                                }
                             }
 
                             Text(
@@ -10005,6 +10145,9 @@ private fun SalaryAdvanceRequestDetailTabContent(
     },
     isDisbursingAccountant: Boolean = false,
     viewerContext: SalaryAdvanceActorContext? = null,
+    detailPortraitUploading: Boolean = false,
+    detailPortraitError: String? = null,
+    onUploadDetailPortrait: (entryId: String, uri: Uri) -> Unit = { _, _ -> },
     onSubmitEvidenceReview: (decision: String, note: String?) -> Unit = { _, _ -> },
     onEvidenceCaptionChange: (String) -> Unit,
     onUploadEvidenceUri: (Uri) -> Unit,
@@ -10546,6 +10689,14 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                         color = SemanticColors.SuccessText,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(req)) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        HrpStatusBadge(
+                                            text = "Thiếu ảnh bill",
+                                            containerColor = SemanticColors.WarningBg,
+                                            contentColor = SemanticColors.WarningText
+                                        )
+                                    }
                                     if (showDisburserTopAddBill) {
                                         OutlinedButton(
                                             onClick = {
@@ -11107,6 +11258,17 @@ private fun SalaryAdvanceRequestDetailTabContent(
                     }
 
                     if (isPureQldaViewer) {
+                        if (isCashRequest && req.workerPortrait == null && SalaryAdvanceContract.canUploadQuickDetailPortrait(viewerContext, req)) {
+                            SalaryAdvanceQuickPortraitUploadBox(
+                                workerEntryId = req.workerEntryId,
+                                workerDisplayName = req.workerDisplayName,
+                                isDetailMode = true,
+                                uploading = detailPortraitUploading,
+                                errorMessage = detailPortraitError,
+                                enabled = !anyBusy,
+                                onUploadPortrait = onUploadDetailPortrait
+                            )
+                        }
                         // Giao diện 2 bước tối giản cho QLDA: (1) Nút chụp/chọn ảnh lớn, (2) Lưới "Ảnh bạn đã gửi cho NLĐ"
                         if (req.allowedActions.canUploadEvidence) {
                             OutlinedTextField(
@@ -11287,11 +11449,24 @@ private fun SalaryAdvanceRequestDetailTabContent(
                                         .testTag("salary_advance_worker_portrait_preview")
                                 )
                             } else {
-                                Text(
-                                    text = "NLĐ hiện chưa có ảnh chân dung chuẩn trong hồ sơ hệ thống.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SemanticColors.WarningLight
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "NLĐ hiện chưa có ảnh chân dung chuẩn trong hồ sơ hệ thống.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SemanticColors.WarningLight
+                                    )
+                                    if (SalaryAdvanceContract.canUploadQuickDetailPortrait(viewerContext, req)) {
+                                        SalaryAdvanceQuickPortraitUploadBox(
+                                            workerEntryId = req.workerEntryId,
+                                            workerDisplayName = req.workerDisplayName,
+                                            isDetailMode = true,
+                                            uploading = detailPortraitUploading,
+                                            errorMessage = detailPortraitError,
+                                            enabled = !anyBusy,
+                                            onUploadPortrait = onUploadDetailPortrait
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -12177,6 +12352,192 @@ private fun SalaryAdvanceDisbursementEvidenceSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SalaryAdvanceQuickPortraitUploadBox(
+    workerEntryId: String,
+    workerDisplayName: String,
+    isDetailMode: Boolean,
+    uploading: Boolean,
+    errorMessage: String?,
+    enabled: Boolean,
+    onUploadPortrait: (entryId: String, uri: Uri) -> Unit
+) {
+    val context = LocalContext.current
+    var cameraTempUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var localCameraError by remember { mutableStateOf<String?>(null) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            localCameraError = null
+            onUploadPortrait(workerEntryId, uri)
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val savedUriStr = cameraTempUriString
+        cameraTempUriString = null
+        if (success && !savedUriStr.isNullOrBlank()) {
+            localCameraError = null
+            onUploadPortrait(workerEntryId, Uri.parse(savedUriStr))
+        }
+    }
+
+    val launchCamera: () -> Unit = {
+        runCatching {
+            localCameraError = null
+            val captureDir = File(context.cacheDir, "worker_captures").apply { mkdirs() }
+            val photoFile = File(captureDir, "sa_portrait_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            cameraTempUriString = uri.toString()
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            localCameraError = "Không thể mở máy ảnh: ${err.message.orEmpty()}"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            launchCamera()
+        } else {
+            localCameraError = "Vui lòng cấp quyền Máy ảnh (Camera) để chụp ảnh chân dung NLĐ."
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SemanticColors.WarningBg.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(
+                if (isDetailMode) "salary_advance_detail_missing_portrait_box"
+                else "salary_advance_create_missing_portrait_box"
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "NLĐ chưa có ảnh chân dung hồ sơ",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = SemanticColors.WarningText,
+                    modifier = Modifier.weight(1f)
+                )
+                HrpStatusBadge(
+                    text = "Cần bổ sung để đối chiếu",
+                    containerColor = SemanticColors.WarningBg,
+                    contentColor = SemanticColors.WarningText
+                )
+            }
+            Text(
+                text = "Ứng lương tiền mặt cần ảnh chân dung chuẩn trong hồ sơ của $workerDisplayName để Kế toán đối chiếu.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) launchCamera()
+                        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    enabled = enabled && !uploading,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(
+                            if (isDetailMode) "salary_advance_detail_portrait_camera_btn"
+                            else "salary_advance_create_portrait_camera_btn"
+                        )
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Chụp ảnh", maxLines = 1)
+                }
+                Button(
+                    onClick = {
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = enabled && !uploading,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .testTag(
+                            if (isDetailMode) "salary_advance_detail_portrait_upload_btn"
+                            else "salary_advance_create_portrait_upload_btn"
+                        )
+                ) {
+                    if (uploading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Đang tải ảnh…", maxLines = 1)
+                    } else {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isDetailMode) "Tải ảnh chân dung NLĐ lên ngay" else "Tải ảnh chân dung NLĐ ngay",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Text(
+                text = if (isDetailMode) {
+                    "JPEG / PNG · tối đa 10 MB · lưu thẳng vào hồ sơ NLĐ"
+                } else {
+                    "JPEG / PNG · tối đa 10 MB"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val err = errorMessage?.takeIf { it.isNotBlank() } ?: localCameraError
+            if (!err.isNullOrBlank()) {
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag(
+                        if (isDetailMode) "salary_advance_detail_portrait_error"
+                        else "salary_advance_create_portrait_error"
+                    )
+                )
             }
         }
     }

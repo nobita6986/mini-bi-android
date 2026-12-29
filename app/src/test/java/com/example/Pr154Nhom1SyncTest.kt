@@ -4,10 +4,15 @@ import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.LeaveContract
 import com.example.data.QuickBankAccountValidationResult
 import com.example.data.SalaryAdvanceActorContext
+import com.example.data.SalaryAdvanceCompletionFilter
 import com.example.data.SalaryAdvanceContract
+import com.example.data.SalaryAdvanceCurrentEvidenceMeta
+import com.example.data.SalaryAdvanceDisbursementBatchBadge
 import com.example.data.SalaryAdvanceEventItem
 import com.example.data.SalaryAdvanceManagedProjectOption
+import com.example.data.SalaryAdvanceQueueRoleMode
 import com.example.data.SalaryAdvanceRequestDetail
+import com.example.data.SalaryAdvanceRequestSummary
 import com.example.data.SalaryAdvanceWorkerBankAccountInfo
 import com.example.data.SalaryAdvanceWorkerOption
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -626,5 +631,215 @@ class Pr154Nhom1SyncTest {
         assertEquals("Chờ Kế toán xác nhận", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("PENDING_REVIEW"))
         assertEquals("Đã đối chiếu", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("REVIEWED"))
         assertEquals("Cần chụp lại", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("RETAKE_REQUIRED"))
+    }
+
+    @Test
+    fun pr155Delta_quickPortraitValidation_postReviewedBillFlag_andRoleScopedCompletionFilter() {
+        // 1. Quick WORKER_PORTRAIT validation (02955862)
+        assertNull(SalaryAdvanceContract.validateQuickWorkerPortraitFile("image/jpeg", 512_000L))
+        assertNull(SalaryAdvanceContract.validateQuickWorkerPortraitFile("image/png", 10L * 1024L * 1024L))
+        assertTrue(
+            SalaryAdvanceContract.validateQuickWorkerPortraitFile("application/pdf", 1000L)
+                .orEmpty().contains("JPEG hoặc PNG")
+        )
+        assertTrue(
+            SalaryAdvanceContract.validateQuickWorkerPortraitFile("image/jpeg", 0L)
+                .orEmpty().contains("10 MB")
+        )
+        assertTrue(
+            SalaryAdvanceContract.validateQuickWorkerPortraitFile("image/png", 10L * 1024L * 1024L + 1L)
+                .orEmpty().contains("10 MB")
+        )
+
+        // Detail quick portrait gating matches Web BI 02955862 (PM OR Supervisory viewer)
+        val managedPrj = listOf(SalaryAdvanceManagedProjectOption("PRJ_01", "Dự án BN", true, true, "a1", "KT 1"))
+        val pmCtx = SalaryAdvanceActorContext(
+            appUserId = "pm-1",
+            displayName = "PM 1",
+            isProjectManager = true,
+            isProjectAccountant = false,
+            isSupervisoryViewer = false,
+            isFullAdmin = false,
+            isBod = false,
+            managedProjects = managedPrj,
+            authorizationDate = "2026-12-29"
+        )
+        val supCtx = pmCtx.copy(isProjectManager = false, managedProjects = emptyList(), isSupervisoryViewer = true)
+        val acctOnlyCtx = pmCtx.copy(isProjectManager = false, managedProjects = emptyList(), isProjectAccountant = true)
+        val disbOnlyCtx = pmCtx.copy(isProjectManager = false, managedProjects = emptyList(), isDisbursingAccountant = true)
+
+        fun makeReq(
+            requestId: String = "r-1",
+            paymentMethod: String = "CASH",
+            requestState: String = "APPROVED",
+            evidenceReviewState: String = "PENDING_REVIEW",
+            disbursedAt: String? = null,
+            hasCurrentEvidence: Boolean = false,
+            hasBatchBill: Boolean = false
+        ): SalaryAdvanceRequestSummary {
+            val ev = if (hasCurrentEvidence) {
+                SalaryAdvanceCurrentEvidenceMeta(
+                    evidenceVersion = 1,
+                    evidenceKind = if (paymentMethod == "BANK_TRANSFER") "BANK_TRANSFER_RECEIPT" else "CASH_HANDOVER_PHOTO",
+                    mimeType = "image/jpeg",
+                    sizeBytes = 1024L,
+                    checksumSha256 = "abc",
+                    uploadedByUserId = "disb-1",
+                    uploadedByDisplayName = "KT chi",
+                    uploadedAt = "2026-12-29T09:00:00Z",
+                    reviewedByUserId = null,
+                    reviewedByDisplayName = null,
+                    reviewedAt = null,
+                    reviewNote = null,
+                    reviewedWorkerPortraitDocumentId = null,
+                    reviewedWorkerPortraitVersion = null
+                )
+            } else null
+            val batch = if (hasBatchBill) {
+                SalaryAdvanceDisbursementBatchBadge(
+                    batchId = "b-1",
+                    batchCode = "DC-01",
+                    requestCount = 1,
+                    totalAmountVnd = "1000000",
+                    recipientDisplayName = "PM 1",
+                    hasBill = true,
+                    billCount = 1
+                )
+            } else null
+            return SalaryAdvanceRequestSummary(
+                requestId = requestId,
+                projectId = "PRJ_01",
+                projectDisplayName = "Dự án BN",
+                workerEntryId = "w-1",
+                workerEmployeeCode = "hrp-1",
+                workerDisplayName = "NLĐ 1",
+                workerFirstWorkDate = "2026-10-01",
+                workerRecruiterDisplayName = null,
+                workerRecruiterCode = null,
+                workerProviderType = "hrp",
+                workerPortrait = null,
+                requestedAmountVnd = "1000000",
+                paymentMethod = paymentMethod,
+                paymentDestinationSnapshot = null,
+                initialContent = "",
+                requestState = requestState,
+                evidenceReviewState = evidenceReviewState,
+                version = 2,
+                createdByUserId = "pm-1",
+                createdByDisplayName = "PM 1",
+                decidedByUserId = null,
+                decidedByDisplayName = null,
+                decidedAt = null,
+                decisionNote = null,
+                handledExternallyByUserId = null,
+                handledExternallyByDisplayName = null,
+                handledExternallyAt = null,
+                handledExternallyNote = null,
+                withdrawnByUserId = null,
+                withdrawnByDisplayName = null,
+                withdrawnAt = null,
+                withdrawnNote = null,
+                currentEvidence = ev,
+                currentProjectAccountant = null,
+                allowedActions = com.example.data.SalaryAdvanceAllowedActions(canUploadEvidence = true),
+                lastActivityAt = "2026-12-29T10:00:00Z",
+                createdAt = "2026-12-29T08:00:00Z",
+                updatedAt = "2026-12-29T10:00:00Z",
+                disbursedAt = disbursedAt,
+                disbursementBatch = batch
+            )
+        }
+
+        val sampleReq = makeReq()
+        assertTrue(SalaryAdvanceContract.canUploadQuickDetailPortrait(pmCtx, sampleReq))
+        assertTrue(SalaryAdvanceContract.canUploadQuickDetailPortrait(supCtx, sampleReq))
+        assertFalse(SalaryAdvanceContract.canUploadQuickDetailPortrait(acctOnlyCtx, sampleReq))
+        assertFalse(SalaryAdvanceContract.canUploadQuickDetailPortrait(disbOnlyCtx, sampleReq))
+
+        // 2. hasSalaryAdvanceDisbursementBill & post-REVIEWED missing bill flag (cce5cab3)
+        val disbursedNoBill = makeReq(requestId = "r-no-bill", evidenceReviewState = "REVIEWED", disbursedAt = "2026-12-29T09:00:00Z")
+        val disbursedSingleBill = makeReq(requestId = "r-single", evidenceReviewState = "REVIEWED", disbursedAt = "2026-12-29T09:00:00Z", hasCurrentEvidence = true)
+        val disbursedBatchBill = makeReq(requestId = "r-batch", evidenceReviewState = "PENDING_REVIEW", disbursedAt = "2026-12-29T09:00:00Z", hasBatchBill = true)
+        assertFalse(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedNoBill))
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedNoBill))
+        assertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedSingleBill))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedSingleBill))
+        assertTrue(SalaryAdvanceContract.hasSalaryAdvanceDisbursementBill(disbursedBatchBill))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestMissingBill(disbursedBatchBill))
+        // Post-REVIEWED server-driven can_upload_evidence remains true
+        assertTrue(disbursedNoBill.allowedActions.canUploadEvidence)
+
+        // 3. Role-scoped completion filter & BANK_TRANSFER pre-REVIEWED visibility (27ae3d15, 67bd81da)
+        assertEquals(
+            SalaryAdvanceQueueRoleMode.DISBURSING_ONLY,
+            SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("ACCOUNTANT", isDisbursingAccountant = true, isProjectAccountant = false)
+        )
+        assertEquals(
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING,
+            SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("ACCOUNTANT", isDisbursingAccountant = true, isProjectAccountant = true)
+        )
+        assertEquals(
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT,
+            SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("ACCOUNTANT", isDisbursingAccountant = false, isProjectAccountant = true)
+        )
+        assertEquals(
+            SalaryAdvanceQueueRoleMode.PM,
+            SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("PM", isDisbursingAccountant = false, isProjectAccountant = false)
+        )
+        assertEquals(
+            SalaryAdvanceQueueRoleMode.SUPERVISORY,
+            SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("SUPERVISORY", isDisbursingAccountant = false, isProjectAccountant = false)
+        )
+        assertEquals(
+            "Tự ẩn đơn đã chi tiền và đã có bill",
+            SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(SalaryAdvanceQueueRoleMode.DISBURSING_ONLY).pendingHint
+        )
+
+        val bankDisbursedPendingReview = makeReq(
+            requestId = "r-bank-pending",
+            paymentMethod = "BANK_TRANSFER",
+            evidenceReviewState = "PENDING_REVIEW",
+            disbursedAt = "2026-12-29T09:00:00Z",
+            hasCurrentEvidence = true
+        )
+        // BANK_TRANSFER disbursed with bill is COMPLETED for DISBURSING_ONLY, but PENDING for PM, PROJECT_ACCOUNTANT, COMBINED & SUPERVISORY!
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.DISBURSING_ONLY))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.PM))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.SUPERVISORY))
+
+        // Disbursed without bill stays PENDING for DISBURSING_ONLY, COMBINED, and SUPERVISORY even if REVIEWED
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.DISBURSING_ONLY))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.SUPERVISORY))
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PM))
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT))
+
+        // Toolbar filter counts & auto-hide override when explicit search/filter applied
+        val list = listOf(bankDisbursedPendingReview, disbursedSingleBill, disbursedNoBill)
+        val disbPending = SalaryAdvanceContract.filterSalaryAdvanceRequestsByCompletion(
+            requests = list,
+            completionFilter = SalaryAdvanceCompletionFilter.PENDING,
+            roleMode = SalaryAdvanceQueueRoleMode.DISBURSING_ONLY,
+            requestStateFilter = "ALL",
+            evidenceStateFilter = "ALL",
+            appliedSearch = ""
+        )
+        assertEquals(1, disbPending.pendingCount)
+        assertEquals(2, disbPending.completedCount)
+        assertTrue(disbPending.autoHidingCompleted)
+        assertEquals(listOf("r-no-bill"), disbPending.visibleRequests.map { it.requestId })
+
+        val searchOverride = SalaryAdvanceContract.filterSalaryAdvanceRequestsByCompletion(
+            requests = list,
+            completionFilter = SalaryAdvanceCompletionFilter.PENDING,
+            roleMode = SalaryAdvanceQueueRoleMode.DISBURSING_ONLY,
+            requestStateFilter = "ALL",
+            evidenceStateFilter = "ALL",
+            appliedSearch = "hrp-1"
+        )
+        assertFalse(searchOverride.autoHidingCompleted)
+        assertEquals(3, searchOverride.visibleRequests.size)
     }
 }

@@ -122,6 +122,7 @@ import com.example.data.DashboardOverviewTelemetry
 import com.example.data.QuickBankAccountValidationResult
 import com.example.data.ReportingOverviewFetchOutcome
 import com.example.data.SalaryAdvanceActorContext
+import com.example.data.SalaryAdvanceCompletionFilter
 import com.example.data.SalaryAdvanceContract
 import com.example.data.SalaryAdvanceRequestDetail
 import com.example.data.SalaryAdvanceRequestSummary
@@ -1833,6 +1834,21 @@ class MiniBiViewModel internal constructor(
 
     private val _salaryAdvanceQuickBankSuccess = MutableStateFlow<String?>(null)
     val salaryAdvanceQuickBankSuccess: StateFlow<String?> = _salaryAdvanceQuickBankSuccess.asStateFlow()
+
+    private val _salaryAdvanceQuickPortraitUploading = MutableStateFlow(false)
+    val salaryAdvanceQuickPortraitUploading: StateFlow<Boolean> = _salaryAdvanceQuickPortraitUploading.asStateFlow()
+
+    private val _salaryAdvanceQuickPortraitError = MutableStateFlow<String?>(null)
+    val salaryAdvanceQuickPortraitError: StateFlow<String?> = _salaryAdvanceQuickPortraitError.asStateFlow()
+
+    private val _salaryAdvanceDetailPortraitUploading = MutableStateFlow(false)
+    val salaryAdvanceDetailPortraitUploading: StateFlow<Boolean> = _salaryAdvanceDetailPortraitUploading.asStateFlow()
+
+    private val _salaryAdvanceDetailPortraitError = MutableStateFlow<String?>(null)
+    val salaryAdvanceDetailPortraitError: StateFlow<String?> = _salaryAdvanceDetailPortraitError.asStateFlow()
+
+    private val _salaryAdvanceListCompletionFilter = MutableStateFlow(SalaryAdvanceCompletionFilter.PENDING)
+    val salaryAdvanceListCompletionFilter: StateFlow<SalaryAdvanceCompletionFilter> = _salaryAdvanceListCompletionFilter.asStateFlow()
 
     private val _recruitmentPosts = MutableStateFlow<List<RecruitmentPostItem>>(emptyList())
     val recruitmentPosts: StateFlow<List<RecruitmentPostItem>> = _recruitmentPosts.asStateFlow()
@@ -10432,6 +10448,131 @@ class MiniBiViewModel internal constructor(
                     "Mất kết nối mạng khi cập nhật STK. Vui lòng thử lại."
             } finally {
                 _salaryAdvanceQuickBankSaving.value = false
+            }
+        }
+    }
+
+    fun updateSalaryAdvanceListCompletionFilter(filter: SalaryAdvanceCompletionFilter) {
+        _salaryAdvanceListCompletionFilter.value = filter
+    }
+
+    fun uploadSalaryAdvanceCreateQuickPortrait(
+        entryId: String,
+        uri: Uri,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        uploadSalaryAdvanceQuickPortraitInternal(
+            entryId = entryId,
+            uri = uri,
+            isDetail = false,
+            onSuccess = onSuccess
+        )
+    }
+
+    fun uploadSalaryAdvanceDetailQuickPortrait(
+        entryId: String,
+        uri: Uri,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        uploadSalaryAdvanceQuickPortraitInternal(
+            entryId = entryId,
+            uri = uri,
+            isDetail = true,
+            onSuccess = onSuccess
+        )
+    }
+
+    private fun uploadSalaryAdvanceQuickPortraitInternal(
+        entryId: String,
+        uri: Uri,
+        isDetail: Boolean,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val uploadingFlow = if (isDetail) _salaryAdvanceDetailPortraitUploading else _salaryAdvanceQuickPortraitUploading
+        val errorFlow = if (isDetail) _salaryAdvanceDetailPortraitError else _salaryAdvanceQuickPortraitError
+        if (uploadingFlow.value) return
+        val cleanEntryId = entryId.trim()
+        if (cleanEntryId.isEmpty()) return
+
+        val projectId = _salaryAdvanceSelectedProjectId.value
+        val refreshSearch = _salaryAdvanceWorkerSearch.value.trim().ifEmpty {
+            _salaryAdvanceWorkers.value.firstOrNull { it.workerEntryId == cleanEntryId }?.employeeCode.orEmpty()
+        }
+        val targetRequestId = _salaryAdvanceSelectedRequestId.value
+        val reason = if (isDetail) {
+            "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ trên phiếu ứng lương tiền mặt"
+        } else {
+            "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương"
+        }
+        val keyPrefix = if (isDetail) "sa-dpt" else "sa-qpt"
+
+        errorFlow.value = null
+        uploadingFlow.value = true
+
+        viewModelScope.launch {
+            var stagedRef: StagedDocumentRef? = null
+            try {
+                val prepared = repository.directEntryService.prepareLocalAttachmentUri(
+                    documentType = "WORKER_PORTRAIT",
+                    uri = uri
+                )
+                stagedRef = prepared
+                val localPath = prepared.localFilePath ?: throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "FILE_READ_FAILED",
+                    message = "Không thể đọc tệp ảnh chân dung đã chọn."
+                )
+                val bytes = withContext(Dispatchers.IO) { File(localPath).readBytes() }
+                val validationError = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+                    mimeType = prepared.mimeType,
+                    sizeBytes = bytes.size.toLong()
+                )
+                if (validationError != null) {
+                    errorFlow.value = validationError
+                    return@launch
+                }
+                val entryDetail = repository.directEntryService.getEntryDetail(cleanEntryId)
+                val uploadRes = repository.directEntryService.uploadDirectEditDocument(
+                    entryId = cleanEntryId,
+                    expectedEntryVersion = entryDetail.version,
+                    documentType = "WORKER_PORTRAIT",
+                    fileBytes = bytes,
+                    mimeType = prepared.mimeType,
+                    reason = reason,
+                    idempotencyBaseKey = SalaryAdvanceContract.newIdempotencyKey(keyPrefix)
+                )
+                if (!uploadRes.ok) {
+                    errorFlow.value = uploadRes.message
+                    return@launch
+                }
+                showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+                if (isDetail) {
+                    if (!targetRequestId.isNullOrBlank()) {
+                        loadSalaryAdvanceRequestDetail(targetRequestId)
+                    }
+                    loadSalaryAdvanceRequests(append = false)
+                } else if (projectId.isNotBlank()) {
+                    loadSalaryAdvanceProjectWorkers(
+                        projectId = projectId,
+                        search = refreshSearch,
+                        cursor = null,
+                        append = false
+                    )
+                }
+                onSuccess?.invoke()
+            } catch (e: BackendApiException) {
+                errorFlow.value = e.message.ifBlank {
+                    "Ảnh chân dung NLĐ chỉ chấp nhận định dạng JPEG hoặc PNG (tối đa 10 MB)."
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                errorFlow.value = "Mất kết nối mạng khi tải ảnh chân dung NLĐ. Vui lòng thử lại."
+            } finally {
+                if (stagedRef != null) {
+                    runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
+                }
+                uploadingFlow.value = false
             }
         }
     }

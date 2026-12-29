@@ -341,6 +341,34 @@ data class SalaryAdvanceStageEvidenceItem(
     val actorRole: String
 )
 
+enum class SalaryAdvanceQueueRoleMode {
+    DISBURSING_ONLY,
+    PROJECT_ACCOUNTANT,
+    PROJECT_ACCOUNTANT_AND_DISBURSING,
+    PM,
+    SUPERVISORY
+}
+
+enum class SalaryAdvanceCompletionFilter {
+    PENDING,
+    COMPLETED,
+    ALL
+}
+
+data class SalaryAdvanceCompletionFilterCopy(
+    val pendingLabel: String,
+    val completedLabel: String,
+    val allLabel: String,
+    val pendingHint: String
+)
+
+data class SalaryAdvanceCompletionFilterResult(
+    val pendingCount: Int,
+    val completedCount: Int,
+    val autoHidingCompleted: Boolean,
+    val visibleRequests: List<SalaryAdvanceRequestSummary>
+)
+
 data class SalaryAdvanceRequestSummary(
     val requestId: String,
     val projectId: String,
@@ -1153,6 +1181,170 @@ object SalaryAdvanceContract {
             !context.isSupervisoryViewer &&
             !context.isFullAdmin &&
             !context.isBod
+    }
+
+    fun canUploadQuickDetailPortrait(
+        context: SalaryAdvanceActorContext?,
+        request: SalaryAdvanceRequestSummary?
+    ): Boolean {
+        if (context == null || request == null) return false
+        val isCurrentRequestPm = context.isProjectManager && (
+            request.createdByUserId.equals(context.appUserId, ignoreCase = true) ||
+                context.activeManagedProjects.any { it.projectId == request.projectId }
+            )
+        return isCurrentRequestPm || context.isSupervisoryViewer
+    }
+
+    fun validateQuickWorkerPortraitFile(
+        mimeType: String?,
+        sizeBytes: Long
+    ): String? {
+        val cleanMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (cleanMime !in EVIDENCE_MIME_TYPES) {
+            return "Ảnh chân dung NLĐ chỉ chấp nhận định dạng JPEG hoặc PNG."
+        }
+        if (sizeBytes < 1L || sizeBytes > EVIDENCE_MAX_BYTES) {
+            return "Ảnh chân dung NLĐ phải lớn hơn 0 và không vượt quá 10 MB."
+        }
+        return null
+    }
+
+    fun hasSalaryAdvanceDisbursementBill(request: SalaryAdvanceRequestSummary): Boolean {
+        return request.disbursementBatch?.hasBill == true || request.currentEvidence != null
+    }
+
+    fun isSalaryAdvanceRequestMissingBill(request: SalaryAdvanceRequestSummary): Boolean {
+        return !request.disbursedAt.isNullOrBlank() && !hasSalaryAdvanceDisbursementBill(request)
+    }
+
+    fun resolveSalaryAdvanceQueueRoleMode(
+        activeQueue: String?,
+        isDisbursingAccountant: Boolean,
+        isProjectAccountant: Boolean
+    ): SalaryAdvanceQueueRoleMode {
+        return when (activeQueue?.trim()?.uppercase(Locale.ROOT)) {
+            "PM" -> SalaryAdvanceQueueRoleMode.PM
+            "SUPERVISORY" -> SalaryAdvanceQueueRoleMode.SUPERVISORY
+            else -> when {
+                isDisbursingAccountant && !isProjectAccountant -> SalaryAdvanceQueueRoleMode.DISBURSING_ONLY
+                isDisbursingAccountant && isProjectAccountant -> SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING
+                else -> SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT
+            }
+        }
+    }
+
+    fun getSalaryAdvanceCompletionFilterCopy(
+        roleMode: SalaryAdvanceQueueRoleMode
+    ): SalaryAdvanceCompletionFilterCopy {
+        return when (roleMode) {
+            SalaryAdvanceQueueRoleMode.DISBURSING_ONLY -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Chờ chi tiền & up bill",
+                completedLabel = "Đã chi xong",
+                allLabel = "Tất cả",
+                pendingHint = "Tự ẩn đơn đã chi tiền và đã có bill"
+            )
+            SalaryAdvanceQueueRoleMode.PM -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Đang xử lý & chờ đối soát",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Giữ hiện đơn chờ duyệt, chờ chi, chờ up ảnh hoặc chờ đối soát"
+            )
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT,
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Chờ xử lý & đối soát",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát chứng từ"
+            )
+            SalaryAdvanceQueueRoleMode.SUPERVISORY -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Đang xử lý",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Hiển thị các phiếu đang trong quy trình duyệt / chi / đối soát"
+            )
+        }
+    }
+
+    fun isSalaryAdvanceRequestCompleted(
+        request: SalaryAdvanceRequestSummary,
+        roleMode: SalaryAdvanceQueueRoleMode
+    ): Boolean {
+        val reqState = request.requestState.trim().uppercase(Locale.ROOT)
+        if (reqState == "REJECTED" || reqState == "WITHDRAWN" || reqState == "HANDLED_EXTERNALLY") {
+            return true
+        }
+        if (reqState == "APPROVED") {
+            val evState = request.evidenceReviewState.trim().uppercase(Locale.ROOT)
+            if (roleMode == SalaryAdvanceQueueRoleMode.DISBURSING_ONLY) {
+                if (!request.disbursedAt.isNullOrBlank()) {
+                    return hasSalaryAdvanceDisbursementBill(request)
+                }
+                return evState == "REVIEWED"
+            }
+            if (roleMode == SalaryAdvanceQueueRoleMode.PM || roleMode == SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT) {
+                return evState == "REVIEWED"
+            }
+            if (isSalaryAdvanceRequestMissingBill(request)) {
+                return false
+            }
+            return evState == "REVIEWED"
+        }
+        return false
+    }
+
+    fun shouldAutoHideCompletedRequests(
+        completionFilter: SalaryAdvanceCompletionFilter,
+        requestStateFilter: String,
+        evidenceStateFilter: String,
+        appliedSearch: String
+    ): Boolean {
+        if (completionFilter != SalaryAdvanceCompletionFilter.PENDING) return false
+        if (
+            !requestStateFilter.equals("ALL", ignoreCase = true) ||
+            !evidenceStateFilter.equals("ALL", ignoreCase = true) ||
+            appliedSearch.trim().isNotEmpty()
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun filterSalaryAdvanceRequestsByCompletion(
+        requests: List<SalaryAdvanceRequestSummary>,
+        completionFilter: SalaryAdvanceCompletionFilter,
+        roleMode: SalaryAdvanceQueueRoleMode,
+        requestStateFilter: String,
+        evidenceStateFilter: String,
+        appliedSearch: String
+    ): SalaryAdvanceCompletionFilterResult {
+        var pendingCount = 0
+        var completedCount = 0
+        for (item in requests) {
+            if (isSalaryAdvanceRequestCompleted(item, roleMode)) {
+                completedCount++
+            } else {
+                pendingCount++
+            }
+        }
+        val autoHiding = shouldAutoHideCompletedRequests(
+            completionFilter = completionFilter,
+            requestStateFilter = requestStateFilter,
+            evidenceStateFilter = evidenceStateFilter,
+            appliedSearch = appliedSearch
+        )
+        val visible = when {
+            completionFilter == SalaryAdvanceCompletionFilter.COMPLETED ->
+                requests.filter { isSalaryAdvanceRequestCompleted(it, roleMode) }
+            autoHiding ->
+                requests.filterNot { isSalaryAdvanceRequestCompleted(it, roleMode) }
+            else -> requests
+        }
+        return SalaryAdvanceCompletionFilterResult(
+            pendingCount = pendingCount,
+            completedCount = completedCount,
+            autoHidingCompleted = autoHiding,
+            visibleRequests = visible
+        )
     }
 
     fun validateCreateDraft(
