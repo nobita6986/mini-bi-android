@@ -307,6 +307,40 @@ data class SalaryAdvanceProjectAccountantActor(
     val displayName: String
 )
 
+data class SalaryAdvanceDisbursementBatchBill(
+    val billId: String,
+    val billMimeType: String,
+    val billSizeBytes: Long,
+    val uploadedAt: String,
+    val uploadedByUserId: String,
+    val uploadedByDisplayName: String
+)
+
+data class SalaryAdvanceDisbursementBatchBadge(
+    val batchId: String,
+    val batchCode: String,
+    val requestCount: Int,
+    val totalAmountVnd: String,
+    val recipientDisplayName: String,
+    val hasBill: Boolean,
+    val billCount: Int,
+    val bills: List<SalaryAdvanceDisbursementBatchBill> = emptyList(),
+    val note: String? = null,
+    val disbursedByUserId: String? = null,
+    val disbursedByDisplayName: String? = null,
+    val disbursedAt: String? = null
+)
+
+data class SalaryAdvanceStageEvidenceItem(
+    val evidenceVersion: Int,
+    val previewPath: String,
+    val uploadedByDisplayName: String,
+    val uploadedAt: String,
+    val captionNote: String?,
+    val evidenceKind: String,
+    val actorRole: String
+)
+
 data class SalaryAdvanceRequestSummary(
     val requestId: String,
     val projectId: String,
@@ -354,7 +388,8 @@ data class SalaryAdvanceRequestSummary(
     val disbursedByUserId: String? = null,
     val disbursedByDisplayName: String? = null,
     val disbursedAt: String? = null,
-    val disbursedNote: String? = null
+    val disbursedNote: String? = null,
+    val disbursementBatch: SalaryAdvanceDisbursementBatchBadge? = null
 )
 
 data class SalaryAdvanceRequestListResponse(
@@ -1093,6 +1128,33 @@ object SalaryAdvanceContract {
         }
     }
 
+    fun qldaSimpleEvidenceStatusLabel(state: String?): String {
+        return when (state?.uppercase(Locale.ROOT)) {
+            "PENDING_REVIEW" -> "Chờ Kế toán xác nhận"
+            "REVIEWED" -> "Đã đối chiếu"
+            "RETAKE_REQUIRED" -> "Cần chụp lại"
+            else -> "Chưa gửi ảnh"
+        }
+    }
+
+    fun isPureQldaViewer(
+        context: SalaryAdvanceActorContext?,
+        request: SalaryAdvanceRequestSummary? = null
+    ): Boolean {
+        if (context == null) return false
+        val isPm = context.isProjectManager && (
+            request == null ||
+                request.createdByUserId.equals(context.appUserId, ignoreCase = true) ||
+                context.activeManagedProjects.any { it.projectId == request.projectId }
+            )
+        return isPm &&
+            !context.isDisbursingAccountant &&
+            !context.isProjectAccountant &&
+            !context.isSupervisoryViewer &&
+            !context.isFullAdmin &&
+            !context.isBod
+    }
+
     fun validateCreateDraft(
         projectId: String,
         hasActiveAccountant: Boolean?,
@@ -1762,6 +1824,135 @@ object SalaryAdvanceContract {
         return built.encodedPath
     }
 
+    fun buildDisbursementBatchBillPath(
+        batchId: String,
+        billId: String? = null,
+        cacheBust: String? = null
+    ): String {
+        val builder = "https://placeholder.local/api/salary-advance/disbursement-batches".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addPathSegment(batchId.trim())
+            .addPathSegment("bill")
+        val cleanBillId = billId?.trim().orEmpty()
+        if (cleanBillId.isNotEmpty()) {
+            builder.addQueryParameter("bill_id", cleanBillId)
+        }
+        val cleanBust = cacheBust?.trim().orEmpty()
+        if (cleanBust.isNotEmpty()) {
+            builder.addQueryParameter("v", cleanBust)
+        }
+        val built = builder.build()
+        return if (built.encodedQuery.isNullOrEmpty()) {
+            built.encodedPath
+        } else {
+            "${built.encodedPath}?${built.encodedQuery}"
+        }
+    }
+
+    /**
+     * Extracts ONLY payment bills / cash vouchers uploaded by Disbursing Accountant / Admin / BoD
+     * (`PROJECT_ACCOUNTANT` or `ADMIN_BOD` — Stage 1: KT -> QLDA), strictly excluding `PROJECT_MANAGER`
+     * uploads even when `evidence_kind == "BANK_TRANSFER_RECEIPT"`.
+     */
+    fun extractSingleDisbursementAccountantBills(
+        detail: SalaryAdvanceRequestDetail?
+    ): List<SalaryAdvanceStageEvidenceItem> {
+        if (detail == null) return emptyList()
+        val requestId = detail.request.requestId
+        return detail.events.mapNotNull { ev ->
+            val ver = ev.evidenceVersion
+            if (ev.eventType != "EVIDENCE_UPLOADED" || ver == null || ver < 1) return@mapNotNull null
+            val role = ev.actorRole.trim().uppercase(Locale.ROOT)
+            if (role != "PROJECT_ACCOUNTANT" && role != "ADMIN_BOD") return@mapNotNull null
+            SalaryAdvanceStageEvidenceItem(
+                evidenceVersion = ver,
+                previewPath = buildEvidencePhotoPreviewPath(requestId, ver),
+                uploadedByDisplayName = resolveActorDisplayName(ev.actorDisplayName),
+                uploadedAt = ev.createdAt,
+                captionNote = ev.messageText?.takeIf { it.isNotBlank() },
+                evidenceKind = if (ev.evidenceKind.equals("BANK_TRANSFER_RECEIPT", ignoreCase = true)) {
+                    "BANK_TRANSFER_RECEIPT"
+                } else {
+                    "CASH_HANDOVER_PHOTO"
+                },
+                actorRole = role
+            )
+        }.sortedByDescending { it.evidenceVersion }
+    }
+
+    /**
+     * Extracts ONLY worker handover / payout evidence uploaded by QLDA (`PROJECT_MANAGER` —
+     * Stage 2: QLDA -> NLĐ), strictly separated from Disbursing Accountant bills.
+     * Ordered oldest-to-newest (`evidenceVersion` ascending) so UI labels them `"Ảnh #1"`, `"Ảnh #2"`, ...
+     */
+    fun extractQldaHandoverEvidenceItems(
+        detail: SalaryAdvanceRequestDetail?
+    ): List<SalaryAdvanceStageEvidenceItem> {
+        if (detail == null) return emptyList()
+        val requestId = detail.request.requestId
+        return detail.events.mapNotNull { ev ->
+            val ver = ev.evidenceVersion
+            if (ev.eventType != "EVIDENCE_UPLOADED" || ver == null || ver < 1) return@mapNotNull null
+            val role = ev.actorRole.trim().uppercase(Locale.ROOT)
+            if (role != "PROJECT_MANAGER") return@mapNotNull null
+            SalaryAdvanceStageEvidenceItem(
+                evidenceVersion = ver,
+                previewPath = buildEvidencePhotoPreviewPath(requestId, ver),
+                uploadedByDisplayName = resolveActorDisplayName(ev.actorDisplayName),
+                uploadedAt = ev.createdAt,
+                captionNote = ev.messageText?.takeIf { it.isNotBlank() },
+                evidenceKind = if (ev.evidenceKind.equals("BANK_TRANSFER_RECEIPT", ignoreCase = true)) {
+                    "BANK_TRANSFER_RECEIPT"
+                } else {
+                    "CASH_HANDOVER_PHOTO"
+                },
+                actorRole = role
+            )
+        }.sortedBy { it.evidenceVersion }
+    }
+
+    fun parseDisbursementBatchBadge(obj: JSONObject?): SalaryAdvanceDisbursementBatchBadge? {
+        if (obj == null) return null
+        val batchId = obj.optNullableString("batch_id") ?: return null
+        val billsArr = obj.optJSONArray("bills") ?: JSONArray()
+        val bills = buildList {
+            for (i in 0 until billsArr.length()) {
+                val b = billsArr.optJSONObject(i) ?: continue
+                val billId = b.optNullableString("bill_id") ?: continue
+                add(
+                    SalaryAdvanceDisbursementBatchBill(
+                        billId = billId,
+                        billMimeType = b.optNullableString("bill_mime_type") ?: "image/jpeg",
+                        billSizeBytes = b.optLong("bill_size_bytes", 0L).coerceAtLeast(0L),
+                        uploadedAt = b.optNullableString("uploaded_at").orEmpty(),
+                        uploadedByUserId = b.optNullableString("uploaded_by_user_id").orEmpty(),
+                        uploadedByDisplayName = b.optNullableString("uploaded_by_display_name").orEmpty()
+                    )
+                )
+            }
+        }
+        val hasBill = obj.optBoolean("has_bill", false) || bills.isNotEmpty()
+        val explicitBillCount = if (obj.has("bill_count") && !obj.isNull("bill_count")) {
+            obj.optInt("bill_count", 0).coerceAtLeast(0)
+        } else {
+            if (bills.isNotEmpty()) bills.size else if (hasBill) 1 else 0
+        }
+        return SalaryAdvanceDisbursementBatchBadge(
+            batchId = batchId,
+            batchCode = obj.optNullableString("batch_code") ?: batchId,
+            requestCount = obj.optInt("request_count", 1).coerceAtLeast(1),
+            totalAmountVnd = obj.optNullableString("total_amount_vnd") ?: "0",
+            recipientDisplayName = obj.optNullableString("recipient_display_name").orEmpty(),
+            hasBill = hasBill,
+            billCount = explicitBillCount,
+            bills = bills,
+            note = obj.optNullableString("note"),
+            disbursedByUserId = obj.optNullableString("disbursed_by_user_id"),
+            disbursedByDisplayName = obj.optNullableString("disbursed_by_display_name"),
+            disbursedAt = obj.optNullableString("disbursed_at")
+        )
+    }
+
     fun buildRequestWorkerHistoryPath(
         requestId: String,
         periodMode: String,
@@ -1931,7 +2122,8 @@ object SalaryAdvanceContract {
             disbursedByUserId = obj.optNullableString("disbursed_by_user_id"),
             disbursedByDisplayName = obj.optNullableString("disbursed_by_display_name"),
             disbursedAt = obj.optNullableString("disbursed_at"),
-            disbursedNote = obj.optNullableString("disbursed_note")
+            disbursedNote = obj.optNullableString("disbursed_note"),
+            disbursementBatch = parseDisbursementBatchBadge(obj.optJSONObject("disbursement_batch"))
         )
     }
 
@@ -2145,7 +2337,7 @@ object SalaryAdvanceContract {
             !hasRemainingSlots ->
                 "Đã đạt giới hạn tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh chứng từ cho đợt hiện tại."
             else ->
-                "Đính kèm ảnh Bill chuyển khoản hoặc Phiếu chi (JPEG/PNG, tối đa 10 MB · không bắt buộc)."
+                "Có thể chọn nhiều ảnh Bill CK / Phiếu chi cùng lúc (tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh, JPEG/PNG ≤ 10 MB · tùy chọn)."
         }
 
         val submitLabel = when (cleanAction) {

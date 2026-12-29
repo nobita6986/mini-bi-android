@@ -3,7 +3,11 @@ package com.example
 import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.LeaveContract
 import com.example.data.QuickBankAccountValidationResult
+import com.example.data.SalaryAdvanceActorContext
 import com.example.data.SalaryAdvanceContract
+import com.example.data.SalaryAdvanceEventItem
+import com.example.data.SalaryAdvanceManagedProjectOption
+import com.example.data.SalaryAdvanceRequestDetail
 import com.example.data.SalaryAdvanceWorkerBankAccountInfo
 import com.example.data.SalaryAdvanceWorkerOption
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -430,5 +434,197 @@ class Pr154Nhom1SyncTest {
         assertEquals(16, parsedHistory.balance?.availableUnits)
         assertEquals(3, parsedHistory.total)
         assertEquals(6, parsedHistory.totalApprovedUnits)
+    }
+
+    @Test
+    fun pr155_evidenceSeparationByActorRole_batchMultiBills_andViewerGating() {
+        fun buildDetailJson(paymentMethod: String, includeBatch: Boolean, includeBillsArray: Boolean): JSONObject {
+            val req = JSONObject()
+                .put("request_id", "req-pr155-001")
+                .put("project_id", "PRJ_01")
+                .put("project_display_name", "Dự án Bắc Ninh")
+                .put("worker_entry_id", "w-1")
+                .put("worker_employee_code", "hrp-2026-000155")
+                .put("worker_display_name", "Trần Văn B")
+                .put("requested_amount_vnd", "2000000")
+                .put("payment_method", paymentMethod)
+                .put("initial_content", "")
+                .put("request_state", "APPROVED")
+                .put("evidence_review_state", "PENDING_REVIEW")
+                .put("version", 5)
+                .put("created_by_user_id", "pm-user-1")
+                .put("created_by_display_name", "QLDA Một")
+                .put("last_activity_at", "2026-12-29T10:00:00Z")
+                .put("created_at", "2026-12-29T08:00:00Z")
+                .put("updated_at", "2026-12-29T10:00:00Z")
+                .put("disbursed_at", "2026-12-29T09:00:00Z")
+                .put("disbursed_by_display_name", "Kế toán chi")
+            if (includeBatch) {
+                val batchObj = JSONObject()
+                    .put("batch_id", "batch-uuid-1")
+                    .put("batch_code", "DC-20261229-01")
+                    .put("request_count", 3)
+                    .put("total_amount_vnd", "6000000")
+                    .put("recipient_display_name", "QLDA Một")
+                    .put("has_bill", true)
+                    .put("disbursed_at", "2026-12-29T09:00:00Z")
+                if (includeBillsArray) {
+                    batchObj.put("bill_count", 2)
+                    batchObj.put(
+                        "bills",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("bill_id", "bill-1")
+                                    .put("bill_mime_type", "image/jpeg")
+                                    .put("bill_size_bytes", 123456)
+                                    .put("uploaded_at", "2026-12-29T09:01:00Z")
+                                    .put("uploaded_by_user_id", "disb-1")
+                                    .put("uploaded_by_display_name", "Kế toán chi")
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("bill_id", "bill-2")
+                                    .put("bill_mime_type", "image/png")
+                                    .put("bill_size_bytes", 234567)
+                                    .put("uploaded_at", "2026-12-29T09:02:00Z")
+                                    .put("uploaded_by_user_id", "disb-1")
+                                    .put("uploaded_by_display_name", "Kế toán chi")
+                            )
+                    )
+                }
+                req.put("disbursement_batch", batchObj)
+            }
+            val events = JSONArray()
+                .put(
+                    JSONObject()
+                        .put("event_id", "ev-1")
+                        .put("event_seq", 1)
+                        .put("event_type", "EVIDENCE_UPLOADED")
+                        .put("actor_user_id", "disb-1")
+                        .put("actor_display_name", "Kế toán chi")
+                        .put("actor_role", "PROJECT_ACCOUNTANT")
+                        .put("to_request_state", "APPROVED")
+                        .put("to_evidence_review_state", "PENDING_REVIEW")
+                        .put("evidence_version", 1)
+                        .put("evidence_kind", if (paymentMethod == "BANK_TRANSFER") "BANK_TRANSFER_RECEIPT" else "CASH_HANDOVER_PHOTO")
+                        .put("created_at", "2026-12-29T09:05:00Z")
+                )
+                .put(
+                    JSONObject()
+                        .put("event_id", "ev-2")
+                        .put("event_seq", 2)
+                        .put("event_type", "EVIDENCE_UPLOADED")
+                        .put("actor_user_id", "pm-user-1")
+                        .put("actor_display_name", "QLDA Một")
+                        .put("actor_role", "PROJECT_MANAGER")
+                        .put("to_request_state", "APPROVED")
+                        .put("to_evidence_review_state", "PENDING_REVIEW")
+                        .put("evidence_version", 2)
+                        .put("evidence_kind", if (paymentMethod == "BANK_TRANSFER") "BANK_TRANSFER_RECEIPT" else "CASH_HANDOVER_PHOTO")
+                        .put("created_at", "2026-12-29T09:10:00Z")
+                )
+                .put(
+                    JSONObject()
+                        .put("event_id", "ev-3")
+                        .put("event_seq", 3)
+                        .put("event_type", "EVIDENCE_UPLOADED")
+                        .put("actor_user_id", "bod-1")
+                        .put("actor_display_name", "Ban Giám đốc")
+                        .put("actor_role", "ADMIN_BOD")
+                        .put("to_request_state", "APPROVED")
+                        .put("to_evidence_review_state", "PENDING_REVIEW")
+                        .put("evidence_version", 3)
+                        .put("evidence_kind", "BANK_TRANSFER_RECEIPT")
+                        .put("created_at", "2026-12-29T09:15:00Z")
+                )
+                .put(
+                    JSONObject()
+                        .put("event_id", "ev-4")
+                        .put("event_seq", 4)
+                        .put("event_type", "EVIDENCE_UPLOADED")
+                        .put("actor_user_id", "pm-user-1")
+                        .put("actor_display_name", "QLDA Một")
+                        .put("actor_role", "PROJECT_MANAGER")
+                        .put("to_request_state", "APPROVED")
+                        .put("to_evidence_review_state", "PENDING_REVIEW")
+                        .put("evidence_version", 4)
+                        .put("evidence_kind", if (paymentMethod == "BANK_TRANSFER") "BANK_TRANSFER_RECEIPT" else "CASH_HANDOVER_PHOTO")
+                        .put("created_at", "2026-12-29T09:20:00Z")
+                )
+            return JSONObject()
+                .put("request", req)
+                .put("events", events)
+                .put("evidence_versions", JSONArray())
+        }
+
+        // Verify strict actor_role separation for BOTH CASH and BANK_TRANSFER
+        listOf("CASH", "BANK_TRANSFER").forEach { method ->
+            val detail = SalaryAdvanceContract.parseRequestDetail(
+                buildDetailJson(paymentMethod = method, includeBatch = true, includeBillsArray = true)
+            )
+            val ktBills = SalaryAdvanceContract.extractSingleDisbursementAccountantBills(detail)
+            val qldaItems = SalaryAdvanceContract.extractQldaHandoverEvidenceItems(detail)
+
+            // KT bills must include ONLY PROJECT_ACCOUNTANT (v1) and ADMIN_BOD (v3), NEVER PROJECT_MANAGER (v2, v4) even for BANK_TRANSFER_RECEIPT
+            assertEquals("[$method] KT bills must exclude PROJECT_MANAGER", listOf(3, 1), ktBills.map { it.evidenceVersion })
+            assertTrue(ktBills.all { it.actorRole == "PROJECT_ACCOUNTANT" || it.actorRole == "ADMIN_BOD" })
+
+            // QLDA handover items must include ONLY PROJECT_MANAGER (v2, v4), sorted ascending for "Ảnh #1", "Ảnh #2"
+            assertEquals("[$method] QLDA items must be oldest-to-newest", listOf(2, 4), qldaItems.map { it.evidenceVersion })
+            assertTrue(qldaItems.all { it.actorRole == "PROJECT_MANAGER" })
+
+            // Multi-bill disbursement_batch parsing + URL construction
+            val batch = detail.request.disbursementBatch
+            assertNotNull(batch)
+            assertEquals("DC-20261229-01", batch!!.batchCode)
+            assertEquals(2, batch.billCount)
+            assertEquals(listOf("bill-1", "bill-2"), batch.bills.map { it.billId })
+            val bill1Url = "https://placeholder.local${SalaryAdvanceContract.buildDisbursementBatchBillPath(batch.batchId, batch.bills[0].billId, batch.bills[0].uploadedAt)}".toHttpUrl()
+            assertEquals("/api/salary-advance/disbursement-batches/batch-uuid-1/bill", bill1Url.encodedPath)
+            assertEquals("bill-1", bill1Url.queryParameter("bill_id"))
+            assertEquals("2026-12-29T09:01:00Z", bill1Url.queryParameter("v"))
+        }
+
+        // Legacy fallback when has_bill == true and bills is empty
+        val legacyDetail = SalaryAdvanceContract.parseRequestDetail(
+            buildDetailJson(paymentMethod = "BANK_TRANSFER", includeBatch = true, includeBillsArray = false)
+        )
+        val legacyBatch = legacyDetail.request.disbursementBatch!!
+        assertTrue(legacyBatch.hasBill)
+        assertTrue(legacyBatch.bills.isEmpty())
+        assertEquals(1, legacyBatch.billCount)
+        assertEquals(
+            "/api/salary-advance/disbursement-batches/batch-uuid-1/bill",
+            SalaryAdvanceContract.buildDisbursementBatchBillPath(legacyBatch.batchId, null, null)
+        )
+
+        // isPureQldaViewer gating
+        val managedPrj = listOf(
+            SalaryAdvanceManagedProjectOption("PRJ_01", "Dự án Bắc Ninh", true, true, "acct-1", "KT 1")
+        )
+        val purePm = SalaryAdvanceActorContext(
+            appUserId = "pm-user-1",
+            displayName = "QLDA Một",
+            isProjectManager = true,
+            isProjectAccountant = false,
+            isSupervisoryViewer = false,
+            isFullAdmin = false,
+            isBod = false,
+            managedProjects = managedPrj,
+            authorizationDate = "2026-12-29",
+            isDisbursingAccountant = false
+        )
+        assertTrue(SalaryAdvanceContract.isPureQldaViewer(purePm, legacyDetail.request))
+        assertFalse(SalaryAdvanceContract.isPureQldaViewer(purePm.copy(isDisbursingAccountant = true), legacyDetail.request))
+        assertFalse(SalaryAdvanceContract.isPureQldaViewer(purePm.copy(isProjectAccountant = true), legacyDetail.request))
+        assertFalse(SalaryAdvanceContract.isPureQldaViewer(purePm.copy(isSupervisoryViewer = true), legacyDetail.request))
+        assertFalse(SalaryAdvanceContract.isPureQldaViewer(purePm.copy(isFullAdmin = true), legacyDetail.request))
+        assertFalse(SalaryAdvanceContract.isPureQldaViewer(purePm.copy(isBod = true), legacyDetail.request))
+
+        // Simple QLDA evidence status labels
+        assertEquals("Chờ Kế toán xác nhận", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("PENDING_REVIEW"))
+        assertEquals("Đã đối chiếu", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("REVIEWED"))
+        assertEquals("Cần chụp lại", SalaryAdvanceContract.qldaSimpleEvidenceStatusLabel("RETAKE_REQUIRED"))
     }
 }
