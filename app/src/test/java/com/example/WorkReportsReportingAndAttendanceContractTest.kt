@@ -3244,4 +3244,78 @@ class WorkReportsReportingAndAttendanceContractTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `attendancePermissionContract - collects missing permissions and resolves recovery card states`() {
+        val allMissingGpsOff = com.example.ui.screens.AttendancePermissionSnapshot(
+            hasFineLocation = false,
+            hasCoarseLocation = false,
+            hasCamera = false,
+            isLocationServiceEnabled = false
+        )
+        assertEquals(
+            listOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                android.Manifest.permission.CAMERA
+            ),
+            com.example.ui.screens.AttendancePermissionContract.collectMissingRuntimePermissions(allMissingGpsOff)
+        )
+        val allRecovery = com.example.ui.screens.AttendancePermissionContract.resolveRecoveryUiState(allMissingGpsOff)
+        assertNotNull(allRecovery)
+        assertTrue(allRecovery!!.showRequestPermissionButton)
+        assertTrue(allRecovery.showEnableGpsButton)
+        assertTrue(allRecovery.showOpenSettingsButton)
+
+        val approxOnly = allMissingGpsOff.copy(
+            hasCoarseLocation = true,
+            hasCamera = true,
+            isLocationServiceEnabled = true
+        )
+        assertEquals(
+            listOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ),
+            com.example.ui.screens.AttendancePermissionContract.collectMissingRuntimePermissions(approxOnly)
+        )
+        val approxRecovery = com.example.ui.screens.AttendancePermissionContract.resolveRecoveryUiState(approxOnly)
+        assertNotNull(approxRecovery)
+        assertTrue(approxRecovery!!.message.contains("gần đúng"))
+        assertFalse(approxRecovery.showEnableGpsButton)
+
+        val gpsOffOnly = allMissingGpsOff.copy(
+            hasFineLocation = true,
+            hasCoarseLocation = true,
+            hasCamera = true,
+            isLocationServiceEnabled = false
+        )
+        assertTrue(com.example.ui.screens.AttendancePermissionContract.collectMissingRuntimePermissions(gpsOffOnly).isEmpty())
+        val gpsOffRecovery = com.example.ui.screens.AttendancePermissionContract.resolveRecoveryUiState(gpsOffOnly)
+        assertNotNull(gpsOffRecovery)
+        assertFalse(gpsOffRecovery!!.showRequestPermissionButton)
+        assertTrue(gpsOffRecovery.showEnableGpsButton)
+        assertFalse(gpsOffRecovery.showOpenSettingsButton)
+
+        val cameraMissingOnly = allMissingGpsOff.copy(
+            hasFineLocation = true,
+            hasCoarseLocation = true,
+            hasCamera = false,
+            isLocationServiceEnabled = true
+        )
+        assertEquals(
+            listOf(android.Manifest.permission.CAMERA),
+            com.example.ui.screens.AttendancePermissionContract.collectMissingRuntimePermissions(cameraMissingOnly)
+        )
+        assertNotNull(com.example.ui.screens.AttendancePermissionContract.resolveRecoveryUiState(cameraMissingOnly))
+
+        val allReady = allMissingGpsOff.copy(
+            hasFineLocation = true,
+            hasCoarseLocation = true,
+            hasCamera = true,
+            isLocationServiceEnabled = true
+        )
+        assertTrue(com.example.ui.screens.AttendancePermissionContract.collectMissingRuntimePermissions(allReady).isEmpty())
+        assertNull(com.example.ui.screens.AttendancePermissionContract.resolveRecoveryUiState(allReady))
+    }
 }

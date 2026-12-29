@@ -13800,6 +13800,83 @@ class WorkerUiAuthorizationRobolectricTest {
         )
     }
 
+    @Test
+    @Config(qualifiers = "w392dp-h900dp-xxhdpi")
+    fun attendanceScreen_proactivelyRequestsPermissionsOnce_andShowsRecoveryCard() {
+        val requestedBatches = mutableListOf<List<String>>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(404)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ok":false,"code":"NOT_FOUND"}""")
+            }
+        }
+        server.start()
+
+        val actor = AppActor(
+            appUserId = "u-att-perm-1",
+            displayName = "Nhân viên Chấm công",
+            capabilities = listOf("entry_read"),
+            scopes = emptyList(),
+            selfRecruiterSuggestion = null
+        )
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = buildTestDb(app)
+        val cookieFile = File(app.cacheDir, "att_perm_${System.nanoTime()}.enc")
+        val savedCredsFile = File(app.cacheDir, "att_perm_saved_${System.nanoTime()}.enc")
+        val anchorFile = File(app.cacheDir, "att_perm_anchor_${System.nanoTime()}.enc")
+        val prefsFile = File(app.cacheDir, "att_perm_prefs_${System.nanoTime()}.preferences_pb")
+        val repo = MiniBiRepository(
+            context = app,
+            database = db,
+            defaultServerUrl = server.url("/").toString().trimEnd('/'),
+            allowDebugUrlOverride = true,
+            cookieStorageFile = cookieFile,
+            timeAnchorStorageFile = anchorFile,
+            savedCredentialsStorageFile = savedCredsFile,
+            preferencesStorageFile = prefsFile,
+            cookieCipher = JvmAes256GcmCookieCipher()
+        )
+        val vm = MiniBiViewModel(app, repo)
+        registerTestResourcesCleanup(vm, db, server, cookieFile, savedCredsFile, anchorFile, prefsFile)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AttendanceScreen(
+                    actor = actor,
+                    viewModel = vm,
+                    onBackToDashboard = {},
+                    permissionSnapshotOverride = com.example.ui.screens.AttendancePermissionSnapshot(
+                        hasFineLocation = false,
+                        hasCoarseLocation = false,
+                        hasCamera = false,
+                        isLocationServiceEnabled = false
+                    ),
+                    onRequestPermissionsOverride = { perms ->
+                        requestedBatches.add(perms.toList())
+                    }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertEquals(1, requestedBatches.size)
+        assertEquals(
+            listOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                android.Manifest.permission.CAMERA
+            ),
+            requestedBatches.first()
+        )
+        composeTestRule.onNodeWithTag("attendance_permission_recovery_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_request_permission_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_open_gps_settings_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("attendance_open_app_settings_button").assertIsDisplayed()
+    }
+
     private fun waitForRow1LookupState(
         vm: MiniBiViewModel,
         expected: WorkerLookupState,

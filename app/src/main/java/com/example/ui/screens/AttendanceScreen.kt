@@ -3,9 +3,12 @@ package com.example.ui.screens
 import android.Manifest
 import android.app.DatePickerDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -78,10 +83,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +109,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.location.LocationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.AppActor
@@ -144,14 +156,104 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalMaterial3Api::class)
+data class AttendancePermissionSnapshot(
+    val hasFineLocation: Boolean,
+    val hasCoarseLocation: Boolean,
+    val hasCamera: Boolean,
+    val isLocationServiceEnabled: Boolean
+) {
+    val hasAnyLocation: Boolean get() = hasFineLocation || hasCoarseLocation
+    val isApproximateOnly: Boolean get() = hasCoarseLocation && !hasFineLocation
+}
+
+data class AttendancePermissionRecoveryUiState(
+    val title: String,
+    val message: String,
+    val showRequestPermissionButton: Boolean,
+    val showEnableGpsButton: Boolean,
+    val showOpenSettingsButton: Boolean
+)
+
+object AttendancePermissionContract {
+    fun readSnapshot(context: Context): AttendancePermissionSnapshot {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCamera = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val gpsEnabled = lm == null || LocationManagerCompat.isLocationEnabled(lm)
+        return AttendancePermissionSnapshot(
+            hasFineLocation = hasFine,
+            hasCoarseLocation = hasCoarse,
+            hasCamera = hasCamera,
+            isLocationServiceEnabled = gpsEnabled
+        )
+    }
+
+    fun collectMissingRuntimePermissions(snapshot: AttendancePermissionSnapshot): List<String> {
+        val missing = mutableListOf<String>()
+        if (!snapshot.hasFineLocation) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (!snapshot.hasCamera) {
+            missing.add(Manifest.permission.CAMERA)
+        }
+        return missing.distinct()
+    }
+
+    fun resolveRecoveryUiState(snapshot: AttendancePermissionSnapshot): AttendancePermissionRecoveryUiState? {
+        if (snapshot.hasFineLocation && snapshot.hasCamera && snapshot.isLocationServiceEnabled) {
+            return null
+        }
+        val missingPermissions = collectMissingRuntimePermissions(snapshot).isNotEmpty()
+        val issues = mutableListOf<String>()
+        if (!snapshot.hasAnyLocation) {
+            issues.add("chưa cấp quyền Vị trí GPS")
+        } else if (snapshot.isApproximateOnly) {
+            issues.add("chỉ mới cấp vị trí gần đúng (cần vị trí chính xác để chấm công)")
+        }
+        if (!snapshot.hasCamera) {
+            issues.add("chưa cấp quyền Camera để chụp ảnh xác thực")
+        }
+        if (!snapshot.isLocationServiceEnabled) {
+            issues.add("định vị GPS trên máy đang tắt")
+        }
+        val title = when {
+            !snapshot.isLocationServiceEnabled && !missingPermissions -> "Hãy bật định vị (GPS) trên máy"
+            !snapshot.hasAnyLocation && !snapshot.hasCamera -> "Cần quyền GPS & Camera để chấm công"
+            !snapshot.hasAnyLocation || snapshot.isApproximateOnly -> "Cần quyền Vị trí GPS chính xác"
+            !snapshot.hasCamera -> "Cần quyền Camera để chụp ảnh chấm công"
+            else -> "Hoàn tất quyền chấm công"
+        }
+        return AttendancePermissionRecoveryUiState(
+            title = title,
+            message = "Hiện tại ${issues.joinToString("; ")}. Vui lòng cấp quyền hoặc bật GPS rồi quay lại màn hình này.",
+            showRequestPermissionButton = missingPermissions,
+            showEnableGpsButton = !snapshot.isLocationServiceEnabled,
+            showOpenSettingsButton = missingPermissions
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AttendanceScreen(
     actor: AppActor,
     viewModel: MiniBiViewModel,
     onBackToDashboard: () -> Unit,
     onSubmitAttendanceAction: ((photoFile: File, photoUri: String, note: String, capturedTime: CapturedAttendanceTime?) -> Unit)? = null,
-    onRetryOutboxAction: (() -> Unit)? = null
+    onRetryOutboxAction: (() -> Unit)? = null,
+    permissionSnapshotOverride: AttendancePermissionSnapshot? = null,
+    onRequestPermissionsOverride: ((Array<String>) -> Unit)? = null
 ) {
     BackHandler(onBack = onBackToDashboard)
 
@@ -219,7 +321,17 @@ fun AttendanceScreen(
     var capturedPhotoTime by remember { mutableStateOf<CapturedAttendanceTime?>(null) }
     var captureError by remember { mutableStateOf<String?>(null) }
     var selectedRecordDetail by remember { mutableStateOf<AttendanceEntity?>(null) }
+    var pendingLaunchCameraAfterPermission by remember { mutableStateOf(false) }
+    var hasAutoPromptedPermissions by rememberSaveable { mutableStateOf(false) }
+    var permissionStateRevision by remember { mutableIntStateOf(0) }
     val rawSelectedHistoryDateIso by viewModel.selectedAttendanceHistoryDateIso.collectAsStateWithLifecycle()
+
+    val permissionSnapshot = remember(context, permissionStateRevision, permissionSnapshotOverride) {
+        permissionSnapshotOverride ?: AttendancePermissionContract.readSnapshot(context)
+    }
+    val permissionRecoveryState = remember(permissionSnapshot) {
+        AttendancePermissionContract.resolveRecoveryUiState(permissionSnapshot)
+    }
 
     val todayDateStr = remember(actor.appUserId, timeAnchorState.hasValidAnchor, timeAnchorState.serverTimeIso) {
         viewModel.resolveReferenceTodayIsoHcm(actor.appUserId)
@@ -283,38 +395,95 @@ fun AttendanceScreen(
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val hasLocation = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (hasLocation) {
-            viewModel.fetchCurrentGpsLocation()
-        } else {
-            captureError = "Vui lòng cấp quyền Vị trí GPS thực tế để thực hiện chấm công."
+        val shouldLaunchCamera = pendingLaunchCameraAfterPermission
+        pendingLaunchCameraAfterPermission = false
+        val requestedLocation = permissions.containsKey(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            permissions.containsKey(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val requestedCamera = permissions.containsKey(Manifest.permission.CAMERA)
+        val hasFine = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val hasCoarse = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        val hasLocation = hasFine || hasCoarse
+        val hasCamera = permissions[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        permissionStateRevision++
+
+        if (requestedLocation) {
+            if (hasLocation) {
+                if (hasFine) {
+                    captureError = null
+                }
+                viewModel.fetchCurrentGpsLocation()
+            } else {
+                captureError = "Vui lòng cấp quyền Vị trí GPS thực tế để thực hiện chấm công."
+            }
         }
-        val hasCamera = permissions[Manifest.permission.CAMERA] == true
-        if (hasCamera) {
-            viewModel.syncAttendanceTimeAnchor(actor = actor, force = false)
-            val pair = createPersistentCaptureFileAndUri(context)
-            pendingCaptureFile = pair.first
-            pendingCaptureUri = pair.second
-            takePictureLauncher.launch(pair.second)
-        } else {
+        if (shouldLaunchCamera) {
+            if (hasCamera) {
+                viewModel.syncAttendanceTimeAnchor(actor = actor, force = false)
+                val pair = createPersistentCaptureFileAndUri(context)
+                pendingCaptureFile = pair.first
+                pendingCaptureUri = pair.second
+                takePictureLauncher.launch(pair.second)
+            } else {
+                captureError = "Vui lòng cấp quyền Camera để chụp ảnh chấm công thực tế."
+            }
+        } else if (requestedCamera && !hasCamera && captureError == null) {
             captureError = "Vui lòng cấp quyền Camera để chụp ảnh chấm công thực tế."
         }
     }
 
-    // 1. Refresh server time anchor, server attendance history & leave/explanation authority whenever Attendance screen is opened, and fetch GPS if granted
-    LaunchedEffect(actor.appUserId) {
+    fun launchRuntimePermissions(missing: Array<String>, openCameraAfter: Boolean) {
+        if (missing.isEmpty()) return
+        pendingLaunchCameraAfterPermission = openCameraAfter
+        if (onRequestPermissionsOverride != null) {
+            onRequestPermissionsOverride(missing)
+        } else {
+            runCatching { permissionsLauncher.launch(missing) }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, actor.appUserId) {
+        var sawPause = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> sawPause = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (sawPause) {
+                        sawPause = false
+                        permissionStateRevision++
+                        val refreshed = permissionSnapshotOverride ?: AttendancePermissionContract.readSnapshot(context)
+                        if (refreshed.hasAnyLocation && refreshed.isLocationServiceEnabled) {
+                            if (captureError?.contains("GPS", ignoreCase = true) == true) {
+                                captureError = null
+                            }
+                            viewModel.fetchCurrentGpsLocation()
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 1. Refresh server time anchor, server attendance history & leave/explanation authority whenever Attendance screen is opened,
+    //    proactively request missing GPS/Camera permissions ONCE, and fetch GPS if already granted.
+    LaunchedEffect(actor.appUserId, effectiveTab) {
         viewModel.ensureAttendanceInitialLoaded(actor = actor, forceTimeAnchor = false)
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasFine || hasCoarse) {
-            viewModel.fetchCurrentGpsLocation()
+        if (effectiveTab == AttendanceAreaTab.CHECK_IN) {
+            val currentSnapshot = permissionSnapshotOverride ?: AttendancePermissionContract.readSnapshot(context)
+            if (currentSnapshot.hasAnyLocation && currentSnapshot.isLocationServiceEnabled) {
+                viewModel.fetchCurrentGpsLocation()
+            }
+            if (!hasAutoPromptedPermissions && (!isRobolectric || onRequestPermissionsOverride != null)) {
+                val missing = AttendancePermissionContract.collectMissingRuntimePermissions(currentSnapshot)
+                if (missing.isNotEmpty()) {
+                    hasAutoPromptedPermissions = true
+                    launchRuntimePermissions(missing.toTypedArray(), openCameraAfter = false)
+                }
+            }
         }
     }
 
@@ -350,12 +519,13 @@ fun AttendanceScreen(
             pendingCaptureUri = pair.second
             takePictureLauncher.launch(pair.second)
         } else {
-            permissionsLauncher.launch(
+            launchRuntimePermissions(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                     Manifest.permission.CAMERA
-                )
+                ),
+                openCameraAfter = true
             )
         }
     }
@@ -647,18 +817,25 @@ fun AttendanceScreen(
                                 IconButton(
                                     onClick = {
                                         HrpHaptics.tick(haptic)
-                                        val hasPermission = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.ACCESS_FINE_LOCATION
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasPermission) {
+                                        val latestSnap = permissionSnapshotOverride ?: AttendancePermissionContract.readSnapshot(context)
+                                        if (latestSnap.hasFineLocation || latestSnap.hasCoarseLocation) {
                                             viewModel.fetchCurrentGpsLocation()
+                                            if (latestSnap.isApproximateOnly) {
+                                                launchRuntimePermissions(
+                                                    arrayOf(
+                                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                                    ),
+                                                    openCameraAfter = false
+                                                )
+                                            }
                                         } else {
-                                            permissionsLauncher.launch(
+                                            launchRuntimePermissions(
                                                 arrayOf(
                                                     Manifest.permission.ACCESS_FINE_LOCATION,
                                                     Manifest.permission.ACCESS_COARSE_LOCATION
-                                                )
+                                                ),
+                                                openCameraAfter = false
                                             )
                                         }
                                     },
@@ -677,6 +854,98 @@ fun AttendanceScreen(
                                             contentDescription = "Làm mới GPS",
                                             modifier = Modifier.size(18.dp)
                                         )
+                                    }
+                                }
+                            }
+
+                            permissionRecoveryState?.let { recovery ->
+                                if (!isRobolectric || permissionSnapshotOverride != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = SemanticColors.WarningBg,
+                                        border = BorderStroke(1.dp, SemanticColors.WarningBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("attendance_permission_recovery_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.WarningAmber,
+                                                    contentDescription = null,
+                                                    tint = SemanticColors.WarningText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = recovery.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SemanticColors.WarningText
+                                                )
+                                            }
+                                            Text(
+                                                text = recovery.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SemanticColors.WarningText
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (recovery.showRequestPermissionButton) {
+                                                    Button(
+                                                        onClick = {
+                                                            val missing = AttendancePermissionContract
+                                                                .collectMissingRuntimePermissions(permissionSnapshot)
+                                                            launchRuntimePermissions(
+                                                                missing.toTypedArray(),
+                                                                openCameraAfter = false
+                                                            )
+                                                        },
+                                                        modifier = Modifier.testTag("attendance_request_permission_button")
+                                                    ) {
+                                                        Text("Cấp quyền ngay", maxLines = 1)
+                                                    }
+                                                }
+                                                if (recovery.showEnableGpsButton) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("attendance_open_gps_settings_button")
+                                                    ) {
+                                                        Text("Bật GPS", maxLines = 1)
+                                                    }
+                                                }
+                                                if (recovery.showOpenSettingsButton) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(
+                                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                                        Uri.fromParts("package", context.packageName, null)
+                                                                    )
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("attendance_open_app_settings_button")
+                                                    ) {
+                                                        Text("Mở Cài đặt", maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

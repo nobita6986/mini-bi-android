@@ -16,6 +16,9 @@
         android:name="android.hardware.camera.any"
         android:required="false" />
     <uses-feature
+        android:name="android.hardware.location"
+        android:required="false" />
+    <uses-feature
         android:name="android.hardware.location.gps"
         android:required="false" />
 

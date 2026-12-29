@@ -8,6 +8,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
+import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
@@ -7966,6 +7967,14 @@ class MiniBiViewModel internal constructor(
     @SuppressLint("MissingPermission")
     fun fetchCurrentGpsLocation(onReady: ((GpsSnapshot?) -> Unit)? = null) {
         val appContext = getApplication<Application>()
+        val lmCheck = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lmCheck != null && !LocationManagerCompat.isLocationEnabled(lmCheck)) {
+            _gpsSnapshot.value = null
+            _gpsError.value = "Định vị (GPS) trên máy đang tắt. Hãy bật GPS để chấm công."
+            _gpsLoading.value = false
+            onReady?.invoke(null)
+            return
+        }
         _gpsLoading.value = true
         _gpsError.value = null
         viewModelScope.launch {
