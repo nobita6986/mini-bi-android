@@ -9531,7 +9531,7 @@ class MiniBiViewModel internal constructor(
         actor: AppActor? = null
     ) {
         val resolvedActor = resolveSessionActor(actor)
-        if (resolvedActor == null || resolvedActor.isPartner || resolvedActor.appUserId.isBlank()) {
+        if (resolvedActor == null || resolvedActor.isPartner || resolvedActor.appUserId.isBlank() || !resolvedActor.canAttemptPmSalaryAdvanceContext()) {
             _salaryAdvanceContext.value = null
             _salaryAdvanceContextLoading.value = false
             return
