@@ -648,8 +648,22 @@ object SalaryAdvanceContract {
     }
 
     fun filterSelectableProjectWorkers(
-        workers: List<SalaryAdvanceWorkerOption>
+        workers: List<SalaryAdvanceWorkerOption>,
+        includeIneligibleOnSearch: Boolean = false
     ): List<SalaryAdvanceWorkerOption> {
+        if (includeIneligibleOnSearch) {
+            val eligibleFirst = mutableListOf<SalaryAdvanceWorkerOption>()
+            val ineligibleAfter = mutableListOf<SalaryAdvanceWorkerOption>()
+            for (worker in workers) {
+                val hidden = isProjectWorkerHiddenFromPicker(worker)
+                if (!hidden && describeWorkerEligibility(worker).isEligible) {
+                    eligibleFirst.add(worker)
+                } else {
+                    ineligibleAfter.add(worker)
+                }
+            }
+            return eligibleFirst + ineligibleAfter
+        }
         return workers.filterNot { isProjectWorkerHiddenFromPicker(it) }
     }
 
@@ -666,12 +680,43 @@ object SalaryAdvanceContract {
      * Never recalculates duplicate CCCD or permissions on the client.
      */
     fun describeWorkerEligibility(worker: SalaryAdvanceWorkerOption): SalaryAdvanceWorkerEligibilityView {
-        val reasons = worker.ineligibleReasons
-            .distinct()
-            .filterNot { it.equals("WORKER_STATUS_OFF", ignoreCase = true) && worker.isRecentOffEligible }
+        val reasons = buildList {
+            for (raw in worker.ineligibleReasons) {
+                val code = raw.trim()
+                if (code.isEmpty()) continue
+                if (code.equals("WORKER_STATUS_OFF", ignoreCase = true) && worker.isRecentOffEligible) continue
+                if (none { it.equals(code, ignoreCase = true) }) add(code)
+            }
+            if (
+                worker.providerType.equals("vendor", ignoreCase = true) &&
+                none { it.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true) }
+            ) {
+                add("WORKER_VENDOR_RECRUITED")
+            }
+            if (
+                worker.employmentStatus.equals("OFF", ignoreCase = true) &&
+                !worker.isRecentOffEligible &&
+                none { it.equals("WORKER_STATUS_OFF", ignoreCase = true) }
+            ) {
+                add("WORKER_STATUS_OFF")
+            }
+            if (
+                worker.employmentStatus.equals("UNCONFIRMED", ignoreCase = true) &&
+                none { it.equals("WORKER_STATUS_UNCONFIRMED", ignoreCase = true) }
+            ) {
+                add("WORKER_STATUS_UNCONFIRMED")
+            }
+        }
         val isRecentOffWorker = worker.employmentStatus.equals("OFF", ignoreCase = true) && worker.isRecentOffEligible
         val isEligible = (worker.isEligible || isRecentOffWorker) && reasons.isEmpty()
-        val reasonLabels = reasons.map { getWorkerIneligibleReasonLabel(it) }
+        val vendorRecruiterName = sanitizeNonUuidLabel(worker.recruiterDisplayName)
+        val reasonLabels = reasons.map { code ->
+            if (code.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true) && vendorRecruiterName != null) {
+                "Người lao động do Vendor tuyển dụng ($vendorRecruiterName) không thuộc diện ứng lương trên BI"
+            } else {
+                getWorkerIneligibleReasonLabel(code)
+            }
+        }
         val portraitStatusLabel = if (worker.hasPortrait) {
             "Đã có ảnh chân dung"
         } else {
@@ -1012,7 +1057,8 @@ object SalaryAdvanceContract {
         selectedWorker: SalaryAdvanceWorkerOption?,
         paymentMethod: String,
         requestedAmountRaw: String,
-        initialContent: String
+        initialContent: String,
+        workerSearchText: String = ""
     ): CreateSalaryAdvanceValidationResult {
         val fieldErrors = linkedMapOf<String, String>()
         val cleanProjectId = projectId.trim()
@@ -1025,7 +1071,11 @@ object SalaryAdvanceContract {
 
         val cleanWorkerId = workerEntryId.trim()
         if (cleanWorkerId.isEmpty()) {
-            fieldErrors["workerEntryId"] = "Vui lòng chọn người lao động thuộc dự án."
+            fieldErrors["workerEntryId"] = if (workerSearchText.trim().isNotEmpty()) {
+                "Vui lòng chọn một người lao động đủ điều kiện từ danh sách gợi ý bên dưới."
+            } else {
+                "Vui lòng chọn người lao động thuộc dự án."
+            }
         } else if (selectedWorker != null) {
             val eligibility = describeWorkerEligibility(selectedWorker)
             if (!eligibility.isEligible) {
@@ -1249,7 +1299,10 @@ object SalaryAdvanceContract {
         )
     }
 
-    fun parseWorkerListResponse(data: JSONObject): SalaryAdvanceWorkerListResponse {
+    fun parseWorkerListResponse(
+        data: JSONObject,
+        includeIneligibleOnSearch: Boolean = false
+    ): SalaryAdvanceWorkerListResponse {
         val workersArr = data.optJSONArray("workers") ?: JSONArray()
         val workers = buildList {
             for (i in 0 until workersArr.length()) {
@@ -1337,7 +1390,10 @@ object SalaryAdvanceContract {
 
         return SalaryAdvanceWorkerListResponse(
             projectId = data.optNullableString("project_id").orEmpty(),
-            workers = filterSelectableProjectWorkers(workers),
+            workers = filterSelectableProjectWorkers(
+                workers = workers,
+                includeIneligibleOnSearch = includeIneligibleOnSearch
+            ),
             hasMore = data.optBoolean("has_more", false),
             nextCursor = data.optNullableString("next_cursor")
         )
@@ -2112,7 +2168,10 @@ class SalaryAdvanceService(
             backendCode = "SALARY_ADVANCE_PAYLOAD_INVALID",
             message = SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_PAYLOAD_INVALID")
         )
-        return SalaryAdvanceContract.parseWorkerListResponse(data)
+        return SalaryAdvanceContract.parseWorkerListResponse(
+            data = data,
+            includeIneligibleOnSearch = !search.isNullOrBlank()
+        )
     }
 
     suspend fun listProjectWorkerHistory(

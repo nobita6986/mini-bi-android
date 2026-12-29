@@ -9659,7 +9659,11 @@ class MiniBiViewModel internal constructor(
                     pageSize = 30
                 )
                 if (token != salaryAdvanceWorkersFetchToken) return@launch
-                var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(res.workers)
+                val includeIneligibleOnSearch = trimmedSearch.isNotEmpty()
+                var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                    workers = res.workers,
+                    includeIneligibleOnSearch = includeIneligibleOnSearch
+                )
 
                 // Hỗ trợ tìm không dấu tiếng Việt khi câu lệnh LIKE phía máy chủ phân biệt dấu
                 if (!isAppend && trimmedSearch.isNotEmpty() && filtered.isEmpty()) {
@@ -9670,7 +9674,10 @@ class MiniBiViewModel internal constructor(
                         pageSize = 100
                     )
                     if (token != salaryAdvanceWorkersFetchToken) return@launch
-                    val fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(fallbackRes.workers)
+                    val fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                        workers = fallbackRes.workers,
+                        includeIneligibleOnSearch = includeIneligibleOnSearch
+                    )
                     filtered = fallbackSelectable.filter { worker ->
                         SalaryAdvanceContract.matchesWorkerSearchQuery(
                             worker = worker,
@@ -9764,7 +9771,8 @@ class MiniBiViewModel internal constructor(
             selectedWorker = selectedWorker,
             paymentMethod = _salaryAdvancePaymentMethod.value,
             requestedAmountRaw = _salaryAdvanceAmountRaw.value,
-            initialContent = _salaryAdvanceInitialContent.value
+            initialContent = _salaryAdvanceInitialContent.value,
+            workerSearchText = _salaryAdvanceWorkerSearch.value
         )
 
         if (validation is CreateSalaryAdvanceValidationResult.Invalid) {

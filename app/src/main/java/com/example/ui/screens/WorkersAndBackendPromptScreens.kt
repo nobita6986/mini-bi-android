@@ -8454,11 +8454,14 @@ internal fun SalaryAdvanceCreateRequestDialog(
     val selectedProject = remember(activeProjects, selectedProjectId) {
         activeProjects.firstOrNull { it.projectId == selectedProjectId }
     }
-    val selectableWorkers = remember(workers) {
-        SalaryAdvanceContract.filterSelectableProjectWorkers(workers)
-    }
     val hasActiveSearchQuery = remember(workerSearch) {
         workerSearch.trim().isNotEmpty()
+    }
+    val selectableWorkers = remember(workers, hasActiveSearchQuery) {
+        SalaryAdvanceContract.filterSelectableProjectWorkers(
+            workers = workers,
+            includeIneligibleOnSearch = hasActiveSearchQuery
+        )
     }
     val searchMatchedWorkers = remember(selectableWorkers, workerSearch, hasActiveSearchQuery) {
         if (!hasActiveSearchQuery) {
