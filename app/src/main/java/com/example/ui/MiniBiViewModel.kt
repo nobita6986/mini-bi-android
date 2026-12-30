@@ -29,6 +29,7 @@ import com.example.data.BackendHttpClient
 import com.example.data.BULLETIN_REMOTE_API_ENABLED
 import com.example.data.BiBucketItem
 import com.example.data.CapturedAttendanceTime
+import com.example.data.CatalogBankOption
 import com.example.data.CccdDecodedQrPayload
 import com.example.data.CccdQrDecoder
 import com.example.data.CccdReviewQueueItem
@@ -86,6 +87,8 @@ import com.example.data.HrpBulletinManager
 import com.example.data.LeaveApprovalInboxProjection
 import com.example.data.LeaveContract
 import com.example.data.LeaveDraftDayInput
+import com.example.data.LeaveEmployeeHistoryProjection
+import com.example.data.LeaveEmployeeHistoryTarget
 import com.example.data.LeaveMeSummaryProjection
 import com.example.data.LeaveRequestProjection
 import com.example.data.MiniBiRepository
@@ -116,8 +119,10 @@ import com.example.data.RecruitmentPostListResult
 import com.example.data.RecruitmentPostMutationResult
 import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.DashboardOverviewTelemetry
+import com.example.data.QuickBankAccountValidationResult
 import com.example.data.ReportingOverviewFetchOutcome
 import com.example.data.SalaryAdvanceActorContext
+import com.example.data.SalaryAdvanceCompletionFilter
 import com.example.data.SalaryAdvanceContract
 import com.example.data.SalaryAdvanceRequestDetail
 import com.example.data.SalaryAdvanceRequestSummary
@@ -1406,6 +1411,48 @@ class MiniBiViewModel internal constructor(
     private val _leaveInboxError = MutableStateFlow<String?>(null)
     val leaveInboxError: StateFlow<String?> = _leaveInboxError.asStateFlow()
 
+    private val _leaveInboxSearch = MutableStateFlow("")
+    val leaveInboxSearch: StateFlow<String> = _leaveInboxSearch.asStateFlow()
+
+    private val _leaveInboxLeaveTypeFilter = MutableStateFlow("ALL")
+    val leaveInboxLeaveTypeFilter: StateFlow<String> = _leaveInboxLeaveTypeFilter.asStateFlow()
+
+    private val _leaveInboxUnitKindFilter = MutableStateFlow("ALL")
+    val leaveInboxUnitKindFilter: StateFlow<String> = _leaveInboxUnitKindFilter.asStateFlow()
+
+    private val _leaveInboxFromDate = MutableStateFlow("")
+    val leaveInboxFromDate: StateFlow<String> = _leaveInboxFromDate.asStateFlow()
+
+    private val _leaveInboxToDate = MutableStateFlow("")
+    val leaveInboxToDate: StateFlow<String> = _leaveInboxToDate.asStateFlow()
+
+    private val _leaveEmployeeHistoryTarget = MutableStateFlow<LeaveEmployeeHistoryTarget?>(null)
+    val leaveEmployeeHistoryTarget: StateFlow<LeaveEmployeeHistoryTarget?> = _leaveEmployeeHistoryTarget.asStateFlow()
+
+    private val _leaveEmployeeHistoryYear = MutableStateFlow(LeaveContract.currentVietnamLeaveYear())
+    val leaveEmployeeHistoryYear: StateFlow<Int> = _leaveEmployeeHistoryYear.asStateFlow()
+
+    private val _leaveEmployeeHistoryYearMonth = MutableStateFlow("ALL")
+    val leaveEmployeeHistoryYearMonth: StateFlow<String> = _leaveEmployeeHistoryYearMonth.asStateFlow()
+
+    private val _leaveEmployeeHistoryStatus = MutableStateFlow("ALL")
+    val leaveEmployeeHistoryStatus: StateFlow<String> = _leaveEmployeeHistoryStatus.asStateFlow()
+
+    private val _leaveEmployeeHistoryPage = MutableStateFlow(1)
+    val leaveEmployeeHistoryPage: StateFlow<Int> = _leaveEmployeeHistoryPage.asStateFlow()
+
+    private val _leaveEmployeeHistoryData = MutableStateFlow<LeaveEmployeeHistoryProjection?>(null)
+    val leaveEmployeeHistoryData: StateFlow<LeaveEmployeeHistoryProjection?> = _leaveEmployeeHistoryData.asStateFlow()
+
+    private val _leaveEmployeeHistoryLoading = MutableStateFlow(false)
+    val leaveEmployeeHistoryLoading: StateFlow<Boolean> = _leaveEmployeeHistoryLoading.asStateFlow()
+
+    private val _leaveEmployeeHistoryError = MutableStateFlow<String?>(null)
+    val leaveEmployeeHistoryError: StateFlow<String?> = _leaveEmployeeHistoryError.asStateFlow()
+
+    private var leaveEmployeeHistoryFetchToken = 0
+    private var leaveEmployeeHistoryFetchJob: Job? = null
+
     // Attendance Explanation ("Giải trình chấm công") & Approval ("Xét duyệt giải trình") States
     private val _explanationSelectedDate = MutableStateFlow(AttendanceExplanationContract.todayVietnamIsoDate())
     val explanationSelectedDate: StateFlow<String> = _explanationSelectedDate.asStateFlow()
@@ -1766,6 +1813,42 @@ class MiniBiViewModel internal constructor(
     val salaryAdvanceHistoryHasMore: StateFlow<Boolean> = _salaryAdvanceHistoryHasMore.asStateFlow()
 
     private val _salaryAdvanceHistoryNextCursor = MutableStateFlow<String?>(null)
+
+    private val _salaryAdvanceQuickBankCatalog = MutableStateFlow<List<CatalogBankOption>>(emptyList())
+    val salaryAdvanceQuickBankCatalog: StateFlow<List<CatalogBankOption>> = _salaryAdvanceQuickBankCatalog.asStateFlow()
+
+    private val _salaryAdvanceQuickBankCatalogLoading = MutableStateFlow(false)
+    val salaryAdvanceQuickBankCatalogLoading: StateFlow<Boolean> = _salaryAdvanceQuickBankCatalogLoading.asStateFlow()
+
+    private val _salaryAdvanceQuickBankSaving = MutableStateFlow(false)
+    val salaryAdvanceQuickBankSaving: StateFlow<Boolean> = _salaryAdvanceQuickBankSaving.asStateFlow()
+
+    private val _salaryAdvanceQuickBankError = MutableStateFlow<String?>(null)
+    val salaryAdvanceQuickBankError: StateFlow<String?> = _salaryAdvanceQuickBankError.asStateFlow()
+
+    private val _salaryAdvanceQuickQrUploading = MutableStateFlow(false)
+    val salaryAdvanceQuickQrUploading: StateFlow<Boolean> = _salaryAdvanceQuickQrUploading.asStateFlow()
+
+    private val _salaryAdvanceQuickQrError = MutableStateFlow<String?>(null)
+    val salaryAdvanceQuickQrError: StateFlow<String?> = _salaryAdvanceQuickQrError.asStateFlow()
+
+    private val _salaryAdvanceQuickBankSuccess = MutableStateFlow<String?>(null)
+    val salaryAdvanceQuickBankSuccess: StateFlow<String?> = _salaryAdvanceQuickBankSuccess.asStateFlow()
+
+    private val _salaryAdvanceQuickPortraitUploading = MutableStateFlow(false)
+    val salaryAdvanceQuickPortraitUploading: StateFlow<Boolean> = _salaryAdvanceQuickPortraitUploading.asStateFlow()
+
+    private val _salaryAdvanceQuickPortraitError = MutableStateFlow<String?>(null)
+    val salaryAdvanceQuickPortraitError: StateFlow<String?> = _salaryAdvanceQuickPortraitError.asStateFlow()
+
+    private val _salaryAdvanceDetailPortraitUploading = MutableStateFlow(false)
+    val salaryAdvanceDetailPortraitUploading: StateFlow<Boolean> = _salaryAdvanceDetailPortraitUploading.asStateFlow()
+
+    private val _salaryAdvanceDetailPortraitError = MutableStateFlow<String?>(null)
+    val salaryAdvanceDetailPortraitError: StateFlow<String?> = _salaryAdvanceDetailPortraitError.asStateFlow()
+
+    private val _salaryAdvanceListCompletionFilter = MutableStateFlow(SalaryAdvanceCompletionFilter.PENDING)
+    val salaryAdvanceListCompletionFilter: StateFlow<SalaryAdvanceCompletionFilter> = _salaryAdvanceListCompletionFilter.asStateFlow()
 
     private val _recruitmentPosts = MutableStateFlow<List<RecruitmentPostItem>>(emptyList())
     val recruitmentPosts: StateFlow<List<RecruitmentPostItem>> = _recruitmentPosts.asStateFlow()
@@ -8783,9 +8866,73 @@ class MiniBiViewModel internal constructor(
         refreshLeaveApprovalInbox(statusFilter = _leaveInboxStatusFilter.value, page = safePage)
     }
 
+    fun setLeaveInboxAdvancedFilters(
+        search: String = _leaveInboxSearch.value,
+        leaveType: String = _leaveInboxLeaveTypeFilter.value,
+        unitKind: String = _leaveInboxUnitKindFilter.value,
+        fromDate: String = _leaveInboxFromDate.value,
+        toDate: String = _leaveInboxToDate.value
+    ) {
+        val cleanSearch = search.replace("\n", " ").replace("\r", " ").take(120)
+        val cleanType = leaveType.trim().uppercase(Locale.ROOT).let {
+            if (it in LeaveContract.LEAVE_TYPES) it else "ALL"
+        }
+        val cleanUnit = unitKind.trim().uppercase(Locale.ROOT).let {
+            if (it in LeaveContract.UNIT_KINDS) it else "ALL"
+        }
+        val cleanFrom = fromDate.trim()
+        val cleanTo = toDate.trim()
+        if (
+            cleanFrom.isNotEmpty() && LeaveContract.isValidIsoDate(cleanFrom) &&
+            cleanTo.isNotEmpty() && LeaveContract.isValidIsoDate(cleanTo) &&
+            cleanFrom > cleanTo
+        ) {
+            _leaveInboxError.value = "Khoảng ngày không hợp lệ: Từ ngày phải nhỏ hơn hoặc bằng Đến ngày."
+            return
+        }
+        _leaveInboxSearch.value = cleanSearch
+        _leaveInboxLeaveTypeFilter.value = cleanType
+        _leaveInboxUnitKindFilter.value = cleanUnit
+        _leaveInboxFromDate.value = cleanFrom
+        _leaveInboxToDate.value = cleanTo
+        _leaveInboxPage.value = 1
+        refreshLeaveApprovalInbox(
+            statusFilter = _leaveInboxStatusFilter.value,
+            page = 1,
+            search = cleanSearch,
+            leaveType = cleanType,
+            unitKind = cleanUnit,
+            fromDate = cleanFrom,
+            toDate = cleanTo
+        )
+    }
+
+    fun clearLeaveInboxFilters() {
+        _leaveInboxSearch.value = ""
+        _leaveInboxLeaveTypeFilter.value = "ALL"
+        _leaveInboxUnitKindFilter.value = "ALL"
+        _leaveInboxFromDate.value = ""
+        _leaveInboxToDate.value = ""
+        _leaveInboxPage.value = 1
+        refreshLeaveApprovalInbox(
+            statusFilter = _leaveInboxStatusFilter.value,
+            page = 1,
+            search = "",
+            leaveType = "ALL",
+            unitKind = "ALL",
+            fromDate = "",
+            toDate = ""
+        )
+    }
+
     fun refreshLeaveApprovalInbox(
         statusFilter: String = _leaveInboxStatusFilter.value,
-        page: Int = _leaveInboxPage.value
+        page: Int = _leaveInboxPage.value,
+        search: String = _leaveInboxSearch.value,
+        leaveType: String = _leaveInboxLeaveTypeFilter.value,
+        unitKind: String = _leaveInboxUnitKindFilter.value,
+        fromDate: String = _leaveInboxFromDate.value,
+        toDate: String = _leaveInboxToDate.value
     ) {
         val authority = _myLeaveSummary.value?.authority
         if (authority != null && (!authority.canApproveRequests || authority.isSharedNonEmployee)) {
@@ -8802,7 +8949,12 @@ class MiniBiViewModel internal constructor(
                 val inbox = repository.leaveService.fetchApprovalInbox(
                     statusFilter = statusFilter,
                     limit = limit,
-                    offset = offset
+                    offset = offset,
+                    search = search.trim().ifEmpty { null },
+                    leaveType = leaveType.takeIf { it != "ALL" },
+                    unitKind = unitKind.takeIf { it != "ALL" },
+                    fromDate = fromDate.trim().takeIf { LeaveContract.isValidIsoDate(it) },
+                    toDate = toDate.trim().takeIf { LeaveContract.isValidIsoDate(it) }
                 )
                 _leaveApprovalInbox.value = inbox
                 _leaveInboxError.value = null
@@ -8819,6 +8971,114 @@ class MiniBiViewModel internal constructor(
                 _leaveInboxError.value = e.message ?: "Không thể tải danh sách đơn cần duyệt."
             } finally {
                 _leaveInboxLoading.value = false
+            }
+        }
+    }
+
+    fun openLeaveEmployeeHistory(target: LeaveEmployeeHistoryTarget) {
+        val defaultYear = LeaveContract.currentVietnamLeaveYear()
+        _leaveEmployeeHistoryTarget.value = target
+        _leaveEmployeeHistoryYear.value = defaultYear
+        _leaveEmployeeHistoryYearMonth.value = "ALL"
+        _leaveEmployeeHistoryStatus.value = "ALL"
+        _leaveEmployeeHistoryPage.value = 1
+        _leaveEmployeeHistoryData.value = null
+        _leaveEmployeeHistoryError.value = null
+        refreshLeaveEmployeeHistory(
+            targetUserId = target.appUserId,
+            year = defaultYear,
+            yearMonth = "ALL",
+            status = "ALL",
+            page = 1
+        )
+    }
+
+    fun closeLeaveEmployeeHistory() {
+        ++leaveEmployeeHistoryFetchToken
+        leaveEmployeeHistoryFetchJob?.cancel()
+        _leaveEmployeeHistoryTarget.value = null
+        _leaveEmployeeHistoryLoading.value = false
+        _leaveEmployeeHistoryError.value = null
+    }
+
+    fun setLeaveEmployeeHistoryFilters(
+        year: Int = _leaveEmployeeHistoryYear.value,
+        yearMonth: String = _leaveEmployeeHistoryYearMonth.value,
+        status: String = _leaveEmployeeHistoryStatus.value
+    ) {
+        val target = _leaveEmployeeHistoryTarget.value ?: return
+        val cleanStatus = status.trim().uppercase(Locale.ROOT).let {
+            if (it in LeaveContract.REQUEST_STATUS_FILTERS) it else "ALL"
+        }
+        val normalizedYearMonth = if (yearMonth == "ALL" || !yearMonth.startsWith("$year-")) {
+            "ALL"
+        } else {
+            yearMonth
+        }
+        _leaveEmployeeHistoryYear.value = year
+        _leaveEmployeeHistoryYearMonth.value = normalizedYearMonth
+        _leaveEmployeeHistoryStatus.value = cleanStatus
+        _leaveEmployeeHistoryPage.value = 1
+        refreshLeaveEmployeeHistory(
+            targetUserId = target.appUserId,
+            year = year,
+            yearMonth = normalizedYearMonth,
+            status = cleanStatus,
+            page = 1
+        )
+    }
+
+    fun setLeaveEmployeeHistoryPage(page: Int) {
+        val target = _leaveEmployeeHistoryTarget.value ?: return
+        val safePage = page.coerceAtLeast(1)
+        _leaveEmployeeHistoryPage.value = safePage
+        refreshLeaveEmployeeHistory(
+            targetUserId = target.appUserId,
+            year = _leaveEmployeeHistoryYear.value,
+            yearMonth = _leaveEmployeeHistoryYearMonth.value,
+            status = _leaveEmployeeHistoryStatus.value,
+            page = safePage
+        )
+    }
+
+    fun refreshLeaveEmployeeHistory(
+        targetUserId: String = _leaveEmployeeHistoryTarget.value?.appUserId.orEmpty(),
+        year: Int = _leaveEmployeeHistoryYear.value,
+        yearMonth: String = _leaveEmployeeHistoryYearMonth.value,
+        status: String = _leaveEmployeeHistoryStatus.value,
+        page: Int = _leaveEmployeeHistoryPage.value
+    ) {
+        if (targetUserId.isBlank()) return
+        val token = ++leaveEmployeeHistoryFetchToken
+        leaveEmployeeHistoryFetchJob?.cancel()
+        val limit = 10
+        val offset = ((page.coerceAtLeast(1)) - 1) * limit
+        _leaveEmployeeHistoryLoading.value = true
+        _leaveEmployeeHistoryError.value = null
+        leaveEmployeeHistoryFetchJob = viewModelScope.launch {
+            try {
+                val res = repository.leaveService.fetchEmployeeLeaveHistory(
+                    appUserId = targetUserId,
+                    year = if (yearMonth == "ALL") year else null,
+                    yearMonth = yearMonth.takeIf { it != "ALL" },
+                    statusFilter = status,
+                    limit = limit,
+                    offset = offset
+                )
+                if (token != leaveEmployeeHistoryFetchToken) return@launch
+                _leaveEmployeeHistoryData.value = res
+                _leaveEmployeeHistoryError.value = null
+            } catch (e: BackendApiException) {
+                if (token != leaveEmployeeHistoryFetchToken) return@launch
+                _leaveEmployeeHistoryError.value = e.message
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                if (token != leaveEmployeeHistoryFetchToken) return@launch
+                _leaveEmployeeHistoryError.value = e.message ?: "Không thể tải lịch sử nghỉ phép nhân sự."
+            } finally {
+                if (token == leaveEmployeeHistoryFetchToken) {
+                    _leaveEmployeeHistoryLoading.value = false
+                }
             }
         }
     }
@@ -9287,7 +9547,7 @@ class MiniBiViewModel internal constructor(
         actor: AppActor? = null
     ) {
         val resolvedActor = resolveSessionActor(actor)
-        if (resolvedActor == null || resolvedActor.isPartner || resolvedActor.appUserId.isBlank()) {
+        if (resolvedActor == null || resolvedActor.isPartner || resolvedActor.appUserId.isBlank() || !resolvedActor.canAttemptPmSalaryAdvanceContext()) {
             _salaryAdvanceContext.value = null
             _salaryAdvanceContextLoading.value = false
             return
@@ -9659,7 +9919,11 @@ class MiniBiViewModel internal constructor(
                     pageSize = 30
                 )
                 if (token != salaryAdvanceWorkersFetchToken) return@launch
-                var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(res.workers)
+                val includeIneligibleOnSearch = trimmedSearch.isNotEmpty()
+                var filtered = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                    workers = res.workers,
+                    includeIneligibleOnSearch = includeIneligibleOnSearch
+                )
 
                 // Hỗ trợ tìm không dấu tiếng Việt khi câu lệnh LIKE phía máy chủ phân biệt dấu
                 if (!isAppend && trimmedSearch.isNotEmpty() && filtered.isEmpty()) {
@@ -9670,7 +9934,10 @@ class MiniBiViewModel internal constructor(
                         pageSize = 100
                     )
                     if (token != salaryAdvanceWorkersFetchToken) return@launch
-                    val fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(fallbackRes.workers)
+                    val fallbackSelectable = SalaryAdvanceContract.filterSelectableProjectWorkers(
+                        workers = fallbackRes.workers,
+                        includeIneligibleOnSearch = includeIneligibleOnSearch
+                    )
                     filtered = fallbackSelectable.filter { worker ->
                         SalaryAdvanceContract.matchesWorkerSearchQuery(
                             worker = worker,
@@ -9764,7 +10031,8 @@ class MiniBiViewModel internal constructor(
             selectedWorker = selectedWorker,
             paymentMethod = _salaryAdvancePaymentMethod.value,
             requestedAmountRaw = _salaryAdvanceAmountRaw.value,
-            initialContent = _salaryAdvanceInitialContent.value
+            initialContent = _salaryAdvanceInitialContent.value,
+            workerSearchText = _salaryAdvanceWorkerSearch.value
         )
 
         if (validation is CreateSalaryAdvanceValidationResult.Invalid) {
@@ -10087,11 +10355,306 @@ class MiniBiViewModel internal constructor(
         _salaryAdvanceDetailError.value = null
     }
 
-    fun submitSalaryAdvanceTransitionAction(action: String, noteOverride: String? = null) {
+    fun loadSalaryAdvanceQuickBankCatalogIfNeeded() {
+        if (_salaryAdvanceQuickBankCatalog.value.isNotEmpty() || _salaryAdvanceQuickBankCatalogLoading.value) return
+        _salaryAdvanceQuickBankCatalogLoading.value = true
+        viewModelScope.launch {
+            try {
+                val catalog = repository.directEntryService.fetchCatalog()
+                _salaryAdvanceQuickBankCatalog.value = catalog.banks
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                _salaryAdvanceQuickBankError.value =
+                    "Không tải được danh mục ngân hàng. Bạn vẫn có thể nhập tên ngân hàng / ví thủ công."
+            } finally {
+                _salaryAdvanceQuickBankCatalogLoading.value = false
+            }
+        }
+    }
+
+    fun clearSalaryAdvanceQuickBankFeedback() {
+        _salaryAdvanceQuickBankError.value = null
+        _salaryAdvanceQuickQrError.value = null
+        _salaryAdvanceQuickBankSuccess.value = null
+    }
+
+    fun saveSalaryAdvanceQuickBankAccount(
+        entryId: String,
+        bankId: String,
+        customBankName: String,
+        accountNumber: String,
+        accountHolderName: String,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (_salaryAdvanceQuickBankSaving.value) return
+        val cleanEntryId = entryId.trim()
+        if (cleanEntryId.isEmpty()) return
+        val validation = SalaryAdvanceContract.validateQuickBankAccountInput(
+            bankId = bankId,
+            customBankName = customBankName,
+            accountNumberRaw = accountNumber,
+            accountHolderNameRaw = accountHolderName
+        )
+        if (validation is QuickBankAccountValidationResult.Invalid) {
+            _salaryAdvanceQuickBankError.value = validation.message
+            return
+        }
+        val valid = validation as QuickBankAccountValidationResult.Valid
+        val projectId = _salaryAdvanceSelectedProjectId.value
+        val refreshSearch = _salaryAdvanceWorkerSearch.value.trim()
+            .ifEmpty {
+                _salaryAdvanceWorkers.value.firstOrNull { it.workerEntryId == cleanEntryId }?.employeeCode.orEmpty()
+            }
+
+        _salaryAdvanceQuickBankError.value = null
+        _salaryAdvanceQuickBankSuccess.value = null
+        _salaryAdvanceQuickBankSaving.value = true
+
+        viewModelScope.launch {
+            try {
+                val detail = repository.directEntryService.getEntryDetail(cleanEntryId)
+                repository.directEntryService.privilegedEditEntry(
+                    entryId = cleanEntryId,
+                    expectedEntryVersion = detail.version,
+                    patch = valid.patch,
+                    reason = "Cập nhật nhanh STK nhận tiền từ màn hình ứng lương",
+                    baselineFallback = detail
+                )
+                val msg = "Đã cập nhật STK ${valid.accountNumber} vào hồ sơ NLĐ."
+                _salaryAdvanceQuickBankSuccess.value = msg
+                showBanner(msg)
+                if (projectId.isNotBlank()) {
+                    loadSalaryAdvanceProjectWorkers(
+                        projectId = projectId,
+                        search = refreshSearch,
+                        cursor = null,
+                        append = false
+                    )
+                }
+                onSuccess?.invoke()
+            } catch (e: BackendApiException) {
+                _salaryAdvanceQuickBankError.value = when {
+                    e.backendCode == "FORBIDDEN" || e.statusCode == 403 ->
+                        "Tài khoản hiện tại không có quyền cập nhật trực tiếp hồ sơ NLĐ này."
+                    e.backendCode == "ENTRY_VERSION_CONFLICT" || e.statusCode == 409 ->
+                        "Hồ sơ NLĐ vừa có thay đổi mới, vui lòng bấm «Lưu STK vào hồ sơ NLĐ» lại."
+                    else -> e.message.ifBlank {
+                        "Không thể cập nhật STK vào hồ sơ NLĐ. Vui lòng kiểm tra lại thông tin."
+                    }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                _salaryAdvanceQuickBankError.value =
+                    "Mất kết nối mạng khi cập nhật STK. Vui lòng thử lại."
+            } finally {
+                _salaryAdvanceQuickBankSaving.value = false
+            }
+        }
+    }
+
+    fun updateSalaryAdvanceListCompletionFilter(filter: SalaryAdvanceCompletionFilter) {
+        _salaryAdvanceListCompletionFilter.value = filter
+    }
+
+    fun uploadSalaryAdvanceCreateQuickPortrait(
+        entryId: String,
+        uri: Uri,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        uploadSalaryAdvanceQuickPortraitInternal(
+            entryId = entryId,
+            uri = uri,
+            isDetail = false,
+            onSuccess = onSuccess
+        )
+    }
+
+    fun uploadSalaryAdvanceDetailQuickPortrait(
+        entryId: String,
+        uri: Uri,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        uploadSalaryAdvanceQuickPortraitInternal(
+            entryId = entryId,
+            uri = uri,
+            isDetail = true,
+            onSuccess = onSuccess
+        )
+    }
+
+    private fun uploadSalaryAdvanceQuickPortraitInternal(
+        entryId: String,
+        uri: Uri,
+        isDetail: Boolean,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val uploadingFlow = if (isDetail) _salaryAdvanceDetailPortraitUploading else _salaryAdvanceQuickPortraitUploading
+        val errorFlow = if (isDetail) _salaryAdvanceDetailPortraitError else _salaryAdvanceQuickPortraitError
+        if (uploadingFlow.value) return
+        val cleanEntryId = entryId.trim()
+        if (cleanEntryId.isEmpty()) return
+
+        val projectId = _salaryAdvanceSelectedProjectId.value
+        val refreshSearch = _salaryAdvanceWorkerSearch.value.trim().ifEmpty {
+            _salaryAdvanceWorkers.value.firstOrNull { it.workerEntryId == cleanEntryId }?.employeeCode.orEmpty()
+        }
+        val targetRequestId = _salaryAdvanceSelectedRequestId.value
+        val reason = if (isDetail) {
+            "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ trên phiếu ứng lương tiền mặt"
+        } else {
+            "Cập nhật nhanh ảnh chân dung hồ sơ NLĐ từ màn hình ứng lương"
+        }
+        val keyPrefix = if (isDetail) "sa-dpt" else "sa-qpt"
+
+        errorFlow.value = null
+        uploadingFlow.value = true
+
+        viewModelScope.launch {
+            var stagedRef: StagedDocumentRef? = null
+            try {
+                val prepared = repository.directEntryService.prepareLocalAttachmentUri(
+                    documentType = "WORKER_PORTRAIT",
+                    uri = uri
+                )
+                stagedRef = prepared
+                val localPath = prepared.localFilePath ?: throw BackendApiException(
+                    kind = BackendFailureKind.INVALID_REQUEST,
+                    statusCode = 400,
+                    backendCode = "FILE_READ_FAILED",
+                    message = "Không thể đọc tệp ảnh chân dung đã chọn."
+                )
+                val bytes = withContext(Dispatchers.IO) { File(localPath).readBytes() }
+                val validationError = SalaryAdvanceContract.validateQuickWorkerPortraitFile(
+                    mimeType = prepared.mimeType,
+                    sizeBytes = bytes.size.toLong()
+                )
+                if (validationError != null) {
+                    errorFlow.value = validationError
+                    return@launch
+                }
+                val entryDetail = repository.directEntryService.getEntryDetail(cleanEntryId)
+                val uploadRes = repository.directEntryService.uploadDirectEditDocument(
+                    entryId = cleanEntryId,
+                    expectedEntryVersion = entryDetail.version,
+                    documentType = "WORKER_PORTRAIT",
+                    fileBytes = bytes,
+                    mimeType = prepared.mimeType,
+                    reason = reason,
+                    idempotencyBaseKey = SalaryAdvanceContract.newIdempotencyKey(keyPrefix)
+                )
+                if (!uploadRes.ok) {
+                    errorFlow.value = uploadRes.message
+                    return@launch
+                }
+                showBanner("Đã cập nhật ảnh chân dung hồ sơ NLĐ")
+                if (isDetail) {
+                    if (!targetRequestId.isNullOrBlank()) {
+                        loadSalaryAdvanceRequestDetail(targetRequestId)
+                    }
+                    loadSalaryAdvanceRequests(append = false)
+                } else if (projectId.isNotBlank()) {
+                    loadSalaryAdvanceProjectWorkers(
+                        projectId = projectId,
+                        search = refreshSearch,
+                        cursor = null,
+                        append = false
+                    )
+                }
+                onSuccess?.invoke()
+            } catch (e: BackendApiException) {
+                errorFlow.value = e.message.ifBlank {
+                    "Ảnh chân dung NLĐ chỉ chấp nhận định dạng JPEG hoặc PNG (tối đa 10 MB)."
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                errorFlow.value = "Mất kết nối mạng khi tải ảnh chân dung NLĐ. Vui lòng thử lại."
+            } finally {
+                if (stagedRef != null) {
+                    runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
+                }
+                uploadingFlow.value = false
+            }
+        }
+    }
+
+    fun uploadSalaryAdvanceQuickBankQr(
+        entryId: String,
+        uri: Uri,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (_salaryAdvanceQuickQrUploading.value) return
+        val cleanEntryId = entryId.trim()
+        if (cleanEntryId.isEmpty()) return
+        val projectId = _salaryAdvanceSelectedProjectId.value
+        val refreshSearch = _salaryAdvanceWorkerSearch.value.trim()
+            .ifEmpty {
+                _salaryAdvanceWorkers.value.firstOrNull { it.workerEntryId == cleanEntryId }?.employeeCode.orEmpty()
+            }
+
+        _salaryAdvanceQuickQrError.value = null
+        _salaryAdvanceQuickBankSuccess.value = null
+        _salaryAdvanceQuickQrUploading.value = true
+
+        viewModelScope.launch {
+            var stagedRef: StagedDocumentRef? = null
+            try {
+                val prepared = repository.directEntryService.prepareLocalAttachmentUri(
+                    documentType = "BANK_QR",
+                    uri = uri
+                )
+                stagedRef = prepared
+                val detail = repository.directEntryService.getEntryDetail(cleanEntryId)
+                val uploadRes = repository.directEntryService.uploadDirectEditDocument(
+                    entryId = cleanEntryId,
+                    expectedEntryVersion = detail.version,
+                    documentType = "BANK_QR",
+                    stagedRef = prepared,
+                    reason = "Cập nhật nhanh ảnh mã QR nhận tiền từ màn hình ứng lương"
+                )
+                if (!uploadRes.ok) {
+                    _salaryAdvanceQuickQrError.value = uploadRes.message
+                    return@launch
+                }
+                val msg = "Đã tải ảnh mã QR nhận tiền — hồ sơ NLĐ đã đủ điều kiện chuyển khoản qua mã QR."
+                _salaryAdvanceQuickBankSuccess.value = msg
+                showBanner(msg)
+                if (projectId.isNotBlank()) {
+                    loadSalaryAdvanceProjectWorkers(
+                        projectId = projectId,
+                        search = refreshSearch,
+                        cursor = null,
+                        append = false
+                    )
+                }
+                onSuccess?.invoke()
+            } catch (e: BackendApiException) {
+                _salaryAdvanceQuickQrError.value = e.message.ifBlank {
+                    "Ảnh mã QR không hợp lệ (chỉ chấp nhận JPEG/PNG, tối đa 10 MB)."
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                _salaryAdvanceQuickQrError.value =
+                    "Mất kết nối mạng khi tải ảnh mã QR. Vui lòng thử lại."
+            } finally {
+                if (stagedRef != null) {
+                    runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
+                }
+                _salaryAdvanceQuickQrUploading.value = false
+            }
+        }
+    }
+
+    fun submitSalaryAdvanceTransitionAction(
+        action: String,
+        noteOverride: String? = null,
+        evidenceUris: List<Uri> = emptyList(),
+        alsoConfirmDisbursed: Boolean = false
+    ) {
         if (_salaryAdvanceActionSubmitting.value || _salaryAdvanceEvidenceReviewSubmitting.value) return
         val detail = _salaryAdvanceActiveDetail.value ?: return
         val cleanAction = action.trim().uppercase(Locale.ROOT)
         val note = (noteOverride ?: _salaryAdvanceActionNoteDraft.value).trim()
+        val isDisburser = _salaryAdvanceContext.value?.isDisbursingAccountant == true
 
         when (cleanAction) {
             "APPROVE" -> {
@@ -10099,27 +10662,12 @@ class MiniBiViewModel internal constructor(
             }
             "REQUEST_INFO" -> {
                 if (!detail.request.allowedActions.canRequestInfo) return
-                if (note.isEmpty()) {
-                    _salaryAdvanceDetailError.value =
-                        "Vui lòng nhập nội dung yêu cầu bổ sung thông tin gửi QLDA."
-                    return
-                }
             }
             "MARK_HANDLED_EXTERNALLY" -> {
                 if (!detail.request.allowedActions.canMarkHandledExternally) return
-                if (note.isEmpty()) {
-                    _salaryAdvanceDetailError.value =
-                        "Vui lòng nhập ghi chú khi đánh dấu xử lý ngoài hệ thống."
-                    return
-                }
             }
             "PROVIDE_INFO" -> {
                 if (!detail.request.allowedActions.canProvideInfo) return
-                if (note.isEmpty()) {
-                    _salaryAdvanceDetailError.value =
-                        "Vui lòng nhập nội dung phản hồi bổ sung thông tin cho Kế toán."
-                    return
-                }
             }
             "WITHDRAW" -> {
                 if (!detail.request.allowedActions.canWithdraw) return
@@ -10129,11 +10677,6 @@ class MiniBiViewModel internal constructor(
             }
             "REJECT" -> {
                 if (!detail.request.allowedActions.canReject) return
-                if (note.isEmpty()) {
-                    _salaryAdvanceDetailError.value =
-                        "Vui lòng nhập lý do từ chối / hủy yêu cầu ứng lương."
-                    return
-                }
             }
             else -> return
         }
@@ -10142,14 +10685,19 @@ class MiniBiViewModel internal constructor(
         val expectedVersion = detail.request.version
         val wasApprovedBeforeAction = detail.request.requestState.equals("APPROVED", ignoreCase = true)
         val key = salaryAdvanceActionIdempotencyKey
+        val shouldFollowUpConfirmDisbursed =
+            cleanAction == "APPROVE" && alsoConfirmDisbursed && isDisburser
+        val shouldAttachEvidence =
+            evidenceUris.isNotEmpty() && (cleanAction == "CONFIRM_DISBURSED" || shouldFollowUpConfirmDisbursed)
 
         _salaryAdvanceDetailError.value = null
         _salaryAdvanceConflictBanner.value = null
+        _salaryAdvanceEvidenceError.value = null
         _salaryAdvanceActionSubmitting.value = true
 
         viewModelScope.launch {
             try {
-                val updated = repository.salaryAdvanceService.submitTransitionAction(
+                var latestDetail = repository.salaryAdvanceService.submitTransitionAction(
                     requestId = reqId,
                     action = cleanAction,
                     expectedVersion = expectedVersion,
@@ -10158,16 +10706,95 @@ class MiniBiViewModel internal constructor(
                 )
                 salaryAdvanceActionIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-act")
                 _salaryAdvanceActionNoteDraft.value = ""
-                applyUpdatedSalaryAdvanceDetail(updated)
+                applyUpdatedSalaryAdvanceDetail(latestDetail)
+
+                var confirmedDisbursement = cleanAction == "CONFIRM_DISBURSED"
+                if (shouldFollowUpConfirmDisbursed && latestDetail.request.canConfirmDisbursed) {
+                    latestDetail = repository.salaryAdvanceService.submitTransitionAction(
+                        requestId = reqId,
+                        action = "CONFIRM_DISBURSED",
+                        expectedVersion = latestDetail.request.version,
+                        messageText = note.ifEmpty { null },
+                        idempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-disb")
+                    )
+                    confirmedDisbursement = true
+                    applyUpdatedSalaryAdvanceDetail(latestDetail)
+                }
+
+                var uploadedCount = 0
+                var evidenceUploadFailure: String? = null
+                if (shouldAttachEvidence && confirmedDisbursement && latestDetail.request.allowedActions.canUploadEvidence) {
+                    val limitedUris = evidenceUris.take(SalaryAdvanceContract.EVIDENCE_MAX_PHOTOS_PER_BATCH)
+                    _salaryAdvanceEvidenceUploading.value = true
+                    _salaryAdvanceEvidenceUploadProgress.value = 1 to limitedUris.size
+                    try {
+                        var currentVersion = latestDetail.request.version
+                        for ((index, uri) in limitedUris.withIndex()) {
+                            _salaryAdvanceEvidenceUploadProgress.value = (index + 1) to limitedUris.size
+                            var stagedRef: StagedDocumentRef? = null
+                            try {
+                                val prepared = repository.directEntryService.prepareLocalAttachmentUri(
+                                    documentType = "WORKER_PORTRAIT",
+                                    uri = uri
+                                )
+                                stagedRef = prepared
+                                val localPath = prepared.localFilePath ?: throw BackendApiException(
+                                    kind = BackendFailureKind.INVALID_REQUEST,
+                                    statusCode = 400,
+                                    backendCode = "FILE_READ_FAILED",
+                                    message = "Không thể đọc tệp ảnh chứng từ đã chọn."
+                                )
+                                val bytes = withContext(Dispatchers.IO) { File(localPath).readBytes() }
+                                val uploaded = repository.salaryAdvanceService.uploadEvidenceBytes(
+                                    requestId = reqId,
+                                    expectedVersion = currentVersion,
+                                    imageBytes = bytes,
+                                    mimeType = prepared.mimeType,
+                                    captionNote = note.ifEmpty { null },
+                                    reserveIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-res"),
+                                    finalizeIdempotencyKey = SalaryAdvanceContract.newIdempotencyKey("sa-ev-fin")
+                                )
+                                latestDetail = uploaded
+                                currentVersion = uploaded.request.version
+                                uploadedCount++
+                                applyUpdatedSalaryAdvanceDetail(uploaded)
+                            } finally {
+                                if (stagedRef != null) {
+                                    runCatching { repository.directEntryService.deleteLocalAttachmentRef(stagedRef) }
+                                }
+                            }
+                        }
+                    } catch (uploadErr: BackendApiException) {
+                        evidenceUploadFailure = uploadErr.message
+                        _salaryAdvanceEvidenceError.value = uploadErr.message
+                    } catch (uploadErr: Exception) {
+                        uploadErr.rethrowIfCancelled()
+                        evidenceUploadFailure = uploadErr.message
+                            ?: SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_UNAVAILABLE")
+                        _salaryAdvanceEvidenceError.value = evidenceUploadFailure
+                    } finally {
+                        _salaryAdvanceEvidenceUploadProgress.value = null
+                        _salaryAdvanceEvidenceUploading.value = false
+                    }
+                }
+
                 loadSalaryAdvanceRequests(append = false)
                 showBanner(
-                    when (cleanAction) {
-                        "APPROVE" -> "Đã chấp thuận yêu cầu ứng lương."
-                        "REQUEST_INFO" -> "Đã gửi yêu cầu bổ sung thông tin cho QLDA."
-                        "MARK_HANDLED_EXTERNALLY" -> "Đã đánh dấu yêu cầu xử lý ngoài hệ thống."
-                        "WITHDRAW" -> "Đã rút yêu cầu ứng lương."
-                        "CONFIRM_DISBURSED" -> "Đã xác nhận chi tiền ứng lương."
-                        "REJECT" -> if (wasApprovedBeforeAction) {
+                    when {
+                        evidenceUploadFailure != null && confirmedDisbursement ->
+                            "Đã xác nhận chi tiền, nhưng tải chứng từ lỗi: $evidenceUploadFailure"
+                        cleanAction == "APPROVE" && confirmedDisbursement && uploadedCount > 0 ->
+                            "Đã chấp thuận, xác nhận đã chi tiền & tải $uploadedCount ảnh chứng từ."
+                        cleanAction == "APPROVE" && confirmedDisbursement ->
+                            "Đã chấp thuận & xác nhận đã chi tiền."
+                        cleanAction == "APPROVE" -> "Đã chấp thuận yêu cầu ứng lương."
+                        cleanAction == "REQUEST_INFO" -> "Đã gửi yêu cầu bổ sung thông tin cho QLDA."
+                        cleanAction == "MARK_HANDLED_EXTERNALLY" -> "Đã đánh dấu yêu cầu xử lý ngoài hệ thống."
+                        cleanAction == "WITHDRAW" -> "Đã rút yêu cầu ứng lương."
+                        cleanAction == "CONFIRM_DISBURSED" && uploadedCount > 0 ->
+                            "Đã xác nhận chi tiền & tải $uploadedCount ảnh chứng từ."
+                        cleanAction == "CONFIRM_DISBURSED" -> "Đã xác nhận chi tiền ứng lương."
+                        cleanAction == "REJECT" -> if (wasApprovedBeforeAction) {
                             "Đã hủy đơn ứng lương."
                         } else {
                             "Đã từ chối yêu cầu ứng lương."
@@ -10202,11 +10829,6 @@ class MiniBiViewModel internal constructor(
         val cleanDecision = decision.trim().uppercase(Locale.ROOT)
         if (cleanDecision !in setOf("REVIEWED", "RETAKE_REQUIRED")) return
         val cleanNote = noteOverride?.trim().orEmpty()
-        if (cleanDecision == "RETAKE_REQUIRED" && cleanNote.isEmpty()) {
-            _salaryAdvanceEvidenceError.value =
-                "Vui lòng nhập lý do yêu cầu QLDA chụp / gửi lại ảnh chứng từ."
-            return
-        }
         val cleanKind = currentEv.evidenceKind.trim().uppercase(Locale.ROOT).ifEmpty { "CASH_HANDOVER_PHOTO" }
         val portrait = detail.request.workerPortrait
         if (cleanKind == "CASH_HANDOVER_PHOTO" && cleanDecision == "REVIEWED" && portrait == null) {

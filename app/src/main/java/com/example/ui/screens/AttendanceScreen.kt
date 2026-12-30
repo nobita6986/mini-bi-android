@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,11 +58,14 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -134,6 +138,8 @@ import com.example.data.DirectEntryContract
 import com.example.data.LeaveApprovalInboxProjection
 import com.example.data.LeaveContract
 import com.example.data.LeaveDraftDayInput
+import com.example.data.LeaveEmployeeHistoryProjection
+import com.example.data.LeaveEmployeeHistoryTarget
 import com.example.data.LeaveMeSummaryProjection
 import com.example.data.LeaveRequestProjection
 import com.example.ui.MiniBiViewModel
@@ -3278,11 +3284,25 @@ private fun LeaveApprovalTabContent(
     val haptic = LocalHapticFeedback.current
     val myLeaveSummary by viewModel.myLeaveSummary.collectAsStateWithLifecycle()
     val statusFilter by viewModel.leaveInboxStatusFilter.collectAsStateWithLifecycle()
+    val inboxSearch by viewModel.leaveInboxSearch.collectAsStateWithLifecycle()
+    val inboxLeaveType by viewModel.leaveInboxLeaveTypeFilter.collectAsStateWithLifecycle()
+    val inboxUnitKind by viewModel.leaveInboxUnitKindFilter.collectAsStateWithLifecycle()
+    val inboxFromDate by viewModel.leaveInboxFromDate.collectAsStateWithLifecycle()
+    val inboxToDate by viewModel.leaveInboxToDate.collectAsStateWithLifecycle()
     val inbox by viewModel.leaveApprovalInbox.collectAsStateWithLifecycle()
     val inboxLoading by viewModel.leaveInboxLoading.collectAsStateWithLifecycle()
     val inboxError by viewModel.leaveInboxError.collectAsStateWithLifecycle()
     val mutationBusy by viewModel.leaveMutationBusy.collectAsStateWithLifecycle()
     val mutationError by viewModel.leaveMutationError.collectAsStateWithLifecycle()
+
+    val historyTarget by viewModel.leaveEmployeeHistoryTarget.collectAsStateWithLifecycle()
+    val historyYear by viewModel.leaveEmployeeHistoryYear.collectAsStateWithLifecycle()
+    val historyYearMonth by viewModel.leaveEmployeeHistoryYearMonth.collectAsStateWithLifecycle()
+    val historyStatus by viewModel.leaveEmployeeHistoryStatus.collectAsStateWithLifecycle()
+    val historyPage by viewModel.leaveEmployeeHistoryPage.collectAsStateWithLifecycle()
+    val historyData by viewModel.leaveEmployeeHistoryData.collectAsStateWithLifecycle()
+    val historyLoading by viewModel.leaveEmployeeHistoryLoading.collectAsStateWithLifecycle()
+    val historyError by viewModel.leaveEmployeeHistoryError.collectAsStateWithLifecycle()
 
     val authority = myLeaveSummary?.authority
     if (authority == null || !authority.canApproveRequests || authority.isSharedNonEmployee) {
@@ -3290,9 +3310,31 @@ private fun LeaveApprovalTabContent(
     }
 
     var expandedRequestIds by remember { mutableStateOf(setOf<String>()) }
+    var advancedFiltersExpanded by remember { mutableStateOf(false) }
+    var searchDraft by remember(inboxSearch) { mutableStateOf(inboxSearch) }
+    var fromDateDraft by remember(inboxFromDate) {
+        mutableStateOf(
+            if (LeaveContract.isValidIsoDate(inboxFromDate)) LeaveContract.formatIsoDateVi(inboxFromDate) else inboxFromDate
+        )
+    }
+    var toDateDraft by remember(inboxToDate) {
+        mutableStateOf(
+            if (LeaveContract.isValidIsoDate(inboxToDate)) LeaveContract.formatIsoDateVi(inboxToDate) else inboxToDate
+        )
+    }
+    var localFilterError by remember { mutableStateOf<String?>(null) }
     var decisionDialogState by remember { mutableStateOf<PendingApproverDecisionDialogState?>(null) }
     var decisionReasonInput by remember { mutableStateOf("") }
     var localDialogError by remember { mutableStateOf<String?>(null) }
+
+    val activeAdvancedFilterCount = remember(inboxSearch, inboxLeaveType, inboxUnitKind, inboxFromDate, inboxToDate) {
+        var c = 0
+        if (inboxSearch.isNotBlank()) c++
+        if (inboxLeaveType != "ALL") c++
+        if (inboxUnitKind != "ALL") c++
+        if (inboxFromDate.isNotBlank() || inboxToDate.isNotBlank()) c++
+        c
+    }
 
     LaunchedEffect(statusFilter) {
         if (inbox == null && !inboxLoading) {
@@ -3377,6 +3419,215 @@ private fun LeaveApprovalTabContent(
                                 label = { Text(LeaveContract.leaveRequestStatusLabel(code)) },
                                 modifier = Modifier.testTag("leave_inbox_filter_$code")
                             )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchDraft,
+                            onValueChange = { searchDraft = it.replace("\n", " ").take(120) },
+                            placeholder = { Text("Tìm tên, mã NV, team, lý do…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = if (searchDraft.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = {
+                                        searchDraft = ""
+                                        viewModel.setLeaveInboxAdvancedFilters(search = "")
+                                    }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Xóa từ khóa", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("leave_inbox_search_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                HrpHaptics.tick(haptic)
+                                advancedFiltersExpanded = !advancedFiltersExpanded
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("leave_inbox_toggle_advanced_filters_btn")
+                        ) {
+                            Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (activeAdvancedFilterCount > 0) "Lọc ($activeAdvancedFilterCount)" else "Lọc",
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = advancedFiltersExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("leave_inbox_advanced_filters_panel"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Loại nghỉ",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = inboxLeaveType == "ALL",
+                                    onClick = { viewModel.setLeaveInboxAdvancedFilters(leaveType = "ALL") },
+                                    shape = CircleShape,
+                                    label = { Text("Tất cả") },
+                                    modifier = Modifier.testTag("leave_inbox_type_filter_ALL")
+                                )
+                                LeaveContract.LEAVE_TYPES.forEach { lt ->
+                                    FilterChip(
+                                        selected = inboxLeaveType == lt,
+                                        onClick = { viewModel.setLeaveInboxAdvancedFilters(leaveType = lt) },
+                                        shape = CircleShape,
+                                        label = { Text(LeaveContract.leaveTypeShortLabel(lt)) },
+                                        modifier = Modifier.testTag("leave_inbox_type_filter_$lt")
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Đơn vị / Bộ phận",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = inboxUnitKind == "ALL",
+                                    onClick = { viewModel.setLeaveInboxAdvancedFilters(unitKind = "ALL") },
+                                    shape = CircleShape,
+                                    label = { Text("Tất cả") },
+                                    modifier = Modifier.testTag("leave_inbox_unit_filter_ALL")
+                                )
+                                LeaveContract.UNIT_KINDS.forEach { uk ->
+                                    FilterChip(
+                                        selected = inboxUnitKind == uk,
+                                        onClick = { viewModel.setLeaveInboxAdvancedFilters(unitKind = uk) },
+                                        shape = CircleShape,
+                                        label = { Text(LeaveContract.leaveUnitKindLabel(uk)) },
+                                        modifier = Modifier.testTag("leave_inbox_unit_filter_$uk")
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = fromDateDraft,
+                                    onValueChange = {
+                                        fromDateDraft = it.take(12)
+                                        localFilterError = null
+                                    },
+                                    label = { Text("Từ ngày") },
+                                    placeholder = { Text("DD/MM/YYYY") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("leave_inbox_from_date_input")
+                                )
+                                OutlinedTextField(
+                                    value = toDateDraft,
+                                    onValueChange = {
+                                        toDateDraft = it.take(12)
+                                        localFilterError = null
+                                    },
+                                    label = { Text("Đến ngày") },
+                                    placeholder = { Text("DD/MM/YYYY") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("leave_inbox_to_date_input")
+                                )
+                            }
+
+                            if (!localFilterError.isNullOrBlank()) {
+                                Text(
+                                    text = localFilterError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        searchDraft = ""
+                                        fromDateDraft = ""
+                                        toDateDraft = ""
+                                        localFilterError = null
+                                        viewModel.clearLeaveInboxFilters()
+                                    },
+                                    modifier = Modifier.testTag("leave_inbox_clear_filters_btn")
+                                ) {
+                                    Text("Xóa bộ lọc")
+                                }
+                                Button(
+                                    onClick = {
+                                        val isoFrom = fromDateDraft.trim().let { raw ->
+                                            when {
+                                                raw.isEmpty() -> ""
+                                                LeaveContract.isValidIsoDate(raw) -> raw
+                                                else -> runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrNull() ?: "INVALID"
+                                            }
+                                        }
+                                        val isoTo = toDateDraft.trim().let { raw ->
+                                            when {
+                                                raw.isEmpty() -> ""
+                                                LeaveContract.isValidIsoDate(raw) -> raw
+                                                else -> runCatching { DirectEntryContract.uiDateToIsoDate(raw) }.getOrNull() ?: "INVALID"
+                                            }
+                                        }
+                                        if (isoFrom == "INVALID" || isoTo == "INVALID") {
+                                            localFilterError = "Ngày lọc phải theo định dạng DD/MM/YYYY hoặc YYYY-MM-DD."
+                                            return@Button
+                                        }
+                                        if (isoFrom.isNotEmpty() && isoTo.isNotEmpty() && isoFrom > isoTo) {
+                                            localFilterError = "Từ ngày phải nhỏ hơn hoặc bằng Đến ngày."
+                                            return@Button
+                                        }
+                                        localFilterError = null
+                                        viewModel.setLeaveInboxAdvancedFilters(
+                                            search = searchDraft,
+                                            fromDate = isoFrom,
+                                            toDate = isoTo
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("leave_inbox_apply_filters_btn")
+                                ) {
+                                    Text("Áp dụng")
+                                }
+                            }
                         }
                     }
                 }
@@ -3495,8 +3746,24 @@ private fun LeaveApprovalTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Top
                         ) {
+                            val openHistoryAction: () -> Unit = {
+                                HrpHaptics.tick(haptic)
+                                viewModel.openLeaveEmployeeHistory(
+                                    LeaveEmployeeHistoryTarget(
+                                        appUserId = req.appUserId,
+                                        displayName = requesterName,
+                                        personnelCode = req.requester?.personnelCode,
+                                        unitKind = req.unitKindSnapshot,
+                                        teamName = req.routedTeamName
+                                    )
+                                )
+                            }
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = openHistoryAction)
+                                    .testTag("leave_inbox_employee_history_trigger_${req.requestId}"),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -3508,7 +3775,8 @@ private fun LeaveApprovalTabContent(
                                     Text(
                                         text = requesterName,
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                     val subMeta = buildList {
                                         req.requester?.personnelCode?.takeIf { it.isNotBlank() }?.let { add("Mã NV: $it") }
@@ -3519,6 +3787,11 @@ private fun LeaveApprovalTabContent(
                                         text = subMeta,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Chạm để xem lịch sử nghỉ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                     )
                                 }
                             }
@@ -3588,18 +3861,44 @@ private fun LeaveApprovalTabContent(
                             }
                         }
 
-                        TextButton(
-                            onClick = {
-                                expandedRequestIds = if (isExpanded) {
-                                    expandedRequestIds - req.requestId
-                                } else {
-                                    expandedRequestIds + req.requestId
-                                }
-                            },
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier.testTag("leave_inbox_detail_toggle_${req.requestId}")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(if (isExpanded) "Thu gọn chi tiết" else "Xem chi tiết đơn")
+                            TextButton(
+                                onClick = {
+                                    expandedRequestIds = if (isExpanded) {
+                                        expandedRequestIds - req.requestId
+                                    } else {
+                                        expandedRequestIds + req.requestId
+                                    }
+                                },
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.testTag("leave_inbox_detail_toggle_${req.requestId}")
+                            ) {
+                                Text(if (isExpanded) "Thu gọn chi tiết" else "Xem chi tiết đơn")
+                            }
+                            TextButton(
+                                onClick = {
+                                    HrpHaptics.tick(haptic)
+                                    viewModel.openLeaveEmployeeHistory(
+                                        LeaveEmployeeHistoryTarget(
+                                            appUserId = req.appUserId,
+                                            displayName = requesterName,
+                                            personnelCode = req.requester?.personnelCode,
+                                            unitKind = req.unitKindSnapshot,
+                                            teamName = req.routedTeamName
+                                        )
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("leave_inbox_history_btn_${req.requestId}")
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Lịch sử nghỉ")
+                            }
                         }
 
                         AnimatedVisibility(visible = isExpanded) {
@@ -3875,6 +4174,312 @@ private fun LeaveApprovalTabContent(
                                     else -> "Xác nhận hủy duyệt"
                                 }
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activeHistoryTarget = historyTarget
+    if (activeHistoryTarget != null) {
+        LeaveEmployeeHistoryDialog(
+            target = activeHistoryTarget,
+            year = historyYear,
+            yearMonth = historyYearMonth,
+            statusFilter = historyStatus,
+            page = historyPage,
+            data = historyData,
+            loading = historyLoading,
+            error = historyError,
+            onSelectYear = { y -> viewModel.setLeaveEmployeeHistoryFilters(year = y, yearMonth = "ALL") },
+            onSelectYearMonth = { ym -> viewModel.setLeaveEmployeeHistoryFilters(yearMonth = ym) },
+            onSelectStatus = { st -> viewModel.setLeaveEmployeeHistoryFilters(status = st) },
+            onSelectPage = { p -> viewModel.setLeaveEmployeeHistoryPage(p) },
+            onRefresh = { viewModel.refreshLeaveEmployeeHistory() },
+            onDismiss = { viewModel.closeLeaveEmployeeHistory() }
+        )
+    }
+}
+
+@Composable
+private fun LeaveEmployeeHistoryDialog(
+    target: LeaveEmployeeHistoryTarget,
+    year: Int,
+    yearMonth: String,
+    statusFilter: String,
+    page: Int,
+    data: LeaveEmployeeHistoryProjection?,
+    loading: Boolean,
+    error: String?,
+    onSelectYear: (Int) -> Unit,
+    onSelectYearMonth: (String) -> Unit,
+    onSelectStatus: (String) -> Unit,
+    onSelectPage: (Int) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val years = remember { LeaveContract.selectableHistoryLeaveYears() }
+    val pageSize = (data?.limit ?: 10).coerceAtLeast(1)
+    val totalCount = data?.total ?: 0
+    val totalPages = if (totalCount == 0) 1 else ((totalCount + pageSize - 1) / pageSize)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .hrpCardSurface(cornerRadius = HrpDesignTokens.RadiusHero)
+                .testTag("leave_employee_history_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HrpInitialsAvatar(fullName = target.displayName, size = 38.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Lịch sử nghỉ phép",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val meta = buildList {
+                            add(target.displayName)
+                            target.personnelCode?.takeIf { it.isNotBlank() }?.let { add("Mã NV: $it") }
+                            add(LeaveContract.leaveUnitKindLabel(target.unitKind))
+                        }.joinToString(" · ")
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onRefresh, enabled = !loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Làm mới")
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("leave_employee_history_close_btn")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Đóng")
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        years.forEach { y ->
+                            FilterChip(
+                                selected = year == y,
+                                onClick = { onSelectYear(y) },
+                                shape = CircleShape,
+                                label = { Text("Năm $y") },
+                                modifier = Modifier.testTag("leave_history_year_$y")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = yearMonth == "ALL",
+                            onClick = { onSelectYearMonth("ALL") },
+                            shape = CircleShape,
+                            label = { Text("Cả năm") },
+                            modifier = Modifier.testTag("leave_history_month_ALL")
+                        )
+                        (1..12).forEach { m ->
+                            val ym = String.format(Locale.US, "%04d-%02d", year, m)
+                            FilterChip(
+                                selected = yearMonth == ym,
+                                onClick = { onSelectYearMonth(ym) },
+                                shape = CircleShape,
+                                label = { Text("T$m") },
+                                modifier = Modifier.testTag("leave_history_month_$ym")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("ALL", "PENDING", "APPROVED", "REJECTED", "CANCELLED", "WITHDRAWN").forEach { st ->
+                            FilterChip(
+                                selected = statusFilter == st,
+                                onClick = { onSelectStatus(st) },
+                                shape = CircleShape,
+                                label = { Text(LeaveContract.leaveRequestStatusLabel(st)) },
+                                modifier = Modifier.testTag("leave_history_status_$st")
+                            )
+                        }
+                    }
+
+                    if (data != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hrpMutedTile(
+                                    cornerRadius = 12.dp,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                )
+                                .padding(12.dp)
+                                .testTag("leave_employee_history_summary_card")
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val bal = data.balance
+                                if (bal != null) {
+                                    Text(
+                                        text = "Còn lại khả dụng (${data.leaveYear}): ${LeaveContract.formatHalfDayUnits(bal.availableUnits)}",
+                                        style = MaterialTheme.typography.titleSmall.tabularNums(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Đã dùng: ${LeaveContract.formatHalfDayUnits(bal.consumedUnits)} · Giữ chỗ: ${LeaveContract.formatHalfDayUnits(bal.reservedUnits)} · Tổng cấp: ${LeaveContract.formatHalfDayUnits(bal.totalGrantedUnits)}",
+                                        style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "Tổng đã duyệt kỳ này: ${LeaveContract.formatHalfDayUnits(data.totalApprovedUnits)} · Tổng đơn: ${data.total}",
+                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("leave_employee_history_total_approved")
+                                )
+                            }
+                        }
+                    }
+
+                    when {
+                        loading && data == null -> {
+                            HrpSkeletonCard(lines = 3)
+                            HrpSkeletonCard(lines = 2)
+                        }
+                        !error.isNullOrBlank() -> {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("leave_employee_history_error")
+                            )
+                        }
+                        data == null || data.items.isEmpty() -> {
+                            Text(
+                                text = "Không có đơn nghỉ phép nào trong kỳ đã chọn.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(vertical = 8.dp)
+                                    .testTag("leave_employee_history_empty")
+                            )
+                        }
+                        else -> {
+                            data.items.forEach { item ->
+                                val stColor = leaveStatusColor(item.status)
+                                val daysLine = item.days.joinToString(", ") { d ->
+                                    "${LeaveContract.formatIsoDateVi(d.leaveDate)} (${LeaveContract.leaveSessionShortLabel(d.sessionCode)} · ${LeaveContract.leaveTypeShortLabel(d.leaveType)})"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .hrpMutedTile(cornerRadius = 10.dp)
+                                        .padding(10.dp)
+                                        .testTag("leave_history_item_${item.requestId}")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = LeaveContract.formatHalfDayUnits(item.requestedUnits),
+                                                style = MaterialTheme.typography.labelLarge.tabularNums(),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            HrpStatusBadge(
+                                                text = LeaveContract.leaveRequestStatusLabel(item.status),
+                                                tint = stColor
+                                            )
+                                        }
+                                        Text(
+                                            text = "Ngày nghỉ: $daysLine",
+                                            style = MaterialTheme.typography.bodySmall.tabularNums()
+                                        )
+                                        if (item.reason.isNotBlank()) {
+                                            Text(
+                                                text = "Lý do: ${item.reason}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        item.decisionReason?.takeIf { it.isNotBlank() }?.let { dr ->
+                                            Text(
+                                                text = "Phản hồi duyệt: $dr",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (totalPages > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectPage((page - 1).coerceAtLeast(1)) },
+                            enabled = !loading && page > 1,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("leave_employee_history_prev_btn")
+                        ) {
+                            Text("Trước")
+                        }
+                        Text(
+                            text = "Trang $page / $totalPages",
+                            style = MaterialTheme.typography.labelMedium.tabularNums()
+                        )
+                        OutlinedButton(
+                            onClick = { onSelectPage((page + 1).coerceAtMost(totalPages)) },
+                            enabled = !loading && page < totalPages,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("leave_employee_history_next_btn")
+                        ) {
+                            Text("Sau")
                         }
                     }
                 }

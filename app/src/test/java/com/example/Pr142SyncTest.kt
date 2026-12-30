@@ -27,6 +27,7 @@ import com.example.data.AppActor
 import com.example.data.BackendApiException
 import com.example.data.BackendHttpClient
 import com.example.data.CookieCipher
+import com.example.data.CreateSalaryAdvanceValidationResult
 import com.example.data.CrmPushContract
 import com.example.data.CrmPushNotificationManager
 import com.example.data.DirectEntryContract
@@ -47,6 +48,7 @@ import com.example.data.RecruitmentPostDocumentsSection
 import com.example.data.RecruitmentPostGeneralInput
 import com.example.data.RecruitmentPostProjectSummary
 import com.example.data.SalaryAdvanceContract
+import com.example.data.SalaryAdvanceWorkerOption
 import com.example.data.StagedDocumentRef
 import com.example.ui.MiniBiViewModel
 import com.example.ui.components.HrpImageLightboxTransformState
@@ -1893,5 +1895,126 @@ class Pr142SyncTest {
 
         composeTestRule.onNodeWithTag("hrp_image_lightbox_close_button").performClick()
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun `f951d65 salaryAdvance vendorAndOffSearchVisibility namedReasonAndTypedUnselectedValidation`() {
+        val hrpEligible = SalaryAdvanceWorkerOption(
+            workerEntryId = "w-hrp-ok",
+            employeeCode = "NV093",
+            displayName = "Trần Hợp Lệ",
+            firstWorkDate = "2026-10-01",
+            providerType = "hrp",
+            recruiterDisplayName = "Nguyễn Văn Tuyển",
+            recruiterCode = "TD01",
+            hasPortrait = true,
+            employmentStatus = "ON",
+            activeOnProjectCount = 1,
+            hasDuplicateCccd = false,
+            isEligible = true,
+            ineligibleReasons = emptyList(),
+            bankTransferEligible = false,
+            bankIneligibleReason = null,
+            bankAccount = null,
+            advance30dSummary = null
+        )
+        val vendorByProvider = hrpEligible.copy(
+            workerEntryId = "w-vendor-1",
+            employeeCode = "NV091",
+            displayName = "Phạm Thị Thanh Hà",
+            providerType = "vendor",
+            recruiterDisplayName = "VD Bình Minh (Bắc Ninh)",
+            isEligible = false,
+            ineligibleReasons = emptyList()
+        )
+        val vendorByReason = hrpEligible.copy(
+            workerEntryId = "w-vendor-2",
+            employeeCode = "NV092",
+            displayName = "Lê Vendor",
+            providerType = "hrp",
+            recruiterDisplayName = null,
+            isEligible = false,
+            ineligibleReasons = listOf("WORKER_VENDOR_RECRUITED")
+        )
+        val offOver31d = hrpEligible.copy(
+            workerEntryId = "w-off-old",
+            employeeCode = "NV094",
+            displayName = "Ngô Đã Nghỉ",
+            employmentStatus = "OFF",
+            isRecentOffEligible = false,
+            isEligible = false,
+            ineligibleReasons = listOf("WORKER_STATUS_OFF")
+        )
+
+        // Browse mode keeps Vendor & OFF (>31d) hidden
+        val browse = SalaryAdvanceContract.filterSelectableProjectWorkers(
+            listOf(vendorByProvider, hrpEligible, vendorByReason, offOver31d)
+        )
+        assertEquals(listOf("NV093"), browse.map { it.employeeCode })
+
+        // Active search mode keeps eligible first and surfaces Vendor & OFF workers after
+        val searched = SalaryAdvanceContract.filterSelectableProjectWorkers(
+            listOf(vendorByProvider, hrpEligible, vendorByReason, offOver31d),
+            includeIneligibleOnSearch = true
+        )
+        assertEquals(listOf("NV093", "NV091", "NV092", "NV094"), searched.map { it.employeeCode })
+
+        // Vendor description derives WORKER_VENDOR_RECRUITED and includes vendor display name
+        val vendorNamed = SalaryAdvanceContract.describeWorkerEligibility(vendorByProvider)
+        assertFalse(vendorNamed.isEligible)
+        assertTrue(vendorNamed.reasonCodes.contains("WORKER_VENDOR_RECRUITED"))
+        assertTrue(
+            vendorNamed.reasonLabels.any { it.contains("VD Bình Minh (Bắc Ninh)") }
+        )
+
+        // Parse helper forwards includeIneligibleOnSearch cleanly
+        val payload = JSONObject(
+            """
+            {
+              "project_id": "PRJ_01",
+              "workers": [
+                {
+                  "worker_entry_id": "w-vendor-1",
+                  "employee_code": "NV091",
+                  "display_name": "Phạm Thị Thanh Hà",
+                  "provider_type": "vendor",
+                  "recruiter_display_name": "VD Bình Minh (Bắc Ninh)",
+                  "employment_status": "ON",
+                  "is_eligible": false,
+                  "ineligible_reasons": ["WORKER_VENDOR_RECRUITED"]
+                },
+                {
+                  "worker_entry_id": "w-hrp-ok",
+                  "employee_code": "NV093",
+                  "display_name": "Trần Hợp Lệ",
+                  "provider_type": "hrp",
+                  "employment_status": "ON",
+                  "is_eligible": true,
+                  "ineligible_reasons": []
+                }
+              ],
+              "has_more": false
+            }
+            """.trimIndent()
+        )
+        assertEquals(listOf("NV093"), SalaryAdvanceContract.parseWorkerListResponse(payload).workers.map { it.employeeCode })
+        assertEquals(
+            listOf("NV093", "NV091"),
+            SalaryAdvanceContract.parseWorkerListResponse(payload, includeIneligibleOnSearch = true).workers.map { it.employeeCode }
+        )
+
+        // Typed search text without selected worker yields helpful suggestion-list guidance
+        val typedUnselected = SalaryAdvanceContract.validateCreateDraft(
+            projectId = "PRJ_01",
+            hasActiveAccountant = true,
+            workerEntryId = "",
+            selectedWorker = null,
+            paymentMethod = "BANK_TRANSFER",
+            requestedAmountRaw = "500000",
+            initialContent = "ứng lương trả trọ",
+            workerSearchText = "Phạm Thị Thanh Hà"
+        )
+        assertTrue(typedUnselected is CreateSalaryAdvanceValidationResult.Invalid)
+        assertTrue((typedUnselected as CreateSalaryAdvanceValidationResult.Invalid).message.contains("danh sách gợi ý"))
     }
 }

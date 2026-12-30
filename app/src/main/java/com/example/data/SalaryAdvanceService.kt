@@ -53,7 +53,8 @@ data class SalaryAdvanceActorContext(
     val requestCreators: List<SalaryAdvanceRequestCreatorOption> = emptyList(),
     val accountantProjects: List<SalaryAdvanceProjectOption> = emptyList(),
     val supervisoryProjects: List<SalaryAdvanceProjectOption> = emptyList(),
-    val badgeCounts: SalaryAdvanceBadgeCounts = SalaryAdvanceBadgeCounts()
+    val badgeCounts: SalaryAdvanceBadgeCounts = SalaryAdvanceBadgeCounts(),
+    val isDisbursingAccountant: Boolean = false
 ) {
     val activeManagedProjects: List<SalaryAdvanceManagedProjectOption>
         get() = managedProjects.filter { it.active }
@@ -72,7 +73,8 @@ data class SalaryAdvanceWorkerBankAccountInfo(
     val accountNumber: String?,
     val accountNumberMasked: String?,
     val accountHolderName: String?,
-    val isSelfOwned: Boolean
+    val isSelfOwned: Boolean,
+    val isQrOnly: Boolean = false
 )
 
 data class SalaryAdvanceWorker30dSummary(
@@ -143,8 +145,32 @@ data class SalaryAdvanceWorkerBankTransferView(
     val bankId: String?,
     val institutionName: String?,
     val accountNumberDisplay: String?,
-    val accountHolderName: String?
+    val accountHolderName: String?,
+    val isQrOnly: Boolean = false
 )
+
+data class TransitionDisbursementUiState(
+    val showDisbursementSection: Boolean,
+    val requireDisbursedCheckboxToSubmit: Boolean,
+    val uploadButtonEnabled: Boolean,
+    val submitBlockedByCheckbox: Boolean,
+    val uploadButtonLabel: String,
+    val uploadSectionLabel: String,
+    val uploadHelperText: String,
+    val submitLabel: String
+)
+
+sealed class QuickBankAccountValidationResult {
+    data class Valid(
+        val bankId: String?,
+        val customBankName: String?,
+        val accountNumber: String,
+        val accountHolderName: String,
+        val patch: JSONObject
+    ) : QuickBankAccountValidationResult()
+
+    data class Invalid(val message: String) : QuickBankAccountValidationResult()
+}
 
 data class SalaryAdvanceWorkerHistoryItem(
     val requestId: String,
@@ -281,6 +307,68 @@ data class SalaryAdvanceProjectAccountantActor(
     val displayName: String
 )
 
+data class SalaryAdvanceDisbursementBatchBill(
+    val billId: String,
+    val billMimeType: String,
+    val billSizeBytes: Long,
+    val uploadedAt: String,
+    val uploadedByUserId: String,
+    val uploadedByDisplayName: String
+)
+
+data class SalaryAdvanceDisbursementBatchBadge(
+    val batchId: String,
+    val batchCode: String,
+    val requestCount: Int,
+    val totalAmountVnd: String,
+    val recipientDisplayName: String,
+    val hasBill: Boolean,
+    val billCount: Int,
+    val bills: List<SalaryAdvanceDisbursementBatchBill> = emptyList(),
+    val note: String? = null,
+    val disbursedByUserId: String? = null,
+    val disbursedByDisplayName: String? = null,
+    val disbursedAt: String? = null
+)
+
+data class SalaryAdvanceStageEvidenceItem(
+    val evidenceVersion: Int,
+    val previewPath: String,
+    val uploadedByDisplayName: String,
+    val uploadedAt: String,
+    val captionNote: String?,
+    val evidenceKind: String,
+    val actorRole: String
+)
+
+enum class SalaryAdvanceQueueRoleMode {
+    DISBURSING_ONLY,
+    PROJECT_ACCOUNTANT,
+    PROJECT_ACCOUNTANT_AND_DISBURSING,
+    PM,
+    SUPERVISORY
+}
+
+enum class SalaryAdvanceCompletionFilter {
+    PENDING,
+    COMPLETED,
+    ALL
+}
+
+data class SalaryAdvanceCompletionFilterCopy(
+    val pendingLabel: String,
+    val completedLabel: String,
+    val allLabel: String,
+    val pendingHint: String
+)
+
+data class SalaryAdvanceCompletionFilterResult(
+    val pendingCount: Int,
+    val completedCount: Int,
+    val autoHidingCompleted: Boolean,
+    val visibleRequests: List<SalaryAdvanceRequestSummary>
+)
+
 data class SalaryAdvanceRequestSummary(
     val requestId: String,
     val projectId: String,
@@ -328,7 +416,8 @@ data class SalaryAdvanceRequestSummary(
     val disbursedByUserId: String? = null,
     val disbursedByDisplayName: String? = null,
     val disbursedAt: String? = null,
-    val disbursedNote: String? = null
+    val disbursedNote: String? = null,
+    val disbursementBatch: SalaryAdvanceDisbursementBatchBadge? = null
 )
 
 data class SalaryAdvanceRequestListResponse(
@@ -420,8 +509,7 @@ object SalaryAdvanceContract {
         "NEEDS_INFO" to "Cần bổ sung",
         "APPROVED" to "Đã chấp thuận",
         "REJECTED" to "Đã từ chối",
-        "WITHDRAWN" to "Đã rút",
-        "HANDLED_EXTERNALLY" to "Xử lý ngoài BI"
+        "WITHDRAWN" to "Đã rút"
     )
 
     val EVIDENCE_REVIEW_STATE_FILTER_OPTIONS = listOf(
@@ -446,8 +534,21 @@ object SalaryAdvanceContract {
         "CUSTOM_RANGE" to "Tùy chỉnh khoảng ngày"
     )
 
-    const val SUMMARY_30D_RULE_NOTICE =
+    const val SUMMARY_30D_RULE_APPROVED_NOTICE =
+        "Tính tất cả các yêu cầu ứng lương đã được Kế toán chấp thuận (APPROVED), tính theo ngày duyệt ứng (múi giờ Asia/Ho_Chi_Minh)."
+
+    const val SUMMARY_30D_RULE_LEGACY_REVIEWED_NOTICE =
         "Chỉ tính các yêu cầu ứng lương đã được Kế toán chấp thuận và đã xác nhận đối chiếu chứng từ nhận tiền (APPROVED + REVIEWED), tính theo ngày hoàn tất đối chiếu chứng từ (múi giờ Asia/Ho_Chi_Minh)."
+
+    const val SUMMARY_30D_RULE_NOTICE = SUMMARY_30D_RULE_APPROVED_NOTICE
+
+    fun summaryRuleNotice(qualifyingRule: String?): String {
+        return if (qualifyingRule?.trim()?.uppercase(Locale.ROOT) == "APPROVED_AND_EVIDENCE_REVIEWED") {
+            SUMMARY_30D_RULE_LEGACY_REVIEWED_NOTICE
+        } else {
+            SUMMARY_30D_RULE_APPROVED_NOTICE
+        }
+    }
 
     private val UUID_PATTERN =
         Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
@@ -489,7 +590,7 @@ object SalaryAdvanceContract {
         "SALARY_ADVANCE_WORKER_MULTI_PROJECT_ON" to "Người lao động đang ở trạng thái làm việc (ON) tại từ 2 dự án trở lên nên không đủ điều kiện ứng lương.",
         "SALARY_ADVANCE_WORKER_DUPLICATE_CCCD" to "Hồ sơ người lao động đang thuộc nhóm trùng CCCD cần rà soát nên tạm thời bị chặn ứng lương.",
         "SALARY_ADVANCE_PAYMENT_METHOD_INVALID" to "Vui lòng chọn phương thức nhận tiền hợp lệ (Tiền mặt hoặc Chuyển khoản).",
-        "SALARY_ADVANCE_BANK_ACCOUNT_MISSING" to "Hồ sơ người lao động chưa có đầy đủ thông tin tài khoản ngân hàng để nhận chuyển khoản.",
+        "SALARY_ADVANCE_BANK_ACCOUNT_MISSING" to "Hồ sơ người lao động chưa có đầy đủ thông tin tài khoản ngân hàng hoặc ảnh mã QR nhận tiền (BANK_QR) để nhận chuyển khoản.",
         "SALARY_ADVANCE_BANK_ACCOUNT_NOT_SELF_OWNED" to "Tên chủ tài khoản ngân hàng không trùng khớp với họ tên người lao động (không chính chủ). Không thể tạo yêu cầu chuyển khoản.",
         "SALARY_ADVANCE_AMOUNT_INVALID" to "Số tiền ứng lương không hợp lệ (phải là số nguyên dương VNĐ).",
         "SALARY_ADVANCE_CONTENT_INVALID" to "Nội dung tin nhắn hoặc ghi chú không hợp lệ.",
@@ -531,7 +632,7 @@ object SalaryAdvanceContract {
     )
 
     private val BANK_INELIGIBLE_REASON_LABELS = mapOf(
-        "BANK_ACCOUNT_MISSING" to "Hồ sơ NLĐ chưa có đầy đủ thông tin tài khoản ngân hàng",
+        "BANK_ACCOUNT_MISSING" to "Hồ sơ NLĐ chưa có đầy đủ thông tin tài khoản ngân hàng hoặc ảnh mã QR nhận tiền (BANK_QR)",
         "BANK_ACCOUNT_NOT_SELF_OWNED" to "Tên chủ tài khoản ngân hàng không trùng khớp với họ tên NLĐ (không chính chủ)"
     )
 
@@ -554,7 +655,7 @@ object SalaryAdvanceContract {
             if (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) {
                 add("PM")
             }
-            if (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) {
+            if ((context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) || context.isDisbursingAccountant) {
                 add("ACCOUNTANT")
             }
             if (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty()) {
@@ -567,6 +668,7 @@ object SalaryAdvanceContract {
         if (context == null) return false
         return (context.isProjectManager && context.activeManagedProjects.isNotEmpty()) ||
             (context.isProjectAccountant && context.activeAccountantProjects.isNotEmpty()) ||
+            context.isDisbursingAccountant ||
             (context.isSupervisoryViewer && context.activeSupervisoryProjects.isNotEmpty())
     }
 
@@ -648,8 +750,22 @@ object SalaryAdvanceContract {
     }
 
     fun filterSelectableProjectWorkers(
-        workers: List<SalaryAdvanceWorkerOption>
+        workers: List<SalaryAdvanceWorkerOption>,
+        includeIneligibleOnSearch: Boolean = false
     ): List<SalaryAdvanceWorkerOption> {
+        if (includeIneligibleOnSearch) {
+            val eligibleFirst = mutableListOf<SalaryAdvanceWorkerOption>()
+            val ineligibleAfter = mutableListOf<SalaryAdvanceWorkerOption>()
+            for (worker in workers) {
+                val hidden = isProjectWorkerHiddenFromPicker(worker)
+                if (!hidden && describeWorkerEligibility(worker).isEligible) {
+                    eligibleFirst.add(worker)
+                } else {
+                    ineligibleAfter.add(worker)
+                }
+            }
+            return eligibleFirst + ineligibleAfter
+        }
         return workers.filterNot { isProjectWorkerHiddenFromPicker(it) }
     }
 
@@ -666,12 +782,43 @@ object SalaryAdvanceContract {
      * Never recalculates duplicate CCCD or permissions on the client.
      */
     fun describeWorkerEligibility(worker: SalaryAdvanceWorkerOption): SalaryAdvanceWorkerEligibilityView {
-        val reasons = worker.ineligibleReasons
-            .distinct()
-            .filterNot { it.equals("WORKER_STATUS_OFF", ignoreCase = true) && worker.isRecentOffEligible }
+        val reasons = buildList<String> {
+            for (raw in worker.ineligibleReasons) {
+                val code = raw.trim()
+                if (code.isEmpty()) continue
+                if (code.equals("WORKER_STATUS_OFF", ignoreCase = true) && worker.isRecentOffEligible) continue
+                if (none { it.equals(code, ignoreCase = true) }) add(code)
+            }
+            if (
+                worker.providerType.equals("vendor", ignoreCase = true) &&
+                none { it.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true) }
+            ) {
+                add("WORKER_VENDOR_RECRUITED")
+            }
+            if (
+                worker.employmentStatus.equals("OFF", ignoreCase = true) &&
+                !worker.isRecentOffEligible &&
+                none { it.equals("WORKER_STATUS_OFF", ignoreCase = true) }
+            ) {
+                add("WORKER_STATUS_OFF")
+            }
+            if (
+                worker.employmentStatus.equals("UNCONFIRMED", ignoreCase = true) &&
+                none { it.equals("WORKER_STATUS_UNCONFIRMED", ignoreCase = true) }
+            ) {
+                add("WORKER_STATUS_UNCONFIRMED")
+            }
+        }
         val isRecentOffWorker = worker.employmentStatus.equals("OFF", ignoreCase = true) && worker.isRecentOffEligible
         val isEligible = (worker.isEligible || isRecentOffWorker) && reasons.isEmpty()
-        val reasonLabels = reasons.map { getWorkerIneligibleReasonLabel(it) }
+        val vendorRecruiterName = sanitizeNonUuidLabel(worker.recruiterDisplayName)
+        val reasonLabels = reasons.map { code ->
+            if (code.equals("WORKER_VENDOR_RECRUITED", ignoreCase = true) && vendorRecruiterName != null) {
+                "Người lao động do Vendor tuyển dụng ($vendorRecruiterName) không thuộc diện ứng lương trên BI"
+            } else {
+                getWorkerIneligibleReasonLabel(code)
+            }
+        }
         val portraitStatusLabel = if (worker.hasPortrait) {
             "Đã có ảnh chân dung"
         } else {
@@ -793,26 +940,29 @@ object SalaryAdvanceContract {
         val accountHolderName = acct?.accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
         val bankId = acct?.bankId?.trim()?.takeIf { it.isNotEmpty() }
         val hasBankAccount = acct?.hasBankAccount ?: (accountNumber != null && accountHolderName != null)
+        val isQrOnly = acct?.isQrOnly ?: false
         val isSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
 
         if (worker.bankTransferEligible) {
             val effectiveSelfOwned = acct?.isSelfOwned ?: !worker.isBorrowedId
             val isBorrowedNonSelf = worker.isBorrowedId && !effectiveSelfOwned
+            val statusLabel = when {
+                isQrOnly -> "Hợp lệ (Chuyển khoản qua ảnh mã QR)"
+                isBorrowedNonSelf -> "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)"
+                else -> "Tài khoản chính chủ hợp lệ"
+            }
             return SalaryAdvanceWorkerBankTransferView(
                 canUseBankTransfer = true,
                 hasBankAccount = hasBankAccount,
                 isSelfOwned = effectiveSelfOwned,
-                statusLabel = if (isBorrowedNonSelf) {
-                    "Hợp lệ (Mượn CCCD · STK người thân/chủ CCCD)"
-                } else {
-                    "Tài khoản chính chủ hợp lệ"
-                },
+                statusLabel = statusLabel,
                 reasonCode = null,
                 blockingMessage = null,
                 bankId = bankId,
                 institutionName = institutionName,
                 accountNumberDisplay = accountNumberMasked ?: accountNumber,
-                accountHolderName = accountHolderName
+                accountHolderName = accountHolderName,
+                isQrOnly = isQrOnly
             )
         }
 
@@ -830,14 +980,15 @@ object SalaryAdvanceContract {
             statusLabel = if (reasonCode == "BANK_ACCOUNT_NOT_SELF_OWNED") {
                 "Tài khoản không chính chủ"
             } else {
-                "Thiếu tài khoản ngân hàng"
+                "Thiếu STK hoặc mã QR"
             },
             reasonCode = reasonCode,
             blockingMessage = "${getBankIneligibleReasonLabel(reasonCode)}.",
             bankId = bankId,
             institutionName = institutionName,
             accountNumberDisplay = accountNumberMasked ?: accountNumber,
-            accountHolderName = accountHolderName
+            accountHolderName = accountHolderName,
+            isQrOnly = isQrOnly
         )
     }
 
@@ -1005,6 +1156,197 @@ object SalaryAdvanceContract {
         }
     }
 
+    fun qldaSimpleEvidenceStatusLabel(state: String?): String {
+        return when (state?.uppercase(Locale.ROOT)) {
+            "PENDING_REVIEW" -> "Chờ Kế toán xác nhận"
+            "REVIEWED" -> "Đã đối chiếu"
+            "RETAKE_REQUIRED" -> "Cần chụp lại"
+            else -> "Chưa gửi ảnh"
+        }
+    }
+
+    fun isPureQldaViewer(
+        context: SalaryAdvanceActorContext?,
+        request: SalaryAdvanceRequestSummary? = null
+    ): Boolean {
+        if (context == null) return false
+        val isPm = context.isProjectManager && (
+            request == null ||
+                request.createdByUserId.equals(context.appUserId, ignoreCase = true) ||
+                context.activeManagedProjects.any { it.projectId == request.projectId }
+            )
+        return isPm &&
+            !context.isDisbursingAccountant &&
+            !context.isProjectAccountant &&
+            !context.isSupervisoryViewer &&
+            !context.isFullAdmin &&
+            !context.isBod
+    }
+
+    fun canUploadQuickDetailPortrait(
+        context: SalaryAdvanceActorContext?,
+        request: SalaryAdvanceRequestSummary?
+    ): Boolean {
+        if (context == null || request == null) return false
+        val isCurrentRequestPm = context.isProjectManager && (
+            request.createdByUserId.equals(context.appUserId, ignoreCase = true) ||
+                context.activeManagedProjects.any { it.projectId == request.projectId }
+            )
+        return isCurrentRequestPm || context.isSupervisoryViewer
+    }
+
+    fun validateQuickWorkerPortraitFile(
+        mimeType: String?,
+        sizeBytes: Long
+    ): String? {
+        val cleanMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (cleanMime !in EVIDENCE_MIME_TYPES) {
+            return "Ảnh chân dung NLĐ chỉ chấp nhận định dạng JPEG hoặc PNG."
+        }
+        if (sizeBytes < 1L || sizeBytes > EVIDENCE_MAX_BYTES) {
+            return "Ảnh chân dung NLĐ phải lớn hơn 0 và không vượt quá 10 MB."
+        }
+        return null
+    }
+
+    fun hasSalaryAdvanceDisbursementBill(request: SalaryAdvanceRequestSummary): Boolean {
+        return request.disbursementBatch?.hasBill == true || request.currentEvidence != null
+    }
+
+    fun isSalaryAdvanceRequestMissingBill(request: SalaryAdvanceRequestSummary): Boolean {
+        return !request.disbursedAt.isNullOrBlank() && !hasSalaryAdvanceDisbursementBill(request)
+    }
+
+    fun resolveSalaryAdvanceQueueRoleMode(
+        activeQueue: String?,
+        isDisbursingAccountant: Boolean,
+        isProjectAccountant: Boolean
+    ): SalaryAdvanceQueueRoleMode {
+        return when (activeQueue?.trim()?.uppercase(Locale.ROOT)) {
+            "PM" -> SalaryAdvanceQueueRoleMode.PM
+            "SUPERVISORY" -> SalaryAdvanceQueueRoleMode.SUPERVISORY
+            else -> when {
+                isDisbursingAccountant && !isProjectAccountant -> SalaryAdvanceQueueRoleMode.DISBURSING_ONLY
+                isDisbursingAccountant && isProjectAccountant -> SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING
+                else -> SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT
+            }
+        }
+    }
+
+    fun getSalaryAdvanceCompletionFilterCopy(
+        roleMode: SalaryAdvanceQueueRoleMode
+    ): SalaryAdvanceCompletionFilterCopy {
+        return when (roleMode) {
+            SalaryAdvanceQueueRoleMode.DISBURSING_ONLY -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Chờ chi tiền & up bill",
+                completedLabel = "Đã chi xong",
+                allLabel = "Tất cả",
+                pendingHint = "Tự ẩn đơn đã chi tiền và đã có bill"
+            )
+            SalaryAdvanceQueueRoleMode.PM -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Đang xử lý & chờ đối soát",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Giữ hiện đơn chờ duyệt, chờ chi, chờ up ảnh hoặc chờ đối soát"
+            )
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT,
+            SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Chờ xử lý & đối soát",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát chứng từ"
+            )
+            SalaryAdvanceQueueRoleMode.SUPERVISORY -> SalaryAdvanceCompletionFilterCopy(
+                pendingLabel = "Đang xử lý",
+                completedLabel = "Đã xong",
+                allLabel = "Tất cả",
+                pendingHint = "Hiển thị các phiếu đang trong quy trình duyệt / chi / đối soát"
+            )
+        }
+    }
+
+    fun isSalaryAdvanceRequestCompleted(
+        request: SalaryAdvanceRequestSummary,
+        roleMode: SalaryAdvanceQueueRoleMode
+    ): Boolean {
+        val reqState = request.requestState.trim().uppercase(Locale.ROOT)
+        if (reqState == "REJECTED" || reqState == "WITHDRAWN" || reqState == "HANDLED_EXTERNALLY") {
+            return true
+        }
+        if (reqState == "APPROVED") {
+            val evState = request.evidenceReviewState.trim().uppercase(Locale.ROOT)
+            if (roleMode == SalaryAdvanceQueueRoleMode.DISBURSING_ONLY) {
+                if (!request.disbursedAt.isNullOrBlank()) {
+                    return hasSalaryAdvanceDisbursementBill(request)
+                }
+                return evState == "REVIEWED"
+            }
+            if (roleMode == SalaryAdvanceQueueRoleMode.PM || roleMode == SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT) {
+                return evState == "REVIEWED"
+            }
+            if (isSalaryAdvanceRequestMissingBill(request)) {
+                return false
+            }
+            return evState == "REVIEWED"
+        }
+        return false
+    }
+
+    fun shouldAutoHideCompletedRequests(
+        completionFilter: SalaryAdvanceCompletionFilter,
+        requestStateFilter: String,
+        evidenceStateFilter: String,
+        appliedSearch: String
+    ): Boolean {
+        if (completionFilter != SalaryAdvanceCompletionFilter.PENDING) return false
+        if (
+            !requestStateFilter.equals("ALL", ignoreCase = true) ||
+            !evidenceStateFilter.equals("ALL", ignoreCase = true) ||
+            appliedSearch.trim().isNotEmpty()
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun filterSalaryAdvanceRequestsByCompletion(
+        requests: List<SalaryAdvanceRequestSummary>,
+        completionFilter: SalaryAdvanceCompletionFilter,
+        roleMode: SalaryAdvanceQueueRoleMode,
+        requestStateFilter: String,
+        evidenceStateFilter: String,
+        appliedSearch: String
+    ): SalaryAdvanceCompletionFilterResult {
+        var pendingCount = 0
+        var completedCount = 0
+        for (item in requests) {
+            if (isSalaryAdvanceRequestCompleted(item, roleMode)) {
+                completedCount++
+            } else {
+                pendingCount++
+            }
+        }
+        val autoHiding = shouldAutoHideCompletedRequests(
+            completionFilter = completionFilter,
+            requestStateFilter = requestStateFilter,
+            evidenceStateFilter = evidenceStateFilter,
+            appliedSearch = appliedSearch
+        )
+        val visible = when {
+            completionFilter == SalaryAdvanceCompletionFilter.COMPLETED ->
+                requests.filter { isSalaryAdvanceRequestCompleted(it, roleMode) }
+            autoHiding ->
+                requests.filterNot { isSalaryAdvanceRequestCompleted(it, roleMode) }
+            else -> requests
+        }
+        return SalaryAdvanceCompletionFilterResult(
+            pendingCount = pendingCount,
+            completedCount = completedCount,
+            autoHidingCompleted = autoHiding,
+            visibleRequests = visible
+        )
+    }
+
     fun validateCreateDraft(
         projectId: String,
         hasActiveAccountant: Boolean?,
@@ -1012,7 +1354,8 @@ object SalaryAdvanceContract {
         selectedWorker: SalaryAdvanceWorkerOption?,
         paymentMethod: String,
         requestedAmountRaw: String,
-        initialContent: String
+        initialContent: String,
+        workerSearchText: String = ""
     ): CreateSalaryAdvanceValidationResult {
         val fieldErrors = linkedMapOf<String, String>()
         val cleanProjectId = projectId.trim()
@@ -1025,7 +1368,11 @@ object SalaryAdvanceContract {
 
         val cleanWorkerId = workerEntryId.trim()
         if (cleanWorkerId.isEmpty()) {
-            fieldErrors["workerEntryId"] = "Vui lòng chọn người lao động thuộc dự án."
+            fieldErrors["workerEntryId"] = if (workerSearchText.trim().isNotEmpty()) {
+                "Vui lòng chọn một người lao động đủ điều kiện từ danh sách gợi ý bên dưới."
+            } else {
+                "Vui lòng chọn người lao động thuộc dự án."
+            }
         } else if (selectedWorker != null) {
             val eligibility = describeWorkerEligibility(selectedWorker)
             if (!eligibility.isEligible) {
@@ -1053,9 +1400,7 @@ object SalaryAdvanceContract {
         }
 
         val cleanContent = initialContent.trim()
-        if (cleanContent.isEmpty()) {
-            fieldErrors["initialContent"] = "Vui lòng nhập nội dung đề nghị ứng lương."
-        } else if (cleanContent.length > 2000) {
+        if (cleanContent.length > 2000) {
             fieldErrors["initialContent"] =
                 "Nội dung đề nghị ứng lương không được vượt quá 2.000 ký tự."
         }
@@ -1217,7 +1562,8 @@ object SalaryAdvanceContract {
             requestCreators = requestCreators,
             accountantProjects = parseSimpleProjects("accountant_projects"),
             supervisoryProjects = parseSimpleProjects("supervisory_projects"),
-            badgeCounts = badgeCounts
+            badgeCounts = badgeCounts,
+            isDisbursingAccountant = data.optBoolean("is_disbursing_accountant", false)
         )
     }
 
@@ -1238,18 +1584,27 @@ object SalaryAdvanceContract {
         ) {
             return null
         }
+        val rawRule = obj.optString("qualifying_rule").trim()
+        val normalizedRule = if (rawRule == "APPROVED_AND_EVIDENCE_REVIEWED") {
+            "APPROVED_AND_EVIDENCE_REVIEWED"
+        } else {
+            "APPROVED"
+        }
         return SalaryAdvanceWorker30dSummary(
             windowDays = windowDays,
             windowFromDate = fromDate,
             windowToDate = toDate,
             timezone = obj.optString("timezone").trim().ifEmpty { "Asia/Ho_Chi_Minh" },
-            qualifyingRule = obj.optString("qualifying_rule").trim().ifEmpty { "APPROVED_AND_EVIDENCE_REVIEWED" },
+            qualifyingRule = normalizedRule,
             totalCount = totalCount,
             totalAmountVnd = totalAmount
         )
     }
 
-    fun parseWorkerListResponse(data: JSONObject): SalaryAdvanceWorkerListResponse {
+    fun parseWorkerListResponse(
+        data: JSONObject,
+        includeIneligibleOnSearch: Boolean = false
+    ): SalaryAdvanceWorkerListResponse {
         val workersArr = data.optJSONArray("workers") ?: JSONArray()
         val workers = buildList {
             for (i in 0 until workersArr.length()) {
@@ -1275,7 +1630,8 @@ object SalaryAdvanceContract {
                         accountNumber = it.optNullableString("account_number"),
                         accountNumberMasked = it.optNullableString("account_number_masked"),
                         accountHolderName = it.optNullableString("account_holder_name"),
-                        isSelfOwned = it.optBoolean("is_self_owned", false)
+                        isSelfOwned = it.optBoolean("is_self_owned", false),
+                        isQrOnly = it.optBoolean("is_qr_only", false)
                     )
                 }
 
@@ -1337,7 +1693,10 @@ object SalaryAdvanceContract {
 
         return SalaryAdvanceWorkerListResponse(
             projectId = data.optNullableString("project_id").orEmpty(),
-            workers = filterSelectableProjectWorkers(workers),
+            workers = filterSelectableProjectWorkers(
+                workers = workers,
+                includeIneligibleOnSearch = includeIneligibleOnSearch
+            ),
             hasMore = data.optBoolean("has_more", false),
             nextCursor = data.optNullableString("next_cursor")
         )
@@ -1390,7 +1749,11 @@ object SalaryAdvanceContract {
             fromDate = if (data.isNull("from_date")) null else data.optString("from_date").trim().ifEmpty { null },
             toDate = if (data.isNull("to_date")) null else data.optString("to_date").trim().ifEmpty { null },
             timezone = data.optString("timezone", "Asia/Ho_Chi_Minh").trim().ifEmpty { "Asia/Ho_Chi_Minh" },
-            qualifyingRule = data.optString("qualifying_rule", "APPROVED_AND_EVIDENCE_REVIEWED").trim(),
+            qualifyingRule = if (data.optString("qualifying_rule", "APPROVED").trim() == "APPROVED_AND_EVIDENCE_REVIEWED") {
+                "APPROVED_AND_EVIDENCE_REVIEWED"
+            } else {
+                "APPROVED"
+            },
             totalCount = data.optInt("total_count", 0).coerceAtLeast(0),
             totalAmountVnd = data.optString("total_amount_vnd", "0").trim().ifEmpty { "0" },
             items = items,
@@ -1653,6 +2016,135 @@ object SalaryAdvanceContract {
         return built.encodedPath
     }
 
+    fun buildDisbursementBatchBillPath(
+        batchId: String,
+        billId: String? = null,
+        cacheBust: String? = null
+    ): String {
+        val builder = "https://placeholder.local/api/salary-advance/disbursement-batches".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addPathSegment(batchId.trim())
+            .addPathSegment("bill")
+        val cleanBillId = billId?.trim().orEmpty()
+        if (cleanBillId.isNotEmpty()) {
+            builder.addQueryParameter("bill_id", cleanBillId)
+        }
+        val cleanBust = cacheBust?.trim().orEmpty()
+        if (cleanBust.isNotEmpty()) {
+            builder.addQueryParameter("v", cleanBust)
+        }
+        val built = builder.build()
+        return if (built.encodedQuery.isNullOrEmpty()) {
+            built.encodedPath
+        } else {
+            "${built.encodedPath}?${built.encodedQuery}"
+        }
+    }
+
+    /**
+     * Extracts ONLY payment bills / cash vouchers uploaded by Disbursing Accountant / Admin / BoD
+     * (`PROJECT_ACCOUNTANT` or `ADMIN_BOD` — Stage 1: KT -> QLDA), strictly excluding `PROJECT_MANAGER`
+     * uploads even when `evidence_kind == "BANK_TRANSFER_RECEIPT"`.
+     */
+    fun extractSingleDisbursementAccountantBills(
+        detail: SalaryAdvanceRequestDetail?
+    ): List<SalaryAdvanceStageEvidenceItem> {
+        if (detail == null) return emptyList()
+        val requestId = detail.request.requestId
+        return detail.events.mapNotNull { ev ->
+            val ver = ev.evidenceVersion
+            if (ev.eventType != "EVIDENCE_UPLOADED" || ver == null || ver < 1) return@mapNotNull null
+            val role = ev.actorRole.trim().uppercase(Locale.ROOT)
+            if (role != "PROJECT_ACCOUNTANT" && role != "ADMIN_BOD") return@mapNotNull null
+            SalaryAdvanceStageEvidenceItem(
+                evidenceVersion = ver,
+                previewPath = buildEvidencePhotoPreviewPath(requestId, ver),
+                uploadedByDisplayName = resolveActorDisplayName(ev.actorDisplayName),
+                uploadedAt = ev.createdAt,
+                captionNote = ev.messageText?.takeIf { it.isNotBlank() },
+                evidenceKind = if (ev.evidenceKind.equals("BANK_TRANSFER_RECEIPT", ignoreCase = true)) {
+                    "BANK_TRANSFER_RECEIPT"
+                } else {
+                    "CASH_HANDOVER_PHOTO"
+                },
+                actorRole = role
+            )
+        }.sortedByDescending { it.evidenceVersion }
+    }
+
+    /**
+     * Extracts ONLY worker handover / payout evidence uploaded by QLDA (`PROJECT_MANAGER` —
+     * Stage 2: QLDA -> NLĐ), strictly separated from Disbursing Accountant bills.
+     * Ordered oldest-to-newest (`evidenceVersion` ascending) so UI labels them `"Ảnh #1"`, `"Ảnh #2"`, ...
+     */
+    fun extractQldaHandoverEvidenceItems(
+        detail: SalaryAdvanceRequestDetail?
+    ): List<SalaryAdvanceStageEvidenceItem> {
+        if (detail == null) return emptyList()
+        val requestId = detail.request.requestId
+        return detail.events.mapNotNull { ev ->
+            val ver = ev.evidenceVersion
+            if (ev.eventType != "EVIDENCE_UPLOADED" || ver == null || ver < 1) return@mapNotNull null
+            val role = ev.actorRole.trim().uppercase(Locale.ROOT)
+            if (role != "PROJECT_MANAGER") return@mapNotNull null
+            SalaryAdvanceStageEvidenceItem(
+                evidenceVersion = ver,
+                previewPath = buildEvidencePhotoPreviewPath(requestId, ver),
+                uploadedByDisplayName = resolveActorDisplayName(ev.actorDisplayName),
+                uploadedAt = ev.createdAt,
+                captionNote = ev.messageText?.takeIf { it.isNotBlank() },
+                evidenceKind = if (ev.evidenceKind.equals("BANK_TRANSFER_RECEIPT", ignoreCase = true)) {
+                    "BANK_TRANSFER_RECEIPT"
+                } else {
+                    "CASH_HANDOVER_PHOTO"
+                },
+                actorRole = role
+            )
+        }.sortedBy { it.evidenceVersion }
+    }
+
+    fun parseDisbursementBatchBadge(obj: JSONObject?): SalaryAdvanceDisbursementBatchBadge? {
+        if (obj == null) return null
+        val batchId = obj.optNullableString("batch_id") ?: return null
+        val billsArr = obj.optJSONArray("bills") ?: JSONArray()
+        val bills = buildList {
+            for (i in 0 until billsArr.length()) {
+                val b = billsArr.optJSONObject(i) ?: continue
+                val billId = b.optNullableString("bill_id") ?: continue
+                add(
+                    SalaryAdvanceDisbursementBatchBill(
+                        billId = billId,
+                        billMimeType = b.optNullableString("bill_mime_type") ?: "image/jpeg",
+                        billSizeBytes = b.optLong("bill_size_bytes", 0L).coerceAtLeast(0L),
+                        uploadedAt = b.optNullableString("uploaded_at").orEmpty(),
+                        uploadedByUserId = b.optNullableString("uploaded_by_user_id").orEmpty(),
+                        uploadedByDisplayName = b.optNullableString("uploaded_by_display_name").orEmpty()
+                    )
+                )
+            }
+        }
+        val hasBill = obj.optBoolean("has_bill", false) || bills.isNotEmpty()
+        val explicitBillCount = if (obj.has("bill_count") && !obj.isNull("bill_count")) {
+            obj.optInt("bill_count", 0).coerceAtLeast(0)
+        } else {
+            if (bills.isNotEmpty()) bills.size else if (hasBill) 1 else 0
+        }
+        return SalaryAdvanceDisbursementBatchBadge(
+            batchId = batchId,
+            batchCode = obj.optNullableString("batch_code") ?: batchId,
+            requestCount = obj.optInt("request_count", 1).coerceAtLeast(1),
+            totalAmountVnd = obj.optNullableString("total_amount_vnd") ?: "0",
+            recipientDisplayName = obj.optNullableString("recipient_display_name").orEmpty(),
+            hasBill = hasBill,
+            billCount = explicitBillCount,
+            bills = bills,
+            note = obj.optNullableString("note"),
+            disbursedByUserId = obj.optNullableString("disbursed_by_user_id"),
+            disbursedByDisplayName = obj.optNullableString("disbursed_by_display_name"),
+            disbursedAt = obj.optNullableString("disbursed_at")
+        )
+    }
+
     fun buildRequestWorkerHistoryPath(
         requestId: String,
         periodMode: String,
@@ -1822,7 +2314,8 @@ object SalaryAdvanceContract {
             disbursedByUserId = obj.optNullableString("disbursed_by_user_id"),
             disbursedByDisplayName = obj.optNullableString("disbursed_by_display_name"),
             disbursedAt = obj.optNullableString("disbursed_at"),
-            disbursedNote = obj.optNullableString("disbursed_note")
+            disbursedNote = obj.optNullableString("disbursed_note"),
+            disbursementBatch = parseDisbursementBatchBadge(obj.optJSONObject("disbursement_batch"))
         )
     }
 
@@ -1987,6 +2480,131 @@ object SalaryAdvanceContract {
         )
     }
 
+    fun resolveTransitionDisbursementUiState(
+        action: String,
+        paymentMethod: String?,
+        canDisburse: Boolean,
+        confirmDisbursedChecked: Boolean,
+        selectedFileCount: Int,
+        remainingEvidenceSlots: Int,
+        defaultSubmitLabel: String
+    ): TransitionDisbursementUiState {
+        val cleanAction = action.trim().uppercase(Locale.ROOT)
+        val showDisbursementSection =
+            cleanAction == "CONFIRM_DISBURSED" || (cleanAction == "APPROVE" && canDisburse)
+        val isBankTransfer = paymentMethod.equals("BANK_TRANSFER", ignoreCase = true)
+        val uploadSectionLabel = if (isBankTransfer) {
+            "Bill chuyển khoản hoặc Phiếu chi (tùy chọn)"
+        } else {
+            "Phiếu chi hoặc Bill chuyển khoản (tùy chọn)"
+        }
+
+        if (!showDisbursementSection) {
+            return TransitionDisbursementUiState(
+                showDisbursementSection = false,
+                requireDisbursedCheckboxToSubmit = false,
+                uploadButtonEnabled = false,
+                submitBlockedByCheckbox = false,
+                uploadButtonLabel = "Tải lên Bill CK / Phiếu chi",
+                uploadSectionLabel = uploadSectionLabel,
+                uploadHelperText = "",
+                submitLabel = defaultSubmitLabel
+            )
+        }
+
+        val requireDisbursedCheckboxToSubmit = cleanAction == "CONFIRM_DISBURSED"
+        val submitBlockedByCheckbox = requireDisbursedCheckboxToSubmit && !confirmDisbursedChecked
+        val hasRemainingSlots = remainingEvidenceSlots - selectedFileCount > 0
+        val uploadButtonEnabled = confirmDisbursedChecked && hasRemainingSlots
+
+        val uploadButtonLabel = when {
+            selectedFileCount > 0 -> "Chọn thêm ảnh Bill CK / Phiếu chi"
+            isBankTransfer -> "Tải lên Bill CK / Phiếu chi"
+            else -> "Tải lên Phiếu chi / Bill CK"
+        }
+
+        val uploadHelperText = when {
+            !confirmDisbursedChecked ->
+                "Tick «Xác nhận đã chi tiền» ở trên để bật nút tải lên Bill chuyển khoản hoặc Phiếu chi."
+            !hasRemainingSlots ->
+                "Đã đạt giới hạn tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh chứng từ cho đợt hiện tại."
+            else ->
+                "Có thể chọn nhiều ảnh Bill CK / Phiếu chi cùng lúc (tối đa $EVIDENCE_MAX_PHOTOS_PER_BATCH ảnh, JPEG/PNG ≤ 10 MB · tùy chọn)."
+        }
+
+        val submitLabel = when (cleanAction) {
+            "APPROVE" -> if (confirmDisbursedChecked) {
+                if (selectedFileCount > 0) {
+                    "Chấp thuận, Xác nhận chi & Tải chứng từ"
+                } else {
+                    "Chấp thuận & Xác nhận đã chi tiền"
+                }
+            } else {
+                defaultSubmitLabel
+            }
+            "CONFIRM_DISBURSED" -> if (selectedFileCount > 0) {
+                "Xác nhận đã chi & Tải chứng từ"
+            } else {
+                defaultSubmitLabel
+            }
+            else -> defaultSubmitLabel
+        }
+
+        return TransitionDisbursementUiState(
+            showDisbursementSection = true,
+            requireDisbursedCheckboxToSubmit = requireDisbursedCheckboxToSubmit,
+            uploadButtonEnabled = uploadButtonEnabled,
+            submitBlockedByCheckbox = submitBlockedByCheckbox,
+            uploadButtonLabel = uploadButtonLabel,
+            uploadSectionLabel = uploadSectionLabel,
+            uploadHelperText = uploadHelperText,
+            submitLabel = submitLabel
+        )
+    }
+
+    fun validateQuickBankAccountInput(
+        bankId: String,
+        customBankName: String,
+        accountNumberRaw: String,
+        accountHolderNameRaw: String
+    ): QuickBankAccountValidationResult {
+        val trimmedAcc = accountNumberRaw.replace(Regex("\\s+"), "")
+        if (!DirectEntryContract.isValidPaymentAccountNumber(trimmedAcc)) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Số tài khoản chỉ gồm chữ cái không dấu và chữ số (1–64 ký tự, không khoảng trắng)."
+            )
+        }
+        val trimmedHolder = accountHolderNameRaw.trim()
+        if (trimmedHolder.isEmpty()) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Vui lòng nhập tên chủ tài khoản ngân hàng (chính chủ NLĐ)."
+            )
+        }
+        val cleanBankId = bankId.trim()
+        val useCatalogBank = cleanBankId.isNotEmpty() && cleanBankId != "__OTHER__"
+        val trimmedCustomName = customBankName.trim()
+        if (!useCatalogBank && trimmedCustomName.isEmpty()) {
+            return QuickBankAccountValidationResult.Invalid(
+                "Vui lòng chọn ngân hàng trong danh sách hoặc nhập tên ngân hàng / ví."
+            )
+        }
+        val paymentObj = JSONObject().apply {
+            put("state", "provided")
+            put("bank_id", if (useCatalogBank) cleanBankId else JSONObject.NULL)
+            put("bank_name", if (useCatalogBank) JSONObject.NULL else trimmedCustomName)
+            put("account_number", trimmedAcc)
+            put("account_holder_name", trimmedHolder)
+        }
+        val patch = JSONObject().put("payment", paymentObj)
+        return QuickBankAccountValidationResult.Valid(
+            bankId = if (useCatalogBank) cleanBankId else null,
+            customBankName = if (useCatalogBank) null else trimmedCustomName,
+            accountNumber = trimmedAcc,
+            accountHolderName = trimmedHolder,
+            patch = patch
+        )
+    }
+
     fun parseEvidenceReserveResponse(data: JSONObject): SalaryAdvanceEvidenceReserveResponse {
         val uploadObj = data.optJSONObject("upload") ?: throw BackendApiException(
             kind = BackendFailureKind.CONTRACT_INVALID,
@@ -2112,7 +2730,10 @@ class SalaryAdvanceService(
             backendCode = "SALARY_ADVANCE_PAYLOAD_INVALID",
             message = SalaryAdvanceContract.errorMessageForCode("SALARY_ADVANCE_PAYLOAD_INVALID")
         )
-        return SalaryAdvanceContract.parseWorkerListResponse(data)
+        return SalaryAdvanceContract.parseWorkerListResponse(
+            data = data,
+            includeIneligibleOnSearch = !search.isNullOrBlank()
+        )
     }
 
     suspend fun listProjectWorkerHistory(

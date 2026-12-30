@@ -4152,19 +4152,33 @@ class WorkerUiAuthorizationRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // OFF and vendor workers must be hidden; HRP ineligible & eligible workers matching search must be shown
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-off").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-vendor").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-ineligible-dup").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible").assertIsDisplayed()
+        // Active search mode (BI f951d65): keep eligible first and surface OFF & vendor workers with clear block reasons
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-off")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-vendor")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salary_advance_worker_ineligible_reason_w-vendor", useUnmergedTree = true)
+            .assertTextContains("Vendor ABC", substring = true)
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-ineligible-dup")
+            .performScrollTo()
+            .assertIsDisplayed()
 
         // 2. Select ineligible worker -> shows reason and locks submit button
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-ineligible-dup").performClick()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-ineligible-dup")
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("salary_advance_submit_button").assertIsNotEnabled()
 
         // 3. Select eligible worker -> auto-collapses worker list into compact bar, shows first work date, recruiter, 30d summary, and enables submit
-        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible").performClick()
+        composeTestRule.onNodeWithTag("salary_advance_worker_item_w-eligible")
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("salary_advance_worker_collapsed_bar").assertIsDisplayed()
         composeTestRule.onNodeWithTag("salary_advance_worker_first_work_date").assertTextContains("01/10/2026")

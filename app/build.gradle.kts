@@ -39,8 +39,8 @@ android {
     applicationId = "vn.hrpartner.bi"
     minSdk = 24
     targetSdk = 36
-    versionCode = 77
-    versionName = "1.0.1.28122026"
+    versionCode = 81
+    versionName = "1.0.4.29122026"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

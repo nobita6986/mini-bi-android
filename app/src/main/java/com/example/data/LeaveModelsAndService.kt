@@ -3,6 +3,7 @@ package com.example.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.NumberFormat
@@ -209,6 +210,34 @@ data class LeaveApprovalInboxProjection(
     val total: Int,
     val limit: Int,
     val offset: Int,
+    val items: List<LeaveRequestProjection>,
+    val search: String? = null,
+    val leaveType: String? = null,
+    val unitKind: String? = null,
+    val fromDate: String? = null,
+    val toDate: String? = null
+)
+
+data class LeaveEmployeeHistoryTarget(
+    val appUserId: String,
+    val displayName: String,
+    val personnelCode: String? = null,
+    val unitKind: String = "UNCLASSIFIED",
+    val teamName: String? = null
+)
+
+data class LeaveEmployeeHistoryProjection(
+    val asOfDate: String,
+    val leaveYear: Int,
+    val yearMonth: String?,
+    val statusFilter: String,
+    val account: LeaveAccountProjection?,
+    val routing: LeaveRoutingProjection?,
+    val balance: LeaveBalanceProjection?,
+    val total: Int,
+    val totalApprovedUnits: Int,
+    val limit: Int,
+    val offset: Int,
     val items: List<LeaveRequestProjection>
 )
 
@@ -254,6 +283,14 @@ object LeaveContract {
         "MARRIAGE",
         "SICK",
         "UNPAID"
+    )
+    val UNIT_KINDS = listOf(
+        "UNCLASSIFIED",
+        "RECRUITMENT",
+        "MARKETING",
+        "IT",
+        "ACCOUNTING",
+        "MANAGEMENT_BOD"
     )
     val LEAVE_TYPE_MAX_UNITS_PER_REQUEST: Map<String, Int?> = mapOf(
         "ANNUAL" to null,
@@ -1356,6 +1393,76 @@ object LeaveContract {
         )
     }
 
+    fun buildApprovalInboxPath(
+        statusFilter: String = "PENDING",
+        limit: Int = 50,
+        offset: Int = 0,
+        search: String? = null,
+        leaveType: String? = null,
+        unitKind: String? = null,
+        fromDate: String? = null,
+        toDate: String? = null
+    ): String {
+        val cleanStatus = statusFilter.trim().uppercase(Locale.ROOT).let {
+            if (it in REQUEST_STATUS_FILTERS) it else "PENDING"
+        }
+        val safeLimit = limit.coerceIn(1, 200)
+        val safeOffset = offset.coerceAtLeast(0)
+        val url = "https://placeholder.local/api/leave/approvals".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addQueryParameter("status", cleanStatus)
+            .addQueryParameter("limit", safeLimit.toString())
+            .addQueryParameter("offset", safeOffset.toString())
+        search?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            url.addQueryParameter("search", it.take(120))
+        }
+        leaveType?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() && it != "ALL" && it in LEAVE_TYPES }?.let {
+            url.addQueryParameter("leave_type", it)
+        }
+        unitKind?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() && it != "ALL" && it in UNIT_KINDS }?.let {
+            url.addQueryParameter("unit_kind", it)
+        }
+        fromDate?.trim()?.takeIf { isValidIsoDate(it) }?.let {
+            url.addQueryParameter("from_date", it)
+        }
+        toDate?.trim()?.takeIf { isValidIsoDate(it) }?.let {
+            url.addQueryParameter("to_date", it)
+        }
+        val built = url.build()
+        return "${built.encodedPath}?${built.encodedQuery}"
+    }
+
+    fun buildEmployeeHistoryPath(
+        appUserId: String,
+        year: Int? = null,
+        yearMonth: String? = null,
+        statusFilter: String = "ALL",
+        limit: Int = 10,
+        offset: Int = 0
+    ): String {
+        val cleanId = appUserId.trim().lowercase(Locale.ROOT)
+        val cleanStatus = statusFilter.trim().uppercase(Locale.ROOT).let {
+            if (it in REQUEST_STATUS_FILTERS) it else "ALL"
+        }
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        val url = "https://placeholder.local/api/leave/employees".toHttpUrlOrNull()!!
+            .newBuilder()
+            .addPathSegment(cleanId)
+            .addPathSegment("history")
+            .addQueryParameter("status", cleanStatus)
+            .addQueryParameter("limit", safeLimit.toString())
+            .addQueryParameter("offset", safeOffset.toString())
+        val cleanYearMonth = yearMonth?.trim().orEmpty()
+        if (Regex("^\\d{4}-(0[1-9]|1[0-2])$").matches(cleanYearMonth)) {
+            url.addQueryParameter("year_month", cleanYearMonth)
+        } else if (year != null && year in 2020..2100) {
+            url.addQueryParameter("year", year.toString())
+        }
+        val built = url.build()
+        return "${built.encodedPath}?${built.encodedQuery}"
+    }
+
     fun parseApprovalInbox(envelopeJson: JSONObject): LeaveApprovalInboxProjection {
         val dataObj = envelopeJson.optJSONObject("data") ?: throw BackendApiException(
             kind = BackendFailureKind.CONTRACT_INVALID,
@@ -1375,6 +1482,43 @@ object LeaveContract {
             statusFilter = dataObj.optString("status_filter", "PENDING").trim(),
             total = dataObj.optInt("total", items.size),
             limit = dataObj.optInt("limit", 50),
+            offset = dataObj.optInt("offset", 0),
+            items = items,
+            search = dataObj.optNullableString("search"),
+            leaveType = dataObj.optNullableString("leave_type"),
+            unitKind = dataObj.optNullableString("unit_kind"),
+            fromDate = dataObj.optNullableString("from_date"),
+            toDate = dataObj.optNullableString("to_date")
+        )
+    }
+
+    fun parseEmployeeHistory(envelopeJson: JSONObject): LeaveEmployeeHistoryProjection {
+        val dataObj = envelopeJson.optJSONObject("data") ?: throw BackendApiException(
+            kind = BackendFailureKind.CONTRACT_INVALID,
+            statusCode = 200,
+            backendCode = "LEAVE_HISTORY_DATA_MISSING",
+            message = "Phản hồi máy chủ thiếu dữ liệu lịch sử nghỉ phép nhân sự."
+        )
+        val leaveYear = dataObj.optInt("leave_year", currentVietnamLeaveYear())
+        val itemsArr = dataObj.optJSONArray("items") ?: JSONArray()
+        val items = buildList {
+            for (i in 0 until itemsArr.length()) {
+                val item = itemsArr.optJSONObject(i) ?: continue
+                add(parseRequestProjection(item))
+            }
+        }
+        val balanceObj = dataObj.optJSONObject("balance")
+        return LeaveEmployeeHistoryProjection(
+            asOfDate = dataObj.optString("as_of_date", "").trim(),
+            leaveYear = leaveYear,
+            yearMonth = dataObj.optNullableString("year_month"),
+            statusFilter = dataObj.optString("status_filter", "ALL").trim(),
+            account = parseAccountProjection(dataObj.optJSONObject("account")),
+            routing = parseRoutingProjection(dataObj.optJSONObject("routing")),
+            balance = if (balanceObj != null) parseBalanceProjection(balanceObj, leaveYear) else null,
+            total = dataObj.optInt("total", items.size),
+            totalApprovedUnits = dataObj.optInt("total_approved_units", 0).coerceAtLeast(0),
+            limit = dataObj.optInt("limit", 10),
             offset = dataObj.optInt("offset", 0),
             items = items
         )
@@ -1532,17 +1676,61 @@ class LeaveService(
     suspend fun fetchApprovalInbox(
         statusFilter: String = "PENDING",
         limit: Int = 50,
-        offset: Int = 0
+        offset: Int = 0,
+        search: String? = null,
+        leaveType: String? = null,
+        unitKind: String? = null,
+        fromDate: String? = null,
+        toDate: String? = null
     ): LeaveApprovalInboxProjection = withContext(Dispatchers.IO) {
-        val cleanStatus = statusFilter.trim().uppercase(Locale.ROOT).let {
-            if (it in LeaveContract.REQUEST_STATUS_FILTERS) it else "PENDING"
-        }
-        val safeLimit = limit.coerceIn(1, 200)
-        val safeOffset = offset.coerceAtLeast(0)
         try {
-            val path = "/api/leave/approvals?status=$cleanStatus&limit=$safeLimit&offset=$safeOffset"
+            val path = LeaveContract.buildApprovalInboxPath(
+                statusFilter = statusFilter,
+                limit = limit,
+                offset = offset,
+                search = search,
+                leaveType = leaveType,
+                unitKind = unitKind,
+                fromDate = fromDate,
+                toDate = toDate
+            )
             val json = httpClient.getJson(pathWithQuery = path, requireOkTrue = true)
             LeaveContract.parseApprovalInbox(json)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BackendApiException) {
+            rethrowMappedLeaveError(e)
+        }
+    }
+
+    suspend fun fetchEmployeeLeaveHistory(
+        appUserId: String,
+        year: Int? = null,
+        yearMonth: String? = null,
+        statusFilter: String = "ALL",
+        limit: Int = 10,
+        offset: Int = 0
+    ): LeaveEmployeeHistoryProjection = withContext(Dispatchers.IO) {
+        val cleanId = appUserId.trim().lowercase(Locale.ROOT)
+        if (!LeaveContract.isValidUuid(cleanId)) {
+            throw BackendApiException(
+                kind = BackendFailureKind.INVALID_REQUEST,
+                statusCode = 400,
+                backendCode = "LEAVE_TARGET_USER_NOT_FOUND",
+                message = LeaveContract.errorMessageForCode("LEAVE_TARGET_USER_NOT_FOUND")
+            )
+        }
+        try {
+            val path = LeaveContract.buildEmployeeHistoryPath(
+                appUserId = cleanId,
+                year = year,
+                yearMonth = yearMonth,
+                statusFilter = statusFilter,
+                limit = limit,
+                offset = offset
+            )
+            val json = httpClient.getJson(pathWithQuery = path, requireOkTrue = true)
+            LeaveContract.parseEmployeeHistory(json)
         } catch (e: CancellationException) {
             throw e
         } catch (e: BackendApiException) {
