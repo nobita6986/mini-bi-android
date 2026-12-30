@@ -9,6 +9,19 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
+data class CrmBranchRef(
+    val branchId: String,
+    val branchCode: String = "",
+    val displayName: String
+)
+
+data class CrmLeadTimestampsSummary(
+    val sourceText: String?,
+    val assignedText: String?,
+    val touchText: String?,
+    val isUncontactedAssigned: Boolean
+)
+
 data class CrmAccess(
     val canAccess: Boolean = false,
     val isFullAdmin: Boolean = false,
@@ -19,7 +32,10 @@ data class CrmAccess(
     val canAdminCrm: Boolean = false,
     val canResolveDisputes: Boolean = false,
     val canViewBodAnalytics: Boolean = false,
-    val actorPersonId: String? = null
+    val actorPersonId: String? = null,
+    val isBranchScopedManager: Boolean = false,
+    val managedBranchIds: List<String> = emptyList(),
+    val managedBranches: List<CrmBranchRef> = emptyList()
 ) {
     val isPureBodViewer: Boolean
         get() = canAccess && !canOperateLeads && !canManageCrm && !canResolveDisputes && canViewBodAnalytics
@@ -258,7 +274,8 @@ data class CrmCareCycleItem(
     val latestEntryType: String? = null,
     val latestAdId: String? = null,
     val latestAdName: String? = null,
-    val latestFbCampaignName: String? = null
+    val latestFbCampaignName: String? = null,
+    val latestSourceAt: String? = null
 )
 
 data class CrmLeadsPage(
@@ -1175,6 +1192,25 @@ object CrmContract {
         } else {
             canManageCrm || roles.contains("CRM_DISPUTE_RESOLVER")
         }
+        val branchIdsArr = data.optJSONArray("managed_branch_ids")
+        val managedBranchIds = buildList {
+            if (branchIdsArr != null) {
+                for (i in 0 until branchIdsArr.length()) {
+                    val v = branchIdsArr.optString(i, "").trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }
+        val managedBranches = data.optJSONArray("managed_branches").mapObjects { br ->
+            val branchId = br.optString("branch_id", "").trim()
+            val code = (br.optNullString("branch_code") ?: br.optNullString("code")).orEmpty()
+            val name = (br.optNullString("display_name") ?: br.optNullString("name")).orEmpty()
+            CrmBranchRef(
+                branchId = branchId,
+                branchCode = code,
+                displayName = name.ifBlank { code.ifBlank { branchId } }
+            )
+        }.filter { it.branchId.isNotEmpty() || it.displayName.isNotEmpty() }
         return CrmAccess(
             canAccess = data.optBoolean("can_access", false) || canResolveDisputes,
             isFullAdmin = data.optBoolean("is_full_admin", false),
@@ -1185,7 +1221,103 @@ object CrmContract {
             canAdminCrm = data.optBoolean("can_admin_crm", false),
             canResolveDisputes = canResolveDisputes,
             canViewBodAnalytics = data.optBoolean("can_view_bod_analytics", false),
-            actorPersonId = data.optNullString("actor_person_id")
+            actorPersonId = data.optNullString("actor_person_id"),
+            isBranchScopedManager = data.optBoolean("is_branch_scoped_manager", false),
+            managedBranchIds = managedBranchIds,
+            managedBranches = managedBranches
+        )
+    }
+
+    fun formatBranchLeaderScopeBadge(access: CrmAccess): String? {
+        if (!access.isBranchScopedManager) return null
+        val names = access.managedBranches.mapNotNull { it.displayName.trim().ifEmpty { null } }
+        return when {
+            names.isEmpty() -> "CRM Leader · Theo chi nhánh"
+            names.size <= 2 -> "CRM Leader · Chi nhánh ${names.joinToString(", ")}"
+            else -> "CRM Leader · Chi nhánh (${names.size})"
+        }
+    }
+
+    private fun parseIsoToEpochMs(iso: String?): Long? {
+        val trimmed = iso?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val normalized = trimmed
+            .replaceFirst(Regex("^(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2}:)"), "$1T$2")
+            .replace(Regex("([+-]\\d{2})$"), "$1:00")
+        return runCatching { AttendanceTimeContract.parseIsoInstantToEpochMillis(normalized) }.getOrNull()
+    }
+
+    fun formatHcmShortDateTime(iso: String?): String? {
+        val epochMs = parseIsoToEpochMs(iso) ?: return null
+        val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        val cal = Calendar.getInstance(tz, Locale.US).apply { timeInMillis = epochMs }
+        return String.format(
+            Locale.US,
+            "%02d/%02d %02d:%02d",
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE)
+        )
+    }
+
+    fun formatHcmRelativeAge(
+        iso: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val epochMs = parseIsoToEpochMs(iso) ?: return null
+        val diffMs = (nowMs - epochMs).coerceAtLeast(0L)
+        val diffMinutes = diffMs / 60_000L
+        val diffHours = diffMs / 3_600_000L
+        if (diffMinutes < 1L) return "Vừa xong"
+        if (diffMinutes < 60L) return "$diffMinutes phút trước"
+        val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        val srcCal = Calendar.getInstance(tz, Locale.US).apply {
+            timeInMillis = epochMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val nowCal = Calendar.getInstance(tz, Locale.US).apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val calendarDays = ((nowCal.timeInMillis - srcCal.timeInMillis) / 86_400_000L).coerceAtLeast(0L)
+        if (calendarDays == 0L || diffHours < 24L) {
+            return if (diffHours < 24L) "$diffHours giờ trước" else "Hôm nay"
+        }
+        return "$calendarDays ngày trước"
+    }
+
+    fun buildLeadTimestampsSummary(
+        lead: CrmCareCycleItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): CrmLeadTimestampsSummary {
+        val sourceIso = lead.latestSourceAt?.takeIf { it.isNotBlank() } ?: lead.createdAt.takeIf { it.isNotBlank() }
+        val sourceFormatted = formatHcmShortDateTime(sourceIso)
+        val sourceAge = formatHcmRelativeAge(sourceIso, nowMs)
+        val sourceText = sourceFormatted?.let {
+            if (!sourceAge.isNullOrBlank()) "Vào: $it ($sourceAge)" else "Vào: $it"
+        }
+        val assignedText = formatHcmShortDateTime(lead.assignedAt)?.let { "Giao: $it" }
+        val touchIso = lead.lastAttemptAt?.takeIf { it.isNotBlank() }
+            ?: lead.lastMeaningfulTouchAt?.takeIf { it.isNotBlank() }
+        val touchFormatted = formatHcmShortDateTime(touchIso)
+        val isUncontactedAssigned = touchFormatted == null && lead.queueState.equals("ASSIGNED", ignoreCase = true)
+        val touchText = when {
+            touchFormatted != null -> "Chạm: $touchFormatted"
+            isUncontactedAssigned -> "Chưa liên hệ"
+            else -> null
+        }
+        return CrmLeadTimestampsSummary(
+            sourceText = sourceText,
+            assignedText = assignedText,
+            touchText = touchText,
+            isUncontactedAssigned = isUncontactedAssigned
         )
     }
 
@@ -1953,7 +2085,8 @@ object CrmContract {
             latestEntryType = obj.optNullString("latest_entry_type"),
             latestAdId = obj.optNullString("latest_ad_id"),
             latestAdName = obj.optNullString("latest_ad_name"),
-            latestFbCampaignName = obj.optNullString("latest_fb_campaign_name")
+            latestFbCampaignName = obj.optNullString("latest_fb_campaign_name"),
+            latestSourceAt = obj.optNullString("latest_source_at")
         )
     }
 

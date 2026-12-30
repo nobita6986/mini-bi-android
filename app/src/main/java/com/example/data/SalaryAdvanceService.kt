@@ -1238,10 +1238,10 @@ object SalaryAdvanceContract {
     ): SalaryAdvanceCompletionFilterCopy {
         return when (roleMode) {
             SalaryAdvanceQueueRoleMode.DISBURSING_ONLY -> SalaryAdvanceCompletionFilterCopy(
-                pendingLabel = "Chờ chi tiền & up bill",
+                pendingLabel = "Chờ chi tiền",
                 completedLabel = "Đã chi xong",
                 allLabel = "Tất cả",
-                pendingHint = "Tự ẩn đơn đã chi tiền và đã có bill"
+                pendingHint = "Tự ẩn đơn đã xác nhận chi tiền (tải bill là tùy chọn)"
             )
             SalaryAdvanceQueueRoleMode.PM -> SalaryAdvanceCompletionFilterCopy(
                 pendingLabel = "Đang xử lý & chờ đối soát",
@@ -1254,7 +1254,7 @@ object SalaryAdvanceContract {
                 pendingLabel = "Chờ xử lý & đối soát",
                 completedLabel = "Đã xong",
                 allLabel = "Tất cả",
-                pendingHint = "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát chứng từ"
+                pendingHint = "Giữ hiện đơn chờ duyệt và đơn còn chờ đối soát ảnh"
             )
             SalaryAdvanceQueueRoleMode.SUPERVISORY -> SalaryAdvanceCompletionFilterCopy(
                 pendingLabel = "Đang xử lý",
@@ -1276,17 +1276,11 @@ object SalaryAdvanceContract {
         if (reqState == "APPROVED") {
             val evState = request.evidenceReviewState.trim().uppercase(Locale.ROOT)
             if (roleMode == SalaryAdvanceQueueRoleMode.DISBURSING_ONLY) {
-                if (!request.disbursedAt.isNullOrBlank()) {
-                    return hasSalaryAdvanceDisbursementBill(request)
-                }
-                return evState == "REVIEWED"
+                // Bill upload is optional for Disbursing Accountant (BI PR #156):
+                // once disbursed (or legacy REVIEWED), move to "Đã chi xong" even without a bill.
+                return !request.disbursedAt.isNullOrBlank() || evState == "REVIEWED"
             }
-            if (roleMode == SalaryAdvanceQueueRoleMode.PM || roleMode == SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT) {
-                return evState == "REVIEWED"
-            }
-            if (isSalaryAdvanceRequestMissingBill(request)) {
-                return false
-            }
+            // PM, Project Accountant, Combined, and Supervisory close only when evidence is REVIEWED.
             return evState == "REVIEWED"
         }
         return false
