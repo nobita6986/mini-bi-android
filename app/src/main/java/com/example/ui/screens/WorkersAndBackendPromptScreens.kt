@@ -108,9 +108,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -8907,7 +8911,56 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                     modifier = Modifier.testTag("salary_advance_workers_error")
                                                 )
                                             }
-                                            filteredWorkers.forEach { worker ->
+                                            val workerListScrollState = rememberScrollState()
+                                            LaunchedEffect(selectedProjectId, workerSearch, workerEligibilityFilter) {
+                                                workerListScrollState.scrollTo(0)
+                                            }
+                                            val scrollbarTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                            val scrollbarThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            val reserveScrollbarSpace = filteredWorkers.size > 3
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 340.dp)
+                                                    .drawWithContent {
+                                                        drawContent()
+                                                        val maxScroll = workerListScrollState.maxValue
+                                                        if (maxScroll > 0) {
+                                                            val viewportHeight = size.height
+                                                            val totalHeight = viewportHeight + maxScroll
+                                                            val barWidth = 4.dp.toPx()
+                                                            val barMarginEnd = 1.dp.toPx()
+                                                            val barX = size.width - barWidth - barMarginEnd
+                                                            val minThumbHeight = 36.dp.toPx().coerceAtMost(viewportHeight)
+                                                            val thumbHeight = ((viewportHeight / totalHeight) * viewportHeight)
+                                                                .coerceIn(minThumbHeight, viewportHeight)
+                                                            val scrollableTrack = (viewportHeight - thumbHeight).coerceAtLeast(0f)
+                                                            val thumbY = (workerListScrollState.value.toFloat() / maxScroll.toFloat()) * scrollableTrack
+                                                            val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                                            drawRoundRect(
+                                                                color = scrollbarTrackColor,
+                                                                topLeft = Offset(barX, 0f),
+                                                                size = Size(barWidth, viewportHeight),
+                                                                cornerRadius = radius
+                                                            )
+                                                            drawRoundRect(
+                                                                color = scrollbarThumbColor,
+                                                                topLeft = Offset(barX, thumbY),
+                                                                size = Size(barWidth, thumbHeight),
+                                                                cornerRadius = radius
+                                                            )
+                                                        }
+                                                    }
+                                                    .verticalScroll(workerListScrollState)
+                                                    .testTag("salary_advance_worker_list_scroll_container")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(end = if (reserveScrollbarSpace) 10.dp else 0.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    filteredWorkers.forEach { worker ->
                                                 val isSelected = worker.workerEntryId == selectedWorkerId
                                                 val itemEligibility = SalaryAdvanceContract.describeWorkerEligibility(worker)
                                                 val isWarningTone = itemEligibility.badgeTone == "warning"
@@ -9040,6 +9093,8 @@ internal fun SalaryAdvanceCreateRequestDialog(
                                                                 )
                                                             }
                                                         }
+                                                    }
+                                                }
                                                     }
                                                 }
                                             }

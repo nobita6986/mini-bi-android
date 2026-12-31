@@ -26,6 +26,7 @@
 1:com.example.Pr139And140SyncTest
 1:com.example.Pr142SyncTest
 1:com.example.Pr154Nhom1SyncTest
+1:com.example.BiNhomASyncTest
 
 # Shard 2: Compose UI Authorization Robolectric & Smoke Suites
 2:com.example.WorkerUiAuthorizationRobolectricTest

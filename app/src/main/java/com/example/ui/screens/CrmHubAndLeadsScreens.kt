@@ -307,6 +307,20 @@ fun CrmHubScreen(
                     .fillMaxWidth()
                     .testTag("crm_hub_segmented_bar")
             )
+            CrmContract.formatBranchLeaderScopeBadge(resolvedAccess)?.let { scopeBadge ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    HrpStatusBadge(
+                        text = scopeBadge,
+                        containerColor = SemanticColors.InfoBg,
+                        contentColor = SemanticColors.InfoText,
+                        modifier = Modifier.testTag("crm_branch_leader_scope_badge")
+                    )
+                }
+            }
         }
 
         when (activeTab) {
@@ -1895,6 +1909,29 @@ fun CrmTelesaleLeadCard(
                     InlineLeadActionsCluster()
                 }
             }
+        }
+
+        val tsSummary = remember(lead.latestSourceAt, lead.createdAt, lead.assignedAt, lead.lastAttemptAt, lead.lastMeaningfulTouchAt, lead.queueState) {
+            CrmContract.buildLeadTimestampsSummary(lead)
+        }
+        val tsParts = buildList {
+            tsSummary.sourceText?.let { add(it) }
+            tsSummary.assignedText?.let { add(it) }
+            tsSummary.touchText?.let { add(it) }
+        }
+        if (tsParts.isNotEmpty()) {
+            Text(
+                text = tsParts.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall.tabularNums().copy(fontSize = 11.5.sp),
+                color = if (tsSummary.isUncontactedAssigned && tsSummary.sourceText == null) {
+                    SemanticColors.WarningText
+                } else {
+                    SemanticColors.TextSecondary
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("crm_lead_timestamps_${lead.careCycleId}")
+            )
         }
     }
 }

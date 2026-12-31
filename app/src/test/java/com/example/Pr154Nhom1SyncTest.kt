@@ -790,10 +790,9 @@ class Pr154Nhom1SyncTest {
             SalaryAdvanceQueueRoleMode.SUPERVISORY,
             SalaryAdvanceContract.resolveSalaryAdvanceQueueRoleMode("SUPERVISORY", isDisbursingAccountant = false, isProjectAccountant = false)
         )
-        assertEquals(
-            "Tự ẩn đơn đã chi tiền và đã có bill",
-            SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(SalaryAdvanceQueueRoleMode.DISBURSING_ONLY).pendingHint
-        )
+        val disbCopy = SalaryAdvanceContract.getSalaryAdvanceCompletionFilterCopy(SalaryAdvanceQueueRoleMode.DISBURSING_ONLY)
+        assertEquals("Chờ chi tiền", disbCopy.pendingLabel)
+        assertEquals("Tự ẩn đơn đã xác nhận chi tiền (tải bill là tùy chọn)", disbCopy.pendingHint)
 
         val bankDisbursedPendingReview = makeReq(
             requestId = "r-bank-pending",
@@ -809,15 +808,34 @@ class Pr154Nhom1SyncTest {
         assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
         assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(bankDisbursedPendingReview, SalaryAdvanceQueueRoleMode.SUPERVISORY))
 
-        // Disbursed without bill stays PENDING for DISBURSING_ONLY, COMBINED, and SUPERVISORY even if REVIEWED
-        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.DISBURSING_ONLY))
-        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
-        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.SUPERVISORY))
+        // BI PR #156: Bill upload is optional for DISBURSING_ONLY — disbursed WITHOUT bill is COMPLETED ("Đã chi xong"),
+        // while PM/PROJECT_ACCOUNTANT/COMBINED/SUPERVISORY close only when evidenceReviewState == "REVIEWED".
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.DISBURSING_ONLY))
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.SUPERVISORY))
         assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PM))
         assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBill, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT))
 
+        val disbursedNoBillPendingReview = makeReq(
+            requestId = "r-disb-no-bill-pending",
+            evidenceReviewState = "PENDING_REVIEW",
+            disbursedAt = "2026-12-29T09:00:00Z",
+            hasCurrentEvidence = false,
+            hasBatchBill = false
+        )
+        assertTrue(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBillPendingReview, SalaryAdvanceQueueRoleMode.DISBURSING_ONLY))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBillPendingReview, SalaryAdvanceQueueRoleMode.PM))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBillPendingReview, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBillPendingReview, SalaryAdvanceQueueRoleMode.PROJECT_ACCOUNTANT_AND_DISBURSING))
+        assertFalse(SalaryAdvanceContract.isSalaryAdvanceRequestCompleted(disbursedNoBillPendingReview, SalaryAdvanceQueueRoleMode.SUPERVISORY))
+
         // Toolbar filter counts & auto-hide override when explicit search/filter applied
-        val list = listOf(bankDisbursedPendingReview, disbursedSingleBill, disbursedNoBill)
+        val undisbursedOpen = makeReq(
+            requestId = "r-undisbursed",
+            evidenceReviewState = "NOT_UPLOADED",
+            disbursedAt = null
+        )
+        val list = listOf(bankDisbursedPendingReview, disbursedSingleBill, disbursedNoBill, undisbursedOpen)
         val disbPending = SalaryAdvanceContract.filterSalaryAdvanceRequestsByCompletion(
             requests = list,
             completionFilter = SalaryAdvanceCompletionFilter.PENDING,
@@ -827,9 +845,9 @@ class Pr154Nhom1SyncTest {
             appliedSearch = ""
         )
         assertEquals(1, disbPending.pendingCount)
-        assertEquals(2, disbPending.completedCount)
+        assertEquals(3, disbPending.completedCount)
         assertTrue(disbPending.autoHidingCompleted)
-        assertEquals(listOf("r-no-bill"), disbPending.visibleRequests.map { it.requestId })
+        assertEquals(listOf("r-undisbursed"), disbPending.visibleRequests.map { it.requestId })
 
         val searchOverride = SalaryAdvanceContract.filterSalaryAdvanceRequestsByCompletion(
             requests = list,
@@ -840,6 +858,6 @@ class Pr154Nhom1SyncTest {
             appliedSearch = "hrp-1"
         )
         assertFalse(searchOverride.autoHidingCompleted)
-        assertEquals(3, searchOverride.visibleRequests.size)
+        assertEquals(4, searchOverride.visibleRequests.size)
     }
 }
